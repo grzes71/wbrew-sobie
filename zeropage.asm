@@ -118,4 +118,8 @@ zp_anim_f2str       = $FB   ; Form 2 delta pointer table stride (F or F+G) ($FB)
 zp_anim_nvis        = $FC   ; Form 2 next visible frame committed on delta completion ($FC)
 zp_anim_nvrep       = $FD   ; Form 2 next visible pass counter committed on delta completion ($FD)
 
+; --- Room Transition Mailbox ($FE-$FF) ---
+zp_room_change_req  = $FE   ; Pending room transition direction (ROOM_EDGE_*: 0=none, 1=L, 2=R, 3=U, 4=D)
+zp_room_edge_hit    = $FF   ; Edge push detected during hero_update (ROOM_EDGE_*); scratch target_room in game_try_room_transition
+
 

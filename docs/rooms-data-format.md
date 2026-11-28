@@ -472,5 +472,5 @@ Compared to the 5-plane baseline (`5 * N` bytes, storing `rep_w = 1, rep_h = 1` 
 
 ### Known Limitations
 - PAL-only timing (`50` Hz VBLANK ticks; NTSC timing is uncalibrated).
-- Room transitions, shooting/projectiles, enemies, pickups, and teleports are not yet implemented — currently grounded walking, committed ballistic jumping, squatting, ladder climbing (`HERO_UP_DOWN`), gravity falling, wall/ceiling/screen-edge collision, and falling out the bottom into `STATE_GAME_OVER_FAILURE` are active.
+- Shooting/projectiles, enemies, pickups, and teleports are not yet implemented — currently room-to-room transitions (left/right/up/down via ladder), grounded walking, committed ballistic jumping, squatting, ladder climbing (`HERO_UP_DOWN`), gravity falling, wall/ceiling/screen-edge collision, and falling out the bottom into `STATE_GAME_OVER_FAILURE` are active.
 - Each DLI transition writes `CHBASE`, `COLBK`, and `COLPF0..COLPF3` after `STA WSYNC` (preloading `CHBASE` and `COLBK` before `WSYNC`); `COLPF2` and `COLPF3` complete slightly into the start of scanline 0 of the new row (~cycle 32–40), which is glitch-free on scanlines with background border (`COLBK`) or `COLPF0`/`COLPF1` content, and could show a brief mid-scanline tint if `COLPF2`/`COLPF3` pixels appear at column 0 of a transition row.

@@ -363,30 +363,16 @@ col_bit_mask
 .endp
 
 ; ------------------------------------------------------------------------------
-; room_draw — Renders a compiled room into SCREEN_VRAM (40x24, 960 bytes) and
-;             builds room_block_map (120 bytes)
+; _room_init_inst_ptrs — Sets up 5 SoA instance plane pointers for room X
 ; Input:
 ;   X = room ID (1..ROOM_MAX_ID)
-; Uses:
-;   Zero page $B0..$CE (see zeropage.asm)
-; Notes:
-;   - Clears SCREEN_VRAM and room_block_map to 0.
-;   - Draws instances in stored order (non-blockable first, then blockable).
-;   - Expands repeat-x / repeat-y / repeat-xy in steps of (obj_w, obj_h).
-;   - Cell code 0 is transparent and never overwrites VRAM or sets blocking bits.
+; Outputs:
+;   Z = 1 (A = 0) if room is empty (N == 0); Z = 0 (A = N) otherwise
 ; ------------------------------------------------------------------------------
-.proc room_draw
-    txa
-    pha                         ; Preserve room ID across clear routines
-    jsr clear_screen_vram
-    jsr clear_room_block_map
-    jsr clear_room_ladder_map
-    pla
-    tax                         ; X = room_id
-
+.proc _room_init_inst_ptrs
     lda room_inst_count,x       ; N = instance count for room X
     bne @has_instances
-    rts                         ; Empty room (N == 0)
+    rts                         ; Empty room (N == 0, Z = 1)
 
 @has_instances
     sta zp_room_inst_cnt
@@ -433,6 +419,232 @@ col_bit_mask
     lda #0
     sta zp_room_inst_idx
     sta zp_room_rep_idx
+    lda zp_room_inst_cnt        ; Return Z = 0 (non-empty)
+    rts
+.endp
+
+; ------------------------------------------------------------------------------
+; room_build_maps — Populates room_block_map and room_ladder_map for room X
+;                   WITHOUT modifying SCREEN_VRAM, DLIST, DLI, VBI, or cur_room_id.
+; Input:
+;   X = room ID (1..ROOM_MAX_ID)
+; Uses:
+;   Zero page $B0..$CE
+; ------------------------------------------------------------------------------
+.proc room_build_maps
+    txa
+    pha                         ; Preserve room ID across clear routines
+    jsr clear_room_block_map
+    jsr clear_room_ladder_map
+    pla
+    tax                         ; X = room_id
+
+    jsr _room_init_inst_ptrs
+    bne @inst_loop
+    rts
+
+@inst_loop
+    ldy zp_room_inst_idx
+    lda (zp_room_inst_obj),y
+    sta zp_room_obj_id
+    tax                         ; X = obj_id (1..OBJ_MAX_ID)
+    lda obj_w,x
+    sta zp_room_obj_w
+    lda obj_h,x
+    sta zp_room_obj_h
+    lda obj_flags,x
+    and #OBJ_FLAG_NON_BLOCKABLE
+    sta zp_room_obj_nb
+    .ifdef TAG_LADDER
+        .if TAG_LADDER_PLANE == 0
+    lda obj_tags0,x
+        .elseif TAG_LADDER_PLANE == 1
+    lda obj_tags1,x
+        .elseif TAG_LADDER_PLANE == 2
+    lda obj_tags2,x
+        .else
+    lda obj_tags3,x
+        .endif
+    and #TAG_LADDER
+    beq @not_ladder_obj
+    lda zp_room_obj_nb
+    ora #ROOM_OBJ_FLAG_LADDER
+    sta zp_room_obj_nb
+@not_ladder_obj
+    .endif
+
+    ; Fast skip for non-blockable non-ladder objects (no effect on maps)
+    lda zp_room_obj_nb
+    bmi @needs_map              ; Bit 7 set -> ladder
+    bne @skip_non_ladder        ; Non-zero & bit 7 clear -> decorative non-blockable
+
+@needs_map
+    lda (zp_room_inst_x),y
+    sta zp_room_base_x
+
+    lda (zp_room_inst_yf),y
+    bpl @single_rep             ; Bit 7 clear -> 1x1 repeat
+    and #INST_Y_COORD_MASK
+    sta zp_room_cur_y
+    ldy zp_room_rep_idx
+    lda (zp_room_rep_w),y
+    sta zp_room_rep_w_tot
+    lda (zp_room_rep_h),y
+    sta zp_room_rep_h_cnt
+    inc zp_room_rep_idx
+    jmp @rep_y_loop
+
+@skip_non_ladder
+    lda (zp_room_inst_yf),y
+    bpl @skip_advance
+    inc zp_room_rep_idx
+@skip_advance
+    jmp @next_inst
+
+@single_rep
+    sta zp_room_cur_y
+    lda #1
+    sta zp_room_rep_w_tot
+    sta zp_room_rep_h_cnt
+
+@rep_y_loop
+    lda zp_room_base_x
+    sta zp_room_cur_x
+    lda zp_room_rep_w_tot
+    sta zp_room_rep_w_cnt
+
+@rep_x_loop
+    ldx zp_room_obj_id
+    lda obj_data_lo,x
+    sta zp_room_obj_ptr
+    lda obj_data_hi,x
+    sta zp_room_obj_ptr+1
+
+    lda zp_room_cur_y
+    sta zp_room_draw_y
+    lda zp_room_obj_h
+    sta zp_room_row_cnt
+
+@stamp_row_loop
+    ldy zp_room_obj_w
+    dey
+    ldx zp_room_draw_y
+    lda block_row_off,x
+    sta zp_room_blk_row
+    lda zp_room_obj_nb
+    bmi @stamp_lad_col_loop     ; Bit 7 set -> mark room_ladder_map
+
+@stamp_blk_col_loop
+    lda (zp_room_obj_ptr),y
+    beq @skip_blk_cell          ; Code 0 is transparent and never blocks
+    sty zp_room_col_save
+    tya
+    clc
+    adc zp_room_cur_x
+    tax                         ; X = col (0..39)
+    lda zp_room_blk_row
+    clc
+    adc col_byte_off,x
+    tay
+    lda room_block_map,y
+    ora col_bit_mask,x
+    sta room_block_map,y
+    ldy zp_room_col_save
+@skip_blk_cell
+    dey
+    bpl @stamp_blk_col_loop
+    bmi @stamp_row_next         ; Unconditional (Y == $FF)
+
+@stamp_lad_col_loop
+    lda (zp_room_obj_ptr),y
+    beq @skip_lad_cell          ; Code 0 is transparent
+    sty zp_room_col_save
+    tya
+    clc
+    adc zp_room_cur_x
+    tax                         ; X = col (0..39)
+    lda zp_room_blk_row
+    clc
+    adc col_byte_off,x
+    tay
+    lda room_ladder_map,y
+    ora col_bit_mask,x
+    sta room_ladder_map,y
+    ldy zp_room_col_save
+@skip_lad_cell
+    dey
+    bpl @stamp_lad_col_loop
+
+@stamp_row_next
+    dec zp_room_row_cnt
+    beq @stamp_done
+
+    clc
+    lda zp_room_obj_ptr
+    adc zp_room_obj_w
+    sta zp_room_obj_ptr
+    lda zp_room_obj_ptr+1
+    adc #0
+    sta zp_room_obj_ptr+1
+
+    inc zp_room_draw_y
+    jmp @stamp_row_loop
+
+@stamp_done
+    clc
+    lda zp_room_cur_x
+    adc zp_room_obj_w
+    sta zp_room_cur_x
+    dec zp_room_rep_w_cnt
+    beq @rep_x_done
+    jmp @rep_x_loop
+@rep_x_done
+
+    clc
+    lda zp_room_cur_y
+    adc zp_room_obj_h
+    sta zp_room_cur_y
+    dec zp_room_rep_h_cnt
+    beq @rep_y_done
+    jmp @rep_y_loop
+@rep_y_done
+
+@next_inst
+    inc zp_room_inst_idx
+    lda zp_room_inst_idx
+    cmp zp_room_inst_cnt
+    beq @done
+    jmp @inst_loop
+
+@done
+    rts
+.endp
+
+; ------------------------------------------------------------------------------
+; room_draw — Renders a compiled room into SCREEN_VRAM (40x24, 960 bytes) and
+;             builds room_block_map (120 bytes) and room_ladder_map (120 bytes)
+; Input:
+;   X = room ID (1..ROOM_MAX_ID)
+; Uses:
+;   Zero page $B0..$CE (see zeropage.asm)
+; Notes:
+;   - Clears SCREEN_VRAM, room_block_map, and room_ladder_map to 0.
+;   - Draws instances in stored order (non-blockable first, then blockable).
+;   - Expands repeat-x / repeat-y / repeat-xy in steps of (obj_w, obj_h).
+;   - Cell code 0 is transparent and never overwrites VRAM or sets blocking bits.
+; ------------------------------------------------------------------------------
+.proc room_draw
+    txa
+    pha                         ; Preserve room ID across clear routines
+    jsr clear_screen_vram
+    jsr clear_room_block_map
+    jsr clear_room_ladder_map
+    pla
+    tax                         ; X = room_id
+
+    jsr _room_init_inst_ptrs
+    bne @inst_loop
+    rts                         ; Empty room (N == 0)
 
 @inst_loop
     ldy zp_room_inst_idx

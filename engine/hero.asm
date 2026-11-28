@@ -11,6 +11,14 @@ PLAYFIELD_HEIGHT        = ROOM_HEIGHT * 8 ; 192 scanlines (rows 0..23)
 PLAYFIELD_BOTTOM_PMG_Y  = PLAYFIELD_TOP_PMG_Y + PLAYFIELD_HEIGHT ; 224 (first line below playfield)
 HERO_TOP_TO_PF_BOTTOM   = PLAYFIELD_TOP_PMG_Y - HERO_SPRITE_HEIGHT ; 14 (top_pmg = bottom_pf + 14)
 HERO_MIN_PMG_Y          = PLAYFIELD_TOP_PMG_Y ; Top clamp preventing PMG_P0 underflow
+HERO_BOTTOM_EDGE_PMG_Y  = PLAYFIELD_BOTTOM_PMG_Y - HERO_SPRITE_HEIGHT ; 206 (feet flush at row 23 bottom)
+
+; --- Room Edge Transition Request Codes (zp_room_change_req / zp_room_edge_hit) ---
+ROOM_EDGE_NONE          = 0
+ROOM_EDGE_LEFT          = 1
+ROOM_EDGE_RIGHT         = 2
+ROOM_EDGE_UP            = 3
+ROOM_EDGE_DOWN          = 4
 
 ; --- Hero Rendering, Movement & Collision Constants ---
 HERO_COLOR              = $AD       ; PAL color for Player 0 (PCOLR0 / COLPM0)
@@ -107,6 +115,9 @@ hero_squat_set_tbl
     .endif
     .if HERO_MIN_PMG_Y < HERO_SPRITE_HEIGHT
         .error 'HERO_MIN_PMG_Y is below HERO_SPRITE_HEIGHT'
+    .endif
+    .if HERO_BOTTOM_EDGE_PMG_Y <= HERO_MIN_PMG_Y
+        .error 'HERO_BOTTOM_EDGE_PMG_Y must exceed HERO_MIN_PMG_Y'
     .endif
     .if (HERO_COLLISION_WIDTH_CC < 1) || (HERO_COLLISION_WIDTH_CC > PLAYFIELD_WIDTH_CC)
         .error 'HERO_COLLISION_WIDTH_CC must be in 1..PLAYFIELD_WIDTH_CC'
@@ -484,7 +495,19 @@ hero_squat_set_tbl
 
 @cand_ready
     cmp zp_hero_x                       ; 3
-    beq @pop1_no_move                   ; 2/3   Already clamped against screen edge
+    bne @has_cand                       ; 2/3
+    pla                                 ; 4     A = dir (Stack empty)
+    cmp #HERO_FACING_RIGHT              ; 2
+    bne @edge_left                      ; 2/3
+    lda #ROOM_EDGE_RIGHT                ; 2
+    bne @set_edge                       ; 3     Unconditional (non-zero)
+@edge_left
+    lda #ROOM_EDGE_LEFT                 ; 2
+@set_edge
+    sta zp_room_edge_hit                ; 3     Signal horizontal room edge push
+    clc                                 ; 2
+    rts                                 ; 6
+@has_cand
     tax                                 ; 2     X = cand_x
     pha                                 ; 3     Stack: [dir, cand_x]
     lda zp_hero_tmp                     ; 3
@@ -973,6 +996,9 @@ hero_squat_set_tbl
     sta zp_hero_walk_sub
     sta zp_hero_fell_out
     sta zp_hero_drawn
+    lda #ROOM_EDGE_NONE
+    sta zp_room_change_req
+    sta zp_room_edge_hit
     lda #HERO_JUMP_DIR_NONE
     sta zp_hero_jump_dir
 
@@ -992,9 +1018,86 @@ hero_squat_set_tbl
 .endp
 
 ; ------------------------------------------------------------------------------
-; hero_update — Dispatches hero state machine once per frame, then updates PMG P0
+; hero_stop_at_edge — Resets grounded walk phase/frame when a horizontal room
+;                     transition is blocked by a solid wall at the entry edge
+; ------------------------------------------------------------------------------
+.proc hero_stop_at_edge
+    lda #0                              ; 2
+    sta zp_hero_walk_sub                ; 3
+    lda zp_hero_anim_frame              ; 3
+    cmp #HERO_STAND_FRAME               ; 2
+    beq @done                           ; 2/3   Already standing frame -> 0 redraw
+    lda #HERO_WALK_ANIM_TICKS           ; 2
+    sta zp_hero_anim_timer              ; 3
+    lda #HERO_STAND_FRAME               ; 2
+    sta zp_hero_anim_frame              ; 3
+    lda #1                              ; 2
+    sta zp_hero_dirty                   ; 3
+    jmp hero_pmg_draw                   ; 3+
+@done
+    rts                                 ; 6
+.endp
+
+; ------------------------------------------------------------------------------
+; hero_check_room_edge — Evaluates zp_room_edge_hit against current room neighbours
+;                        and writes ROOM_EDGE_* to zp_room_change_req iff valid.
+; Edge conditions (based on zp_hero_x in 0..152 & zp_hero_y in 32..206):
+;   - ROOM_EDGE_LEFT  (1): x == 0 (cols 0..1), stepping left, room_left[cur] != 0
+;   - ROOM_EDGE_RIGHT (2): x == HERO_MAX_X_CC (152, cols 38..39), stepping right, room_right[cur] != 0
+;   - ROOM_EDGE_UP    (3): ON_LADDER at y == HERO_MIN_PMG_Y (32), holding UP on row 0 ladder, room_up[cur] != 0
+;   - ROOM_EDGE_DOWN  (4): ON_LADDER at bottom edge y == 206, holding DOWN on row 23 ladder, room_down[cur] != 0
+;   - Always ROOM_EDGE_NONE (0) if zp_hero_fell_out != 0 or cur_room_id == 0.
+; ------------------------------------------------------------------------------
+.proc hero_check_room_edge
+    lda zp_hero_fell_out                ; 3
+    bne @none                           ; 2/3   Game over takes precedence
+    lda zp_room_edge_hit                ; 3
+    beq @none                           ; 2/3   No edge touched this frame
+    ldx cur_room_id                     ; 4
+    beq @none                           ; 2/3   Standalone harness (no room loaded)
+    cmp #ROOM_EDGE_RIGHT                ; 2
+    bcc @chk_left                       ; 2/3   1 = LEFT
+    beq @chk_right                      ; 2/3   2 = RIGHT
+    cmp #ROOM_EDGE_DOWN                 ; 2
+    bcc @chk_up                         ; 2/3   3 = UP
+    lda room_down,x                     ; 4     4 = DOWN
+    bne @req_ok                         ; 2/3
+@none
+    lda #ROOM_EDGE_NONE                 ; 2
+    sta zp_room_change_req              ; 3
+    rts                                 ; 6
+@chk_left
+    lda room_left,x                     ; 4
+    beq @none                           ; 2/3
+@req_ok
+    lda zp_room_edge_hit                ; 3
+    sta zp_room_change_req              ; 3
+    rts                                 ; 6
+@chk_right
+    lda room_right,x                    ; 4
+    beq @none                           ; 2/3
+    bne @req_ok                         ; 3     Unconditional (zp_room_edge_hit != 0)
+@chk_up
+    lda room_up,x                       ; 4
+    beq @none                           ; 2/3
+    bne @req_ok                         ; 3     Unconditional (zp_room_edge_hit != 0)
+.endp
+
+; ------------------------------------------------------------------------------
+; hero_update — Clears per-frame edge mailbox, updates hero state, then checks room edge
 ; ------------------------------------------------------------------------------
 .proc hero_update
+    lda #ROOM_EDGE_NONE                 ; 2
+    sta zp_room_edge_hit                ; 3
+    sta zp_room_change_req              ; 3
+    jsr hero_update_state               ; 6+
+    jmp hero_check_room_edge            ; 3+
+.endp
+
+; ------------------------------------------------------------------------------
+; hero_update_state — Dispatches hero state machine once per frame, then updates PMG P0
+; ------------------------------------------------------------------------------
+.proc hero_update_state
     lda zp_hero_state                   ; 3
     beq @standing                       ; 2/3
     cmp #HERO_STATE_FALLING             ; 2
@@ -1161,6 +1264,9 @@ hero_squat_set_tbl
     jmp hero_pmg_draw                   ; 3+
 
 @blocked
+    jsr hero_check_room_edge            ; 6+
+    lda zp_room_change_req              ; 3
+    bne @draw                           ; 2/3   Preserve walk phase across pending room transition
     lda #0                              ; 2
     sta zp_hero_walk_sub                ; 3     Reset walk phase against wall or screen edge
     lda zp_hero_anim_frame              ; 3
@@ -1501,7 +1607,17 @@ hero_squat_set_tbl
     lda #HERO_MIN_PMG_Y                 ; 2
 @up_y_ok
     cmp zp_hero_y                       ; 3
-    beq @up_done                        ; 2/3
+    bne @up_try_move                    ; 2/3
+    ; At HERO_MIN_PMG_Y pushing UP: request ROOM_EDGE_UP if footprint overlaps row 0 ladder
+    jsr hero_footprint_cols             ; 6+    A = col_left, X = col_right
+    ldy #0                              ; 2
+    jsr row_range_ladder                ; 6+
+    bcc @up_jmp_done                    ; 2/3
+    lda #ROOM_EDGE_UP                   ; 2
+    sta zp_room_edge_hit                ; 3
+@up_jmp_done
+    jmp @done_move                      ; 3
+@up_try_move
     pha                                 ; 3     Stack: [cand_y]
     ldx zp_hero_x                       ; 3
     jsr hero_blocked_at                 ; 6+    Reject ceiling collision
@@ -1585,8 +1701,28 @@ hero_squat_set_tbl
     pla                                 ; 4     A = new_bottom_pf
     clc                                 ; 2
     adc #HERO_TOP_TO_PF_BOTTOM          ; 2     cand_y
-    cmp #PLAYFIELD_BOTTOM_PMG_Y         ; 2
-    bcs @down_fell_out                  ; 2/3
+    cmp #(HERO_BOTTOM_EDGE_PMG_Y + 1)   ; 2     Past row 23 bottom boundary (> 206)?
+    bcc @down_in_bounds                 ; 2/3
+
+    ; Clamp bottom of playfield to HERO_BOTTOM_EDGE_PMG_Y and check row 23 ladder
+    lda #HERO_BOTTOM_EDGE_PMG_Y         ; 2
+    cmp zp_hero_y                       ; 3
+    beq @down_chk_edge                  ; 2/3
+    sta zp_hero_y                       ; 3
+    lda #1                              ; 2
+    sta zp_hero_dirty                   ; 3
+    inc zp_hero_cmd                     ; 5     moved = 1
+@down_chk_edge
+    jsr hero_footprint_cols             ; 6+    A = col_left, X = col_right
+    ldy #(ROOM_HEIGHT - 1)              ; 2
+    jsr row_range_ladder                ; 6+
+    bcc @down_jmp_done                  ; 2/3
+    lda #ROOM_EDGE_DOWN                 ; 2
+    sta zp_room_edge_hit                ; 3
+@down_jmp_done
+    jmp @done_move                      ; 3
+
+@down_in_bounds
     sta zp_hero_y                       ; 3
     lda #1                              ; 2
     sta zp_hero_dirty                   ; 3
@@ -1609,15 +1745,6 @@ hero_squat_set_tbl
     bcs @done_move                      ; 2/3   Still on ladder
     jsr hero_enter_falling              ; 6+    Hanging ladder ended -> fall
     jmp hero_pmg_draw                   ; 3+
-
-@down_fell_out
-    sta zp_hero_y                       ; 3
-    lda #HERO_JUMP_DIR_NONE             ; 2
-    sta zp_hero_jump_dir                ; 3
-    jsr hero_pmg_erase_drawn            ; 6+
-    lda #1                              ; 2
-    sta zp_hero_fell_out                ; 3
-    rts                                 ; 6
 
 @done_move
     lda zp_hero_cmd                     ; 3

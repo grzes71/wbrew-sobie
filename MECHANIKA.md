@@ -60,18 +60,28 @@ pomieszczenie i umieszcza postać przy przeciwległej krawędzi:
 
   Wyjście z bieżącego pomieszczenia   Wejście do następnego
   ----------------------------------- -----------------------
-  Prawo                               Lewa krawędź
-  Lewo                                Prawa krawędź
-  Góra                                Dolna krawędź
-  Dół                                 Górna krawędź
+  Prawo (`walk`/`jump`/`fall`)        Lewa krawędź (`x = 0`)
+  Lewo (`walk`/`jump`/`fall`)         Prawa krawędź (`x = 152`)
+  Góra (tylko po drabinie)            Dolna krawędź (`y = 206`)
+  Dół (tylko po drabinie)             Górna krawędź (`y = 32`)
 
-W miarę możliwości pozycja na osi prostopadłej do kierunku przejścia
-jest zachowywana. Przykładowo przy przejściu w prawo Koval pojawia się
-po lewej stronie nowego pomieszczenia na zbliżonej wysokości.
-
-Nie istnieje obowiązek automatycznego łączenia sąsiednich pól siatki.
-Przejścia mogą być zablokowane, nieobecne lub --- jeśli projekt poziomu
-tego wymaga --- jednokierunkowe.
+-   **Przejścia poziome (lewo / prawo):** wysokość (`Y`), stan (chodzenie,
+    skok lub spadanie), prędkość pozioma, zwrot i faza animacji (liczniki
+    skoku/spadania) są zachowywane po przejściu. Po wejściu do nowego
+    pomieszczenia stosowane jest normalne sprawdzanie podłoża (lądowanie
+    lub przejście w spadanie).
+-   **Przejścia pionowe (góra / dół):** możliwe są wyłącznie podczas
+    wspinania po drabinie (`NA_DRABINIE`) i wymagają obecności drabiny
+    przy odpowiedniej krawędzi w pokoju docelowym (stan drabiny zostaje
+    zachowany). Zwykłe spadanie poza dolną krawędź ekranu **zawsze kończy
+    grę** (`Game Over`), nawet gdy istnieje sąsiad poniżej.
+-   **Brak sąsiada lub zablokowany cel:** gdy sąsiednie pomieszczenie nie
+    istnieje (`0`) albo prostokąt ciała Kovala koliduje w docelowym miejscu
+    z obiektem `blockable` (lub przy wejściu pionowym brakuje drabiny),
+    przejście jest odrzucane --- Koval zatrzymuje się przy krawędzi jak przy
+    ścianie, bez migotania ekranu.
+-   Połączenia są określane jawnie na siatce `pos` i mogą być
+    jednokierunkowe lub nieobecne.
 
 ### 2.4. Piętra w pomieszczeniu (Floors)
 
@@ -182,13 +192,15 @@ lewo/prawo, bez spadania.
 
 **Skok z drabiny i na drabinę.**
 
--   Skok z drabiny jest dozwolony (w staniu, schodzeniu i wspinaniu).
-    Kończy stan wspinania i uruchamia zwykły skok.
--   Skok na drabinę jest dozwolony: w trakcie skoku Koval może wylądować
-    na szczeblu drabiny (jak na obiekcie blockable) albo chwycić drabinę
-    za sobą wciskając "do przodu" (góra).
--   Dokładne reguły chwytania drabiny w locie wynikają z implementacji i
-    powinny być tu uzupełnione po jej zakończeniu.
+-   Wciśnięcie `FIRE` podczas stania lub wspinania/schodzenia na drabinie
+    kończy stan drabiny i uruchamia zwykły skok (zgodnie z trzymanym
+    kierunkiem lewo/prawo lub bieżącym zwrotem).
+-   Skok na drabinę jest dozwolony: podczas opadania ze skoku (lub
+    zwykłego spadania) Koval może wylądować na szczeblu drabiny (jak na
+    obiekcie blockable), a po klatce startowej skoku w locie czyste
+    wychylenie joysticka „do przodu" (góra) chwyta drabinę nakładającą
+    się na ciało Kovala (`NA_DRABINIE`). Skoki ukośne (`góra+lewo` /
+    `góra+prawo`) przelatują swobodnie przez drabiny podczas wznoszenia.
 
 **Stany.** W trakcie wspinania grawitacja jest wyłączona. Model
 stanów: `NORMAL ↔ NA_DRABINIE (stanie / wspinanie / schodzenie) ↔ SKOK`.

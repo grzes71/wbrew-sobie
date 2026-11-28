@@ -1,18 +1,67 @@
 ; ==============================================================================
-; SCENES/GAME.ASM — Main Gameplay State (STATE_GAME)
+; SCENES/GAME.ASM — Main Gameplay State (STATE_GAME) & Room Switching
 ; ==============================================================================
 
-.proc game_enter
-    ; 1. Disable DLI, display DMA, and VBI animations while building room display
-    lda #$40
+; ------------------------------------------------------------------------------
+; game_begin_display_blank — Disables DLI, playfield DMA, and VBI animations
+; ------------------------------------------------------------------------------
+.proc game_begin_display_blank
+    lda #$40                    ; Keep VBI enabled, disable DLI
     sta NMIEN
     lda #0
     sta SDMCTL
     sta DMACTL
     sta zp_anim_active
     sta zp_anim_pending
+    rts
+.endp
+
+; ------------------------------------------------------------------------------
+; game_commit_display — Atomically installs room Display List/DLI/VBI & enables DMA
+; ------------------------------------------------------------------------------
+.proc game_commit_display
+    lda #$00
+    sta NMIEN
+
+    lda #<room_dlist
+    sta SDLSTL
+    sta DLISTL
+    lda #>room_dlist
+    sta SDLSTH
+    sta DLISTH
+
+    lda #<room_dli_handler
+    sta VDSLST
+    lda #>room_dli_handler
+    sta VDSLST+1
+
+    lda #<game_vbi_deferred
+    sta VVBLKD
+    lda #>game_vbi_deferred
+    sta VVBLKD+1
+
+    lda #GAME_DMACTL
+    sta SDMCTL
+    sta DMACTL
+
+    sta NMIRES
+    lda room_dli_count
+    beq @no_dli
+    lda #$C0                    ; VBI + DLI enabled
+    bne @set_nmien              ; unconditional (non-zero)
+@no_dli
+    lda #$40                    ; VBI only (uniform room style)
+@set_nmien
+    sta NMIEN
+    rts
+.endp
+
+.proc game_enter
+    ; 1. Disable DLI, display DMA, and VBI animations while building room display
+    jsr game_begin_display_blank
 
     ; 2. Silence / disable PMG inherited from Title Screen
+    lda #0
     sta GRACTL
     sta GPRIOR
     sta PRIOR
@@ -42,42 +91,174 @@
     ldy #START_Y
     jsr hero_init
 
-    ; 4. Atomically install room Display List, DLI handler, and Deferred VBI vector
-    lda #$00
-    sta NMIEN
+    ; 4. Atomically install Display List, DLI, deferred VBI, DMA, and NMIEN
+    jmp game_commit_display
+.endp
 
-    lda #<room_dlist
-    sta SDLSTL
-    sta DLISTL
-    lda #>room_dlist
-    sta SDLSTH
-    sta DLISTH
+; ------------------------------------------------------------------------------
+; game_try_room_transition — Probes target room geometry cleanly without touching
+;                            SCREEN_VRAM; commits room switch & hero placement if valid,
+;                            or restores current room maps silently if refused.
+; Input:
+;   zp_room_change_req = ROOM_EDGE_LEFT/RIGHT/UP/DOWN (1..4)
+; ------------------------------------------------------------------------------
+.proc game_try_room_transition
+    lda zp_room_change_req
+    bne @check_cur_room
+    rts
+@check_cur_room
+    ldx cur_room_id
+    beq @refuse_no_restore
 
-    lda #<room_dli_handler
-    sta VDSLST
-    lda #>room_dli_handler
-    sta VDSLST+1
+    ; Resolve target_room from room_left/right/up/down[cur_room_id]
+    cmp #ROOM_EDGE_RIGHT
+    bcc @dir_left
+    beq @dir_right
+    cmp #ROOM_EDGE_DOWN
+    bcc @dir_up
+    lda room_down,x
+    jmp @have_target
+@dir_left
+    lda room_left,x
+    jmp @have_target
+@dir_right
+    lda room_right,x
+    jmp @have_target
+@dir_up
+    lda room_up,x
 
-    lda #<game_vbi_deferred
-    sta VVBLKD
-    lda #>game_vbi_deferred
-    sta VVBLKD+1
+@have_target
+    beq @refuse_no_restore
+    sta zp_room_edge_hit        ; Preserve target_room ID in $FF (safe from room/hero scratch)
 
-    ; 5. Re-enable normal playfield + single-line Players DMA ($3A)
-    lda #GAME_DMACTL
-    sta SDMCTL
-    sta DMACTL
+    ; Probe target room block & ladder maps non-destructively (0 VRAM/DMA writes)
+    tax
+    jsr room_build_maps
 
-    ; 6. Clear latched NMI flags and enable DLI only if room uses style changes
-    sta NMIRES
-    lda room_dli_count
-    beq @no_dli
-    lda #$C0                    ; VBI + DLI enabled
-    bne @set_nmien              ; unconditional (non-zero)
-@no_dli
-    lda #$40                    ; VBI only (uniform room style)
-@set_nmien
-    sta NMIEN
+    ; Check target hero body box (cand_x, cand_y) against target room's block map
+    lda zp_room_change_req
+    cmp #ROOM_EDGE_RIGHT
+    bcc @cand_left
+    beq @cand_right
+    cmp #ROOM_EDGE_DOWN
+    bcc @cand_up
+
+    ; DOWN transition: keep zp_hero_x, cand_y = HERO_MIN_PMG_Y
+    ldx zp_hero_x
+    lda #HERO_MIN_PMG_Y
+    jsr hero_blocked_at
+    bcs @refuse_restore
+    jsr hero_footprint_cols     ; A = col_left, X = col_right (cand_x == zp_hero_x)
+    ldy #0                      ; Top row in room_down must contain ladder
+    jsr row_range_ladder
+    bcc @refuse_restore
+    jmp @accept
+
+@cand_left
+    ; LEFT transition: cand_x = HERO_MAX_X_CC, keep zp_hero_y
+    ldx #HERO_MAX_X_CC
+    lda zp_hero_y
+    jsr hero_blocked_at
+    bcs @refuse_restore
+    jmp @accept
+
+@cand_right
+    ; RIGHT transition: cand_x = 0, keep zp_hero_y
+    ldx #0
+    lda zp_hero_y
+    jsr hero_blocked_at
+    bcs @refuse_restore
+    jmp @accept
+
+@cand_up
+    ; UP transition: keep zp_hero_x, cand_y = HERO_BOTTOM_EDGE_PMG_Y
+    ldx zp_hero_x
+    lda #HERO_BOTTOM_EDGE_PMG_Y
+    jsr hero_blocked_at
+    bcs @refuse_restore
+    jsr hero_footprint_cols
+    ldy #(ROOM_HEIGHT - 1)      ; Bottom row in room_up must contain ladder
+    jsr row_range_ladder
+    bcs @accept
+
+@refuse_restore
+    ldx cur_room_id
+    jsr room_build_maps
+@refuse_no_restore
+    lda zp_room_change_req
+    pha                         ; Save direction to handle horizontal walk stop
+    lda #ROOM_EDGE_NONE
+    sta zp_room_change_req
+    sta zp_room_edge_hit
+    pla
+    cmp #(ROOM_EDGE_RIGHT + 1)
+    bcs @done
+    lda zp_hero_state
+    cmp #HERO_STATE_STANDING
+    bne @done
+    jsr hero_stop_at_edge
+@done
+    rts
+
+@accept
+    ; Blank display during VRAM/DLIST/anim rebuild, then update hero BEFORE unblanking
+    jsr game_begin_display_blank
+    ldx zp_room_edge_hit
+    jsr room_draw
+    ldx zp_room_edge_hit
+    jsr room_setup_display
+    ldx zp_room_edge_hit
+    jsr room_anim_init
+
+    lda zp_room_change_req
+    cmp #ROOM_EDGE_RIGHT
+    bcc @apply_left
+    beq @apply_right
+    cmp #ROOM_EDGE_DOWN
+    bcc @apply_up
+    lda #HERO_MIN_PMG_Y
+    sta zp_hero_y
+    jmp @post_move
+@apply_left
+    lda #HERO_MAX_X_CC
+    sta zp_hero_x
+    jmp @post_move
+@apply_right
+    lda #0
+    sta zp_hero_x
+    jmp @post_move
+@apply_up
+    lda #HERO_BOTTOM_EDGE_PMG_Y
+    sta zp_hero_y
+
+@post_move
+    ; Apply support checks in new room for horizontal transitions
+    lda zp_room_change_req
+    cmp #(ROOM_EDGE_RIGHT + 1)
+    bcs @commit_draw
+    lda zp_hero_state
+    cmp #HERO_STATE_STANDING
+    beq @chk_stand_sup
+    cmp #HERO_STATE_FALLING
+    bne @commit_draw
+    jsr hero_check_support
+    bcc @commit_draw
+    jsr hero_enter_standing
+    jmp @commit_draw
+@chk_stand_sup
+    jsr hero_check_support
+    bcs @commit_draw
+    jsr hero_enter_falling
+
+@commit_draw
+    lda #1
+    sta zp_hero_dirty
+    jsr hero_pmg_draw
+    jsr game_commit_display
+
+    lda #ROOM_EDGE_NONE
+    sta zp_room_change_req
+    sta zp_room_edge_hit
     rts
 .endp
 
@@ -86,10 +267,16 @@
     lda #0
     sta zp_dli_idx
 
-    ; Advance hero physics, fall animation, landing, and bottom-edge check
+    ; Advance hero physics, animation, and bottom-edge / room-edge check
     jsr hero_update
     lda zp_hero_fell_out
     bne @failure
+
+    ; Handle pending room transition if requested by hero_check_room_edge
+    lda zp_room_change_req
+    beq @no_room_change
+    jsr game_try_room_transition
+@no_room_change
 
     ; Allow manual FIRE exit for testing/existing state flow:
     ;   - Joy UP held (bit 0 of zp_joy_curr == 0) -> STATE_GAME_OVER_SUCCESS
