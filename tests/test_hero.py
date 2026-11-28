@@ -37,8 +37,11 @@ DEFAULT_MADS = Path("c:/Apps/Mad-Assembler-2.1.6/bin/windows_x86_64/mads.exe")
 
 # Atari hardware & OS shadow addresses
 HPOSP0 = 0xD000
+HPOSP1 = 0xD001
 SIZEP0 = 0xD008
+SIZEP1 = 0xD009
 COLPM0 = 0xD012
+COLPM1 = 0xD013
 PRIOR = 0xD01B
 GRACTL = 0xD01D
 TRIG0 = 0xD010
@@ -48,6 +51,7 @@ PMBASE = 0xD407
 SDMCTL = 0x022F
 GPRIOR = 0x026F
 PCOLR0 = 0x02C0
+PCOLR1 = 0x02C1
 
 
 def _find_mads() -> Path | None:
@@ -135,21 +139,47 @@ def _read_block_map(mem: bytearray | ObservableMemory, bmap_addr: int) -> list[l
     return out
 
 
+def _encode_4color_frame(pixels: list[str]) -> tuple[list[int], list[int]]:
+    """Independent reference encoder: 4-color pixel rows ('0'..'3') -> (P0 bytes, P1 bytes)."""
+    p0: list[int] = []
+    p1: list[int] = []
+    for row in pixels:
+        b0 = 0
+        b1 = 0
+        for ch in row:
+            v = int(ch)
+            b0 = (b0 << 1) | (v & 1)
+            b1 = (b1 << 1) | ((v >> 1) & 1)
+        p0.append(b0)
+        p1.append(b1)
+    return p0, p1
+
+
 def _assert_no_trails(
     mem: bytearray | ObservableMemory,
     pmg_p0: int,
+    pmg_p1: int,
     top_y: int,
-    expected_bytes: list[int] | None,
+    expected_planes: tuple[list[int], list[int]] | None,
+    sprite_height: int = HERO_SPRITE_HEIGHT,
 ) -> None:
-    """Assert PMG_P0 (256 B) holds exact expected 18-byte frame at [top_y..top_y+17] and 0 elsewhere."""
-    buf = list(mem[pmg_p0 : pmg_p0 + 256])
-    if expected_bytes is None:
-        assert buf == [0] * 256, "Expected completely cleared PMG_P0 buffer"
+    """Assert PMG_P0 and PMG_P1 (256 B each) hold exact clipped frame at top_y and 0 elsewhere."""
+    buf0 = list(mem[pmg_p0 : pmg_p0 + 256])
+    buf1 = list(mem[pmg_p1 : pmg_p1 + 256])
+    if expected_planes is None:
+        assert buf0 == [0] * 256, "Expected completely cleared PMG_P0 buffer"
+        assert buf1 == [0] * 256, "Expected completely cleared PMG_P1 buffer"
         return
-    assert len(expected_bytes) == HERO_SPRITE_HEIGHT
-    expected_buf = [0] * 256
-    expected_buf[top_y : top_y + HERO_SPRITE_HEIGHT] = expected_bytes
-    assert buf == expected_buf
+    exp_p0, exp_p1 = expected_planes
+    assert len(exp_p0) == sprite_height and len(exp_p1) == sprite_height
+    copy_len = max(0, min(sprite_height, 256 - top_y))
+    expected_buf0 = [0] * 256
+    expected_buf1 = [0] * 256
+    if copy_len > 0:
+        expected_buf0[top_y : top_y + copy_len] = exp_p0[:copy_len]
+        expected_buf1[top_y : top_y + copy_len] = exp_p1[:copy_len]
+    assert buf0 == expected_buf0
+    assert buf1 == expected_buf1
 
 
 def _write_test_png(path: Path) -> None:
@@ -339,31 +369,39 @@ def _build_synthetic_hero_env(
 
 
 def test_generated_hero_tables_match_sprite_json(tmp_path: Path) -> None:
-    """All 8 hero sets, names, 18B frames, durations, deduplication & error checks match JSON."""
+    """All required hero sets, names, dual-plane frames, colors, durations & deduplication match JSON."""
     raw = json.loads(HERO_JSON.read_text(encoding="utf-8"))
     out1 = tmp_path / "hero_a"
     out2 = tmp_path / "hero_b"
     rep1 = compile_hero_sprites(HERO_JSON, out1)
-    rep2 = compile_hero_sprites(HERO_JSON, out2)
+    compile_hero_sprites(HERO_JSON, out2)
     assert (out1 / "hero_defs.asm").read_text(encoding="utf-8") == (out2 / "hero_defs.asm").read_text(encoding="utf-8")
     assert (out1 / "hero_sprites.asm").read_text(encoding="utf-8") == (out2 / "hero_sprites.asm").read_text(encoding="utf-8")
 
-    # Verify all 8 sets in compiled XEX match sprites/project.sprite.json byte-for-byte
+    # Verify all required sets in compiled XEX match sprites/project.sprite.json byte-for-byte
     mem = bytearray(65536)
     _load_xex(XEX_PATH, mem)
     labels = _parse_labels(LAB_PATH)
 
-    assert labels["HERO_SPRITE_HEIGHT"] == HERO_SPRITE_HEIGHT
-    assert labels["HERO_SPRITE_WIDTH_CC"] == HERO_SPRITE_WIDTH_CC
-    assert labels["HERO_NUM_SETS"] == 8
+    sprites_by_name = {s["description"]: s for s in raw["sprites"]}
+    expected_heights = {int(sprites_by_name[name]["height"]) for _, (name, _) in REQUIRED_HERO_SETS.items()}
+    assert len(expected_heights) == 1
+    sprite_height = next(iter(expected_heights))
 
-    sprites_by_id = {int(s["id"]): s for s in raw["sprites"]}
+    assert labels["HERO_SPRITE_HEIGHT"] == sprite_height == rep1.sprite_height
+    assert labels["HERO_SPRITE_WIDTH_CC"] == HERO_SPRITE_WIDTH_CC
+    assert labels["HERO_NUM_SETS"] == len(REQUIRED_HERO_SETS)
+    assert labels["HERO_COLOR0"] == rep1.color0
+    assert labels["HERO_COLOR1"] == rep1.color1
+
     total_frames_json = 0
     for sid, (expected_name, const_name) in REQUIRED_HERO_SETS.items():
         assert labels[const_name] == sid
-        s_json = sprites_by_id[sid]
-        assert s_json["description"] == expected_name
-        assert s_json["width"] == 8 and s_json["height"] == 18
+        s_json = sprites_by_name[expected_name]
+        assert s_json["width"] == HERO_SPRITE_WIDTH_CC
+        assert s_json["color_mode"] == 4
+        assert s_json["color"] == rep1.color0
+        assert s_json["color2"] == rep1.color1
 
         cnt = mem[labels["HERO_SET_COUNT"] + sid]
         dur = mem[labels["HERO_SET_DUR"] + sid]
@@ -373,44 +411,104 @@ def test_generated_hero_tables_match_sprite_json(tmp_path: Path) -> None:
         total_frames_json += cnt
 
         for f_idx, f_obj in enumerate(s_json["frames"]):
-            expected_bytes = [int(row, 2) for row in f_obj["pixels"]]
-            ptr = mem[labels["HERO_FRAME_LO"] + base + f_idx] | (
-                mem[labels["HERO_FRAME_HI"] + base + f_idx] << 8
+            exp_p0, exp_p1 = _encode_4color_frame(f_obj["pixels"])
+            ptr_p0 = mem[labels["HERO_FRAME_P0_LO"] + base + f_idx] | (
+                mem[labels["HERO_FRAME_P0_HI"] + base + f_idx] << 8
             )
-            assert list(mem[ptr : ptr + 18]) == expected_bytes
-            # Also verify per-set pointer aliases match flat table
-            alias_ptr = mem[labels[f"HERO_SET_{sid}_LO"] + f_idx] | (
-                mem[labels[f"HERO_SET_{sid}_HI"] + f_idx] << 8
+            ptr_p1 = mem[labels["HERO_FRAME_P1_LO"] + base + f_idx] | (
+                mem[labels["HERO_FRAME_P1_HI"] + base + f_idx] << 8
             )
-            assert alias_ptr == ptr
+            assert list(mem[ptr_p0 : ptr_p0 + sprite_height]) == exp_p0
+            assert list(mem[ptr_p1 : ptr_p1 + sprite_height]) == exp_p1
+            # Verify per-set pointer aliases match flat SoA tables
+            assert (
+                mem[labels[f"HERO_SET_{sid}_P0_LO"] + f_idx]
+                | (mem[labels[f"HERO_SET_{sid}_P0_HI"] + f_idx] << 8)
+            ) == ptr_p0
+            assert (
+                mem[labels[f"HERO_SET_{sid}_P1_LO"] + f_idx]
+                | (mem[labels[f"HERO_SET_{sid}_P1_HI"] + f_idx] << 8)
+            ) == ptr_p1
 
     assert labels["HERO_TOTAL_FRAMES"] == total_frames_json
     assert rep1.total_bytes > 0
 
-    # Verify fallback timing when animation.frame_duration is omitted & deduplication of identical frames
+    # Verify fallback timing when animation.frame_duration is omitted & plane deduplication
     no_dur_doc = copy.deepcopy(raw)
-    s8 = next(s for s in no_dur_doc["sprites"] if s["id"] == 8)
-    del s8["animation"]
-    s8["frames"].append(copy.deepcopy(s8["frames"][0]))
+    s_fall = next(s for s in no_dur_doc["sprites"] if s["description"] == "fall")
+    del s_fall["animation"]
+    s_fall["frames"].append(copy.deepcopy(s_fall["frames"][0]))
     p_nodur = tmp_path / "nodur.sprite.json"
     p_nodur.write_text(json.dumps(no_dur_doc), encoding="utf-8")
     rep_nd = compile_hero_sprites(p_nodur, tmp_path / "nd_out")
     assert rep_nd.sets[7].frame_duration == HERO_DEFAULT_FRAME_TICKS
     assert rep_nd.total_frames == rep1.total_frames + 1
-    assert rep_nd.unique_frames == rep1.unique_frames  # identical appended frame deduplicated
+    assert rep_nd.unique_planes == rep1.unique_planes
 
-    # Verify validation failures (missing ID, mismatched name, wrong height)
-    for mut_fn in (
-        lambda d: d["sprites"].__setitem__(0, {**d["sprites"][0], "id": 99}),
-        lambda d: d["sprites"].__setitem__(0, {**d["sprites"][0], "description": "wrong-name"}),
-        lambda d: d["sprites"].__setitem__(0, {**d["sprites"][0], "height": 16}),
-    ):
-        bad = copy.deepcopy(raw)
+
+def test_compiler_4color_encoding_and_validation_errors(tmp_path: Path) -> None:
+    """Synthetic in-memory JSON verifies 0..3 -> P0/P1 plane bit encoding and strict validation errors."""
+    h = 4
+    sample_rows = [
+        "01230123",
+        "32103210",
+        "11002233",
+        "00000000",
+    ]
+    syn_doc: dict[str, Any] = {
+        "version": 1,
+        "sprites": [
+            {
+                "id": 100 + sid,
+                "description": name,
+                "width": 8,
+                "height": h,
+                "color": 0xF4,
+                "color2": 0xF8,
+                "color_mode": 4,
+                "animation": {"frame_duration": 4, "loop": True},
+                "frames": [{"pixels": list(sample_rows)}],
+            }
+            for sid, (name, _) in REQUIRED_HERO_SETS.items()
+        ],
+    }
+    p_syn = tmp_path / "syn.sprite.json"
+    p_syn.write_text(json.dumps(syn_doc), encoding="utf-8")
+    rep = compile_hero_sprites(p_syn, tmp_path / "syn_out")
+
+    exp_p0, exp_p1 = _encode_4color_frame(sample_rows)
+    assert list(rep.sets[0].frames[0][0]) == exp_p0
+    assert list(rep.sets[0].frames[0][1]) == exp_p1
+    assert rep.sprite_height == h
+    assert rep.color0 == 0xF4 and rep.color1 == 0xF8
+    defs_txt = (tmp_path / "syn_out" / "hero_defs.asm").read_text(encoding="utf-8")
+    assert "HERO_COLOR0             = $F4" in defs_txt
+    assert "HERO_COLOR1             = $F8" in defs_txt
+    assert f"HERO_SPRITE_HEIGHT      = {h}" in defs_txt
+
+    # Validation rejections: bad char, missing/inconsistent color2, missing set, mismatched height, color_mode != 4, bad width/rows
+    def _mut_pixel(d: dict[str, Any]) -> None:
+        d["sprites"][0]["frames"][0]["pixels"][0] = "01240123"
+
+    mutations = [
+        _mut_pixel,
+        lambda d: d["sprites"][0].pop("color2"),
+        lambda d: d["sprites"][0].pop("color"),
+        lambda d: d["sprites"][0].__setitem__("color2", 0xAA),
+        lambda d: d["sprites"][0].__setitem__("color", 0x12),
+        lambda d: d["sprites"][0].__setitem__("color_mode", 2),
+        lambda d: d["sprites"][0].__setitem__("description", "wrong-name"),
+        lambda d: d["sprites"][0].__setitem__("height", 16),
+        lambda d: d["sprites"][0].__setitem__("width", 16),
+        lambda d: d["sprites"][0]["frames"][0]["pixels"].append("00000000"),
+    ]
+    for i, mut_fn in enumerate(mutations):
+        bad = copy.deepcopy(syn_doc)
         mut_fn(bad)
-        bp = tmp_path / "bad.sprite.json"
+        bp = tmp_path / f"bad_{i}.sprite.json"
         bp.write_text(json.dumps(bad), encoding="utf-8")
         with pytest.raises(HeroCompileError):
-            compile_hero_sprites(bp, tmp_path / "bad_out")
+            compile_hero_sprites(bp, tmp_path / f"bad_out_{i}")
 
 
 # ---------------------------------------------------------------------------
@@ -509,7 +607,7 @@ def test_blocking_map_synthetic_transparent_nonblockable_and_repeats(tmp_path: P
 
 def _ref_fall_trace(steps: list[int], start_y_cell: int, blocked_rows: set[int]) -> tuple[list[int], int | None]:
     """Reference Python simulation of hero_fall_steps returning (top_pmg_y_per_frame, landed_row or None)."""
-    top_to_bot = 32 - HERO_SPRITE_HEIGHT  # 14
+    top_to_bot = 32 - HERO_SPRITE_HEIGHT  # 8
     y_top = (start_y_cell + 1) * 8 + top_to_bot
     trace: list[int] = []
     idx = 0
@@ -533,7 +631,7 @@ def _ref_fall_trace(steps: list[int], start_y_cell: int, blocked_rows: set[int])
 
 
 def test_hero_standing_no_movement_and_pmg_registers(tmp_path: Path) -> None:
-    """Supported start stays STANDING with zero PMG redraws after init; verify PMG & disable registers."""
+    """Supported start stays STANDING with zero PMG redraws after init; verify P0+P1 & disable registers."""
     # Hero starts at x=6, y=9 (bottom at row 10); place solid brick at x=6, y=10 -> supported!
     mpu, mem, labels = _build_synthetic_hero_env(
         tmp_path,
@@ -553,51 +651,61 @@ def test_hero_standing_no_movement_and_pmg_registers(tmp_path: Path) -> None:
 
     assert mem[PMBASE] == labels["PMG_BASE"] >> 8
     assert mem[SIZEP0] == labels["HERO_SIZE"] == 0
-    assert mem[PCOLR0] == labels["HERO_COLOR"]
-    assert mem[COLPM0] == labels["HERO_COLOR"]
-    assert mem[HPOSP0] == labels["PLAYFIELD_LEFT_CC"] + 4 * 6
-    assert mem[GPRIOR] == labels["GAME_PRIOR"]
-    assert mem[PRIOR] == labels["GAME_PRIOR"]
+    assert mem[SIZEP1] == labels["HERO_SIZE"] == 0
+    assert mem[PCOLR0] == labels["HERO_COLOR0"]
+    assert mem[COLPM0] == labels["HERO_COLOR0"]
+    assert mem[PCOLR1] == labels["HERO_COLOR1"]
+    assert mem[COLPM1] == labels["HERO_COLOR1"]
+    exp_hpos = labels["PLAYFIELD_LEFT_CC"] + 4 * 6
+    assert mem[HPOSP0] == exp_hpos
+    assert mem[HPOSP1] == exp_hpos
+    assert mem[GPRIOR] == labels["GAME_PRIOR"] == 0x21
+    assert mem[PRIOR] == labels["GAME_PRIOR"] == 0x21
+    assert (mem[PRIOR] & 0x10) == 0  # Bit 4 clear (no 5th player in game)
+    assert (mem[PRIOR] & 0x20) == 0x20  # Bit 5 set (P0|P1 overlap color mix)
     assert mem[GRACTL] == labels["GAME_GRACTL"] == 0x02
 
     assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
     assert mem[labels["ZP_HERO_ANIM_SET"]] == labels["HERO_STAND_SET"]
     assert mem[labels["ZP_HERO_ANIM_FRAME"]] == labels["HERO_STAND_FRAME"]
 
-    stand_ptr = mem[labels["HERO_FRAME_LO"] + mem[labels["HERO_SET_BASE"] + labels["HERO_STAND_SET"]] + 0] | (
-        mem[labels["HERO_FRAME_HI"] + mem[labels["HERO_SET_BASE"] + labels["HERO_STAND_SET"]] + 0] << 8
-    )
-    stand_bytes = list(mem[stand_ptr : stand_ptr + 18])
+    h = labels["HERO_SPRITE_HEIGHT"]
+    base = mem[labels["HERO_SET_BASE"] + labels["HERO_STAND_SET"]]
+    ptr0 = mem[labels["HERO_FRAME_P0_LO"] + base] | (mem[labels["HERO_FRAME_P0_HI"] + base] << 8)
+    ptr1 = mem[labels["HERO_FRAME_P1_LO"] + base] | (mem[labels["HERO_FRAME_P1_HI"] + base] << 8)
+    stand_planes = (list(mem[ptr0 : ptr0 + h]), list(mem[ptr1 : ptr1 + h]))
     init_y = (9 + 1) * 8 + labels["HERO_TOP_TO_PF_BOTTOM"]
     assert mem[labels["ZP_HERO_Y"]] == init_y
-    _assert_no_trails(mem, labels["PMG_P0"], init_y, stand_bytes)
+    assert (init_y + h) % 8 == 0  # feet_y mod 8 == 0
+    _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], init_y, stand_planes, h)
 
-    # Track writes to PMG_P0 and HPOSP0 during hero_update -> ZERO writes when staying STANDING
+    # Track writes to PMG_P0, PMG_P1, HPOSP0, HPOSP1 during hero_update -> ZERO writes when staying STANDING
     pmg_writes: list[int] = []
     om.subscribe_to_write(range(labels["PMG_P0"], labels["PMG_P0"] + 256), lambda a, _v: pmg_writes.append(a))
-    om.subscribe_to_write([HPOSP0], lambda a, _v: pmg_writes.append(a))
+    om.subscribe_to_write(range(labels["PMG_P1"], labels["PMG_P1"] + 256), lambda a, _v: pmg_writes.append(a))
+    om.subscribe_to_write([HPOSP0, HPOSP1], lambda a, _v: pmg_writes.append(a))
     for _ in range(10):
         _run_subroutine(mpu_obs, labels["HERO_UPDATE"])
         assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
         assert mem[labels["ZP_HERO_Y"]] == init_y
     assert pmg_writes == []
 
-    # Verify hero_pmg_disable cleanly turns PMG off
+    # Verify hero_pmg_disable cleanly turns PMG off for both Players
     _run_subroutine(mpu_obs, labels["HERO_PMG_DISABLE"])
     assert mem[GRACTL] == 0x00
-    assert mem[HPOSP0] == 0x00
+    assert mem[HPOSP0] == 0x00 and mem[HPOSP1] == 0x00
     assert mem[SDMCTL] == 0x22 and mem[DMACTL] == 0x22
     assert mem[GPRIOR] == 0x00 and mem[PRIOR] == 0x00
-    _assert_no_trails(mem, labels["PMG_P0"], 0, None)
+    _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], 0, None, h)
 
 
 def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_path: Path) -> None:
-    """Verify exact fall steps, narrow left/right ledge landings, step=8 no-tunnelling, and zero trails."""
+    """Verify exact fall steps, narrow left/right ledge landings, step=8 no-tunnelling, and zero P0/P1 trails."""
     raw_sprite = json.loads(HERO_JSON.read_text(encoding="utf-8"))
 
-    def _frame_bytes_for(set_id: int, f_idx: int) -> list[int]:
-        s_obj = next(s for s in raw_sprite["sprites"] if int(s["id"]) == set_id)
-        return [int(r, 2) for r in s_obj["frames"][f_idx]["pixels"]]
+    def _frame_planes_for(set_name: str, f_idx: int) -> tuple[list[int], list[int]]:
+        s_obj = next(s for s in raw_sprite["sprites"] if s["description"] == set_name)
+        return _encode_4color_frame(s_obj["frames"][f_idx]["pixels"])
 
     # 1. Fall from y=1 onto floor at row 6; check left-edge (col 5) and right-edge (col 6) narrow 1-cell ledges
     for idx, ledge_col in enumerate((5, 6)):
@@ -608,6 +716,7 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
             start_x=5,
             start_y=1,
         )
+        h = labels["HERO_SPRITE_HEIGHT"]
         steps_tbl = list(mem[labels["HERO_FALL_STEPS"] : labels["HERO_FALL_STEPS"] + labels["HERO_FALL_STEP_COUNT"]])
         ref_trace, ref_row = _ref_fall_trace(steps_tbl, 1, {6})
         assert ref_row == 6
@@ -619,8 +728,8 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
         _run_subroutine(mpu, labels["HERO_INIT"])
         assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_FALLING"]
 
-        stand_bytes = _frame_bytes_for(1, 0)
-        fall_bytes = _frame_bytes_for(8, 0)
+        stand_planes = _frame_planes_for("walk-right", 0)
+        fall_planes = _frame_planes_for("fall", 0)
         observed_trace: list[int] = []
         for fnum in range(len(ref_trace)):
             _run_subroutine(mpu, labels["HERO_UPDATE"])
@@ -629,10 +738,11 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
             is_last = fnum == len(ref_trace) - 1
             if is_last:
                 assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
-                _assert_no_trails(mem, labels["PMG_P0"], cur_y, stand_bytes)
+                assert (cur_y + h) % 8 == 0
+                _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], cur_y, stand_planes, h)
             else:
                 assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_FALLING"]
-                _assert_no_trails(mem, labels["PMG_P0"], cur_y, fall_bytes)
+                _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], cur_y, fall_planes, h)
 
         assert observed_trace == ref_trace
 
@@ -644,7 +754,7 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
         start_x=10,
         start_y=8,
     )
-    # Patch step table in RAM to [8, 8, ...] before falling
+    h8 = labels8["HERO_SPRITE_HEIGHT"]
     step_cnt = labels8["HERO_FALL_STEP_COUNT"]
     for i in range(step_cnt):
         mem8[labels8["HERO_FALL_STEPS"] + i] = 8
@@ -657,8 +767,8 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
 
     ref8, row8 = _ref_fall_trace([8] * step_cnt, 8, {12})
     assert row8 == 12
-    stand_bytes = _frame_bytes_for(1, 0)
-    fall_bytes = _frame_bytes_for(8, 0)
+    stand_planes = _frame_planes_for("walk-right", 0)
+    fall_planes = _frame_planes_for("fall", 0)
     obs8: list[int] = []
     for fnum in range(len(ref8)):
         _run_subroutine(mpu8, labels8["HERO_UPDATE"])
@@ -667,23 +777,26 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
         _assert_no_trails(
             mem8,
             labels8["PMG_P0"],
+            labels8["PMG_P1"],
             cy,
-            stand_bytes if fnum == len(ref8) - 1 else fall_bytes,
+            stand_planes if fnum == len(ref8) - 1 else fall_planes,
+            h8,
         )
     assert obs8 == ref8
     assert mem8[labels8["ZP_HERO_STATE"]] == labels8["HERO_STATE_STANDING"]
 
 
 def test_hero_fall_animation_multiframe_cycling_and_upward_delta_clear(tmp_path: Path) -> None:
-    """Multi-frame set 8 cycles frames according to frame_duration and hero_pmg_draw clears UP deltas without trails."""
+    """Multi-frame set 8 cycles frames according to frame_duration and hero_pmg_draw clears UP deltas on both planes."""
     raw = json.loads(HERO_JSON.read_text(encoding="utf-8"))
-    s8 = next(s for s in raw["sprites"] if s["id"] == 8)
-    f_a = ["11111111" if r % 2 == 0 else "00000000" for r in range(18)]
-    f_b = ["01010101" for _ in range(18)]
-    f_c = ["10101010" for _ in range(18)]
-    s8["animation"]["frame_duration"] = 2
-    s8["frames"] = [{"pixels": f_a}, {"pixels": f_b}, {"pixels": f_c}]
-    fb_list = [[int(row, 2) for row in f["pixels"]] for f in s8["frames"]]
+    s_fall = next(s for s in raw["sprites"] if s["description"] == "fall")
+    h = int(s_fall["height"])
+    f_a = ["12301230" if r % 2 == 0 else "00000000" for r in range(h)]
+    f_b = ["01230123" for _ in range(h)]
+    f_c = ["32103210" for _ in range(h)]
+    s_fall["animation"]["frame_duration"] = 2
+    s_fall["frames"] = [{"pixels": f_a}, {"pixels": f_b}, {"pixels": f_c}]
+    fb_list = [_encode_4color_frame(f["pixels"]) for f in s_fall["frames"]]
 
     mpu, mem, labels = _build_synthetic_hero_env(
         tmp_path,
@@ -697,19 +810,58 @@ def test_hero_fall_animation_multiframe_cycling_and_upward_delta_clear(tmp_path:
     mpu.x = labels["START_X"]
     mpu.y = labels["START_Y"]
     _run_subroutine(mpu, labels["HERO_INIT"])
-    _assert_no_trails(mem, labels["PMG_P0"], mem[labels["ZP_HERO_Y"]], fb_list[0])
+    _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], mem[labels["ZP_HERO_Y"]], fb_list[0], h)
 
     expected_frames = [0, 1, 1, 2, 2, 0, 0]
     for exp_f in expected_frames:
         _run_subroutine(mpu, labels["HERO_UPDATE"])
         assert mem[labels["ZP_HERO_ANIM_FRAME"]] == exp_f
-        _assert_no_trails(mem, labels["PMG_P0"], mem[labels["ZP_HERO_Y"]], fb_list[exp_f])
+        _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], mem[labels["ZP_HERO_Y"]], fb_list[exp_f], h)
 
-    # Also test moving UP cleanly clears only vacated bottom scanlines without trails
+    # Also test moving UP cleanly clears only vacated bottom scanlines without trails on both planes
     mem[labels["ZP_HERO_Y"]] = mem[labels["ZP_HERO_DRAW_Y"]] - 5
     mem[labels["ZP_HERO_DIRTY"]] = 1
     _run_subroutine(mpu, labels["HERO_PMG_DRAW"])
-    _assert_no_trails(mem, labels["PMG_P0"], mem[labels["ZP_HERO_Y"]], fb_list[expected_frames[-1]])
+    _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], mem[labels["ZP_HERO_Y"]], fb_list[expected_frames[-1]], h)
+
+
+def test_hero_4color_draw_edges_clipping_and_erase(tmp_path: Path) -> None:
+    """Verify P0+P1 drawing at top/bottom edges, clipping near Y=224/244 with 0 P2 overwrite, and vertical erase."""
+    raw = json.loads(HERO_JSON.read_text(encoding="utf-8"))
+    s_stand = next(s for s in raw["sprites"] if s["description"] == "walk-right")
+    h = int(s_stand["height"])
+    solid_rows = ["12312312" for _ in range(h)]
+    s_stand["frames"][0]["pixels"] = solid_rows
+    exp_planes = _encode_4color_frame(solid_rows)
+
+    mpu, mem, labels = _build_synthetic_hero_env(
+        tmp_path,
+        placed=[{"object": 1, "x": 4, "y": 5}],
+        start_x=4,
+        start_y=4,
+        sprite_doc_override=raw,
+    )
+    mpu.x = 1
+    _run_subroutine(mpu, labels["ROOM_DRAW"])
+    mpu.x = labels["START_X"]
+    mpu.y = labels["START_Y"]
+    _run_subroutine(mpu, labels["HERO_INIT"])
+
+    pmg_p2 = labels["PMG_P2"]
+    mem[pmg_p2 : pmg_p2 + 256] = b"\xAA" * 256
+
+    # Top edge (HERO_MIN_PMG_Y = 32), bottom edge (HERO_BOTTOM_EDGE_PMG_Y = 200), near 224 (223), clipped 244
+    for y_pos in (labels["HERO_MIN_PMG_Y"], labels["HERO_BOTTOM_EDGE_PMG_Y"], 223, 244, 210, labels["HERO_MIN_PMG_Y"]):
+        mem[labels["ZP_HERO_Y"]] = y_pos
+        mem[labels["ZP_HERO_DIRTY"]] = 1
+        _run_subroutine(mpu, labels["HERO_PMG_DRAW"])
+        _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], y_pos, exp_planes, h)
+        assert mem[pmg_p2 : pmg_p2 + 256] == bytearray([0xAA] * 256), "PMG_P2 must never be overwritten"
+
+    # Erase drawn leaves both PMG_P0 and PMG_P1 completely zeroed and PMG_P2 untouched
+    _run_subroutine(mpu, labels["HERO_PMG_ERASE_DRAWN"])
+    _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], 0, None, h)
+    assert mem[pmg_p2 : pmg_p2 + 256] == bytearray([0xAA] * 256)
 
 
 def test_hero_bottom_row_y23_fall_triggers_game_over_no_overflow(tmp_path: Path) -> None:
@@ -720,8 +872,6 @@ def test_hero_bottom_row_y23_fall_triggers_game_over_no_overflow(tmp_path: Path)
     mpu = MPU(memory=mem)
     mpu.reset()
 
-    # Run Room 1 up to state machine entering STATE_GAME, then inspect START_Y / patch START_Y test in harness?
-    # Verify via full state machine with synthetic bottom-fall check:
     steps_tbl = list(mem[labels["HERO_FALL_STEPS"] : labels["HERO_FALL_STEPS"] + labels["HERO_FALL_STEP_COUNT"]])
     ref_trace, landed = _ref_fall_trace(steps_tbl, 23, set())
     assert landed is None and len(ref_trace) >= 1
@@ -743,8 +893,6 @@ def test_hero_bottom_row_y23_fall_triggers_game_over_no_overflow(tmp_path: Path)
     mem[TRIG0] = 0x01
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
 
-    # Place hero cleanly at y=23 over an unblocked column in Room 1 (clear col 35..36 in row 24 is already free)
-    # Re-init hero via hero_init(X=35, Y=23) after clearing blocking bits? Wait row 24+ is ALWAYS unblocked!
     mpu.x = 35
     mpu.y = 23
     _run_subroutine(mpu, labels["HERO_INIT"])
@@ -757,20 +905,20 @@ def test_hero_bottom_row_y23_fall_triggers_game_over_no_overflow(tmp_path: Path)
         assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
         cur_y = mem[labels["ZP_HERO_Y"]]
         assert cur_y == expected_y
-        assert cur_y > prev_y  # Strict monotonic increase, never 8-bit overflow!
+        assert cur_y > prev_y
         assert mem[labels["ZP_HERO_FELL_OUT"]] == 0
         prev_y = cur_y
 
-    # Next frame reaches PLAYFIELD_BOTTOM_PMG_Y (224) -> transitions cleanly to STATE_GAME_OVER_FAILURE & disables PMG
+    # Next frame reaches PLAYFIELD_BOTTOM_PMG_Y (224) -> transitions cleanly to STATE_GAME_OVER_FAILURE & disables P0+P1
     _run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     assert mem[labels["ZP_HERO_FELL_OUT"]] == 1
     assert mem[labels["ZP_HERO_Y"]] >= labels["PLAYFIELD_BOTTOM_PMG_Y"]
     assert mem[labels["ZP_HERO_Y"]] <= 255
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME_OVER_FAILURE"]
     assert mem[GRACTL] == 0x00
-    assert mem[HPOSP0] == 0x00
+    assert mem[HPOSP0] == 0x00 and mem[HPOSP1] == 0x00
     assert mem[SDMCTL] == 0x22
-    _assert_no_trails(mem, labels["PMG_P0"], 0, None)
+    _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], 0, None, labels["HERO_SPRITE_HEIGHT"])
 
 
 def test_real_game_start_room_hero_falls_and_lands_in_py65() -> None:
@@ -796,9 +944,12 @@ def test_real_game_start_room_hero_falls_and_lands_in_py65() -> None:
 
     _run_subroutine(mpu, labels["GAME_ENTER"])
     assert mem[labels["CUR_ROOM_ID"]] == proj.start.room_id
-    assert mem[HPOSP0] == 48 + 4 * proj.start.x
-    assert mem[PCOLR0] == labels["HERO_COLOR"] and mem[COLPM0] == labels["HERO_COLOR"]
-    assert mem[SIZEP0] == 0
+    exp_hpos = 48 + 4 * proj.start.x
+    assert mem[HPOSP0] == exp_hpos and mem[HPOSP1] == exp_hpos
+    assert mem[PCOLR0] == labels["HERO_COLOR0"] and mem[COLPM0] == labels["HERO_COLOR0"]
+    assert mem[PCOLR1] == labels["HERO_COLOR1"] and mem[COLPM1] == labels["HERO_COLOR1"]
+    assert mem[SIZEP0] == 0 and mem[SIZEP1] == 0
+    assert mem[GPRIOR] == labels["GAME_PRIOR"] and mem[PRIOR] == labels["GAME_PRIOR"]
 
     if (proj.start.y + 1) in blocked_rows:
         assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
@@ -812,6 +963,7 @@ def test_real_game_start_room_hero_falls_and_lands_in_py65() -> None:
         assert obs == ref_trace
         if landed_row is not None:
             assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
+            assert (mem[labels["ZP_HERO_Y"]] + labels["HERO_SPRITE_HEIGHT"]) % 8 == 0
         else:
             _run_subroutine(mpu, labels["HERO_UPDATE"])
             assert mem[labels["ZP_HERO_FELL_OUT"]] == 1

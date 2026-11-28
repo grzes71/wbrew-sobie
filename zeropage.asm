@@ -29,8 +29,8 @@ zp_pmg_invert       = $96   ; Flaga inwersji znaku: 0 = normalny, $FF = inwersja
 zp_p5_wave_phase    = $97   ; Bieżąca faza fali sinusowej dla 5. gracza (1 bajt)
 
 ; --- Hero State & Physics ($98-$9F, $AA-$AF, $CF, $DA-$DF) ---
-zp_hero_x           = $98   ; Playfield X in color clocks (0..159; HPOSP0 = x + 48)
-zp_hero_y           = $99   ; PMG single-line Y of hero top (22..231)
+zp_hero_x           = $98   ; Playfield X in color clocks (0..159; HPOSP0/HPOSP1 = x + 48)
+zp_hero_y           = $99   ; PMG single-line Y of hero top (16..231)
 zp_hero_draw_y      = $9A   ; Last drawn PMG Y for partial trail clearing
 zp_hero_state       = $9B   ; 0=STANDING, 1=FALLING, 2=JUMPING, 3=SQUATTING, 4=ON_LADDER
 zp_hero_facing      = $9C   ; HERO_FACING_RIGHT (0) / HERO_FACING_LEFT (1)
@@ -86,10 +86,10 @@ zp_intro_wait_rel   = $D9   ; Flaga oczekiwania na puszczenie FIRE po pominięci
 
 ; --- Hero Engine Pointers & Draw Tracking ($DA-$DF) ---
 zp_hero_fall_idx    = $DA   ; Index into hero_fall_steps table
-zp_hero_dirty       = $DB   ; Non-zero when PMG Player 0 redraw is required
-zp_hero_drawn       = $DC   ; Non-zero when hero sprite is currently drawn in PMG_P0
-zp_hero_ptr         = $DD   ; Pointer to 18-byte hero frame data ($DD-$DE)
-zp_hero_tmp         = $DF   ; Hero scratch byte (row / col_b / clear count)
+zp_hero_dirty       = $DB   ; Non-zero when PMG P0+P1 redraw is required
+zp_hero_drawn       = $DC   ; Non-zero when hero sprite is currently drawn in PMG_P0/PMG_P1
+zp_hero_ptr         = $DD   ; Pointer to 24-byte hero plane data ($DD-$DE)
+zp_hero_tmp         = $DF   ; Hero scratch byte (row / col_b / clear count / frame idx)
 
 ; --- Room Animation Engine ($E0-$FD, VBI-safe) ---
 zp_anim_active      = $E0   ; Non-zero while current room has active animated objects

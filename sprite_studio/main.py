@@ -85,6 +85,7 @@ class CombineSpritesDialog(QDialog):
 
 class MainWindow(QMainWindow):
     clipboard_frame_pixels = None
+    clipboard_is_partial = False
 
     def __init__(self):
         super().__init__()
@@ -96,6 +97,7 @@ class MainWindow(QMainWindow):
         self.current_sprite: Optional[Sprite] = None
         self.current_frame_idx = -1
         self.clipboard_frame_pixels = None
+        self.clipboard_is_partial = False
         
         self._setup_ui()
         self._setup_menu()
@@ -120,6 +122,8 @@ class MainWindow(QMainWindow):
         
         self.pixel_editor = PixelEditorWidget()
         self.pixel_editor.pixel_changed.connect(self._on_pixel_changed)
+        self.pixel_editor.paste_committed.connect(self._on_paste_region_committed)
+        self.pixel_editor.paste_cancelled.connect(self._on_paste_region_cancelled)
         
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
@@ -205,12 +209,12 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(act_redo)
         
         edit_menu.addSeparator()
-        act_copy = QAction("Copy Frame", self)
+        act_copy = QAction("Copy Frame / Selection", self)
         act_copy.triggered.connect(lambda: self._on_copy_frame(self.current_frame_idx))
         act_copy.setShortcut(QKeySequence("Ctrl+C"))
         edit_menu.addAction(act_copy)
         
-        act_paste = QAction("Paste Frame", self)
+        act_paste = QAction("Paste Frame / Selection", self)
         act_paste.triggered.connect(lambda: self._on_paste_frame(self.current_frame_idx))
         act_paste.setShortcut(QKeySequence("Ctrl+V"))
         edit_menu.addAction(act_paste)
@@ -627,8 +631,25 @@ class MainWindow(QMainWindow):
             return
 
         f = self.current_sprite.frames[idx]
-        MainWindow.clipboard_frame_pixels = list(f.pixels)
-        self.clipboard_frame_pixels = MainWindow.clipboard_frame_pixels
+        sel = self.pixel_editor.get_selection() if idx == self.current_frame_idx else None
+        if sel is not None and not sel.isEmpty():
+            x0, y0 = sel.x(), sel.y()
+            w, h = sel.width(), sel.height()
+            region = [
+                f.pixels[row][x0:x0 + w]
+                for row in range(y0, min(y0 + h, len(f.pixels)))
+            ]
+            MainWindow.clipboard_frame_pixels = region
+            MainWindow.clipboard_is_partial = True
+            self.clipboard_frame_pixels = region
+            self.clipboard_is_partial = True
+            self.statusBar().showMessage(f"Copied {w}x{len(region)} selection.", 3000)
+        else:
+            MainWindow.clipboard_frame_pixels = list(f.pixels)
+            MainWindow.clipboard_is_partial = False
+            self.clipboard_frame_pixels = MainWindow.clipboard_frame_pixels
+            self.clipboard_is_partial = False
+            self.statusBar().showMessage("Copied full frame.", 3000)
 
     def _on_paste_frame(self, idx=None):
         focus = self.focusWidget()
@@ -637,11 +658,21 @@ class MainWindow(QMainWindow):
             return
 
         clip = MainWindow.clipboard_frame_pixels or self.clipboard_frame_pixels
+        is_partial = MainWindow.clipboard_is_partial if MainWindow.clipboard_frame_pixels is not None else self.clipboard_is_partial
         if not self.current_sprite or not clip:
             return
         if idx is None or idx < 0:
             idx = self.current_frame_idx
         if idx < 0 or idx >= len(self.current_sprite.frames):
+            return
+
+        if is_partial:
+            if idx != self.current_frame_idx:
+                self._on_frame_selected(idx)
+            self.pixel_editor.start_paste_preview(list(clip))
+            self.statusBar().showMessage(
+                "Paste mode: click destination on canvas (Enter to place, Esc or Right-click to cancel)."
+            )
             return
 
         spr = self.current_sprite
@@ -667,25 +698,101 @@ class MainWindow(QMainWindow):
         def undo(): f.pixels = list(old_pixels)
         self._execute_cmd("Paste Frame", do, undo, self._refresh_frame)
 
+    def _on_paste_region_committed(self, dest_x: int, dest_y: int, clip_pixels: list) -> None:
+        if not self.current_sprite or self.current_frame_idx < 0:
+            return
+        spr = self.current_sprite
+        f = spr.frames[self.current_frame_idx]
+        old_pixels = list(f.pixels)
+        new_pixels = list(f.pixels)
+        h = len(new_pixels)
+
+        for dy, row_str in enumerate(clip_pixels):
+            ty = dest_y + dy
+            if not (0 <= ty < h):
+                continue
+            row_chars = list(new_pixels[ty])
+            for dx, ch in enumerate(row_str):
+                tx = dest_x + dx
+                if not (0 <= tx < 8):
+                    continue
+                if spr.color_mode == 2 and ch in ('1', '2', '3'):
+                    ch = '1'
+                row_chars[tx] = ch
+            new_pixels[ty] = "".join(row_chars)
+
+        if new_pixels == old_pixels:
+            self.statusBar().showMessage("Paste applied (no pixel changes).", 2000)
+            return
+
+        def do(): f.pixels = list(new_pixels)
+        def undo(): f.pixels = list(old_pixels)
+        self._execute_cmd("Paste Selection", do, undo, self._refresh_frame)
+        self.statusBar().showMessage(f"Pasted selection at ({dest_x}, {dest_y}).", 3000)
+
+    def _on_paste_region_cancelled(self) -> None:
+        self.statusBar().showMessage("Paste cancelled.", 2000)
+
+    def _get_active_selection_bounds(self, idx: int):
+        if idx != self.current_frame_idx:
+            return None
+        if self.pixel_editor.canvas.tool_mode != "select":
+            return None
+        sel = self.pixel_editor.get_selection()
+        if sel is None or sel.isEmpty():
+            return None
+        f = self.current_sprite.frames[idx]
+        x0 = max(0, sel.x())
+        y0 = max(0, sel.y())
+        x1 = min(8, sel.x() + sel.width())
+        y1 = min(len(f.pixels), sel.y() + sel.height())
+        if x1 <= x0 or y1 <= y0:
+            return None
+        return (x0, y0, x1 - x0, y1 - y0)
+
+    @staticmethod
+    def _apply_region_transform(old_pixels: list[str], bounds: tuple[int, int, int, int], transform_fn) -> list[str]:
+        x0, y0, w, h = bounds
+        region = [old_pixels[y][x0:x0 + w] for y in range(y0, y0 + h)]
+        transformed = transform_fn(region)
+        new_pixels = list(old_pixels)
+        for dy, seg in enumerate(transformed):
+            y = y0 + dy
+            row = old_pixels[y]
+            new_pixels[y] = row[:x0] + seg + row[x0 + w:]
+        return new_pixels
+
     def _on_mirror_h_frame(self, idx):
         if not self.current_sprite or idx < 0 or idx >= len(self.current_sprite.frames): return
         spr = self.current_sprite
         f = spr.frames[idx]
         old_pixels = list(f.pixels)
-        reversed_pixels = [row[::-1] for row in old_pixels]
-        def do(): f.pixels = reversed_pixels
-        def undo(): f.pixels = old_pixels
-        self._execute_cmd("H Mirror Frame", do, undo, self._refresh_frame)
+        bounds = self._get_active_selection_bounds(idx)
+        if bounds is not None:
+            reversed_pixels = self._apply_region_transform(old_pixels, bounds, lambda reg: [row[::-1] for row in reg])
+            cmd_name = "H Mirror Selection"
+        else:
+            reversed_pixels = [row[::-1] for row in old_pixels]
+            cmd_name = "H Mirror Frame"
+        def do(): f.pixels = list(reversed_pixels)
+        def undo(): f.pixels = list(old_pixels)
+        self._execute_cmd(cmd_name, do, undo, self._refresh_frame)
 
     def _on_mirror_v_frame(self, idx):
         if not self.current_sprite or idx < 0 or idx >= len(self.current_sprite.frames): return
         spr = self.current_sprite
         f = spr.frames[idx]
         old_pixels = list(f.pixels)
-        reversed_pixels = list(reversed(old_pixels))
-        def do(): f.pixels = reversed_pixels
-        def undo(): f.pixels = old_pixels
-        self._execute_cmd("V Mirror Frame", do, undo, self._refresh_frame)
+        bounds = self._get_active_selection_bounds(idx)
+        if bounds is not None:
+            reversed_pixels = self._apply_region_transform(old_pixels, bounds, lambda reg: list(reversed(reg)))
+            cmd_name = "V Mirror Selection"
+        else:
+            reversed_pixels = list(reversed(old_pixels))
+            cmd_name = "V Mirror Frame"
+        def do(): f.pixels = list(reversed_pixels)
+        def undo(): f.pixels = list(old_pixels)
+        self._execute_cmd(cmd_name, do, undo, self._refresh_frame)
 
     def _on_inverse_frame(self, idx):
         if not self.current_sprite or idx < 0 or idx >= len(self.current_sprite.frames): return
@@ -693,46 +800,74 @@ class MainWindow(QMainWindow):
         f = spr.frames[idx]
         old_pixels = list(f.pixels)
 
-        if spr.color_mode == 4:
-            # 0 <-> 3, 1 <-> 2
-            inv_map = {'0': '3', '1': '2', '2': '1', '3': '0'}
-            inversed = ["".join(inv_map.get(c, '0') for c in row) for row in old_pixels]
-        else:
-            inversed = ["".join("0" if c == "1" else "1" for c in row) for row in old_pixels]
+        def _inv(rows: list[str]) -> list[str]:
+            if spr.color_mode == 4:
+                inv_map = {'0': '3', '1': '2', '2': '1', '3': '0'}
+                return ["".join(inv_map.get(c, '0') for c in row) for row in rows]
+            return ["".join("0" if c == "1" else "1" for c in row) for row in rows]
 
-        def do(): f.pixels = inversed
-        def undo(): f.pixels = old_pixels
-        self._execute_cmd("Inverse Frame", do, undo, self._refresh_frame)
+        bounds = self._get_active_selection_bounds(idx)
+        if bounds is not None:
+            inversed = self._apply_region_transform(old_pixels, bounds, _inv)
+            cmd_name = "Inverse Selection"
+        else:
+            inversed = _inv(old_pixels)
+            cmd_name = "Inverse Frame"
+
+        def do(): f.pixels = list(inversed)
+        def undo(): f.pixels = list(old_pixels)
+        self._execute_cmd(cmd_name, do, undo, self._refresh_frame)
 
     def _on_clear_frame(self, idx):
         if not self.current_sprite or idx < 0 or idx >= len(self.current_sprite.frames): return
         spr = self.current_sprite
         f = spr.frames[idx]
         old_pixels = list(f.pixels)
-        cleared = ["00000000"] * spr.height
-        def do(): f.pixels = cleared
-        def undo(): f.pixels = old_pixels
-        self._execute_cmd("Clear Frame", do, undo, self._refresh_frame)
+        bounds = self._get_active_selection_bounds(idx)
+        if bounds is not None:
+            _, _, w, h = bounds
+            cleared = self._apply_region_transform(old_pixels, bounds, lambda _reg: ["0" * w] * h)
+            cmd_name = "Clear Selection"
+        else:
+            cleared = ["00000000"] * spr.height
+            cmd_name = "Clear Frame"
+        def do(): f.pixels = list(cleared)
+        def undo(): f.pixels = list(old_pixels)
+        self._execute_cmd(cmd_name, do, undo, self._refresh_frame)
 
     def _on_shift_frame(self, direction):
         if not self.current_sprite or self.current_frame_idx < 0: return
         spr = self.current_sprite
-        f = spr.frames[self.current_frame_idx]
+        idx = self.current_frame_idx
+        f = spr.frames[idx]
         old_pixels = list(f.pixels)
-        
-        new_pixels = []
-        if direction == "left":
-            new_pixels = [row[1:] + "0" for row in old_pixels]
-        elif direction == "right":
-            new_pixels = ["0" + row[:-1] for row in old_pixels]
-        elif direction == "up":
-            new_pixels = old_pixels[1:] + ["00000000"]
-        elif direction == "down":
-            new_pixels = ["00000000"] + old_pixels[:-1]
-            
-        def do(): f.pixels = new_pixels
-        def undo(): f.pixels = old_pixels
-        self._execute_cmd(f"Shift {direction}", do, undo, self._refresh_frame)
+
+        def _shift(rows: list[str]) -> list[str]:
+            if not rows:
+                return []
+            w = len(rows[0])
+            empty = "0" * w
+            if direction == "left":
+                return [row[1:] + "0" for row in rows]
+            if direction == "right":
+                return ["0" + row[:-1] for row in rows]
+            if direction == "up":
+                return rows[1:] + [empty]
+            if direction == "down":
+                return [empty] + rows[:-1]
+            return list(rows)
+
+        bounds = self._get_active_selection_bounds(idx)
+        if bounds is not None:
+            new_pixels = self._apply_region_transform(old_pixels, bounds, _shift)
+            cmd_name = f"Shift Selection {direction}"
+        else:
+            new_pixels = _shift(old_pixels)
+            cmd_name = f"Shift {direction}"
+
+        def do(): f.pixels = list(new_pixels)
+        def undo(): f.pixels = list(old_pixels)
+        self._execute_cmd(cmd_name, do, undo, self._refresh_frame)
 
     # ... pixel editing
     def _on_pixel_changed(self, x, y, val):

@@ -1,6 +1,6 @@
 ; ==============================================================================
-; ENGINE/HERO.ASM — Hero Player 0 Sprite Physics, Animation & PMG Renderer
-; Target: MOS 6502 (official opcodes only), Single-Line PMG ($3800, $3C00=P0)
+; ENGINE/HERO.ASM — Hero 4-Color Sprite Physics, Animation & PMG Renderer
+; Target: MOS 6502 (official opcodes only), Single-Line PMG ($3800, $3C00=P0, $3D00=P1)
 ; ==============================================================================
 
 ; --- Screen / PMG Coordinate Constants ---
@@ -9,9 +9,9 @@ PLAYFIELD_WIDTH_CC      = ROOM_WIDTH * 4 ; 160 playfield color clocks (cols 0..3
 PLAYFIELD_TOP_PMG_Y     = 32        ; PMG scanline matching playfield row 0 top (scanline 0)
 PLAYFIELD_HEIGHT        = ROOM_HEIGHT * 8 ; 192 scanlines (rows 0..23)
 PLAYFIELD_BOTTOM_PMG_Y  = PLAYFIELD_TOP_PMG_Y + PLAYFIELD_HEIGHT ; 224 (first line below playfield)
-HERO_TOP_TO_PF_BOTTOM   = PLAYFIELD_TOP_PMG_Y - HERO_SPRITE_HEIGHT ; 14 (top_pmg = bottom_pf + 14)
-HERO_MIN_PMG_Y          = PLAYFIELD_TOP_PMG_Y ; Top clamp preventing PMG_P0 underflow
-HERO_BOTTOM_EDGE_PMG_Y  = PLAYFIELD_BOTTOM_PMG_Y - HERO_SPRITE_HEIGHT ; 206 (feet flush at row 23 bottom)
+HERO_TOP_TO_PF_BOTTOM   = PLAYFIELD_TOP_PMG_Y - HERO_SPRITE_HEIGHT ; 8 (top_pmg = bottom_pf + 8)
+HERO_MIN_PMG_Y          = PLAYFIELD_TOP_PMG_Y ; Top clamp preventing PMG_P0/PMG_P1 underflow
+HERO_BOTTOM_EDGE_PMG_Y  = PLAYFIELD_BOTTOM_PMG_Y - HERO_SPRITE_HEIGHT ; 200 (feet flush at row 23 bottom)
 
 ; --- Room Edge Transition Request Codes (zp_room_change_req / zp_room_edge_hit) ---
 ROOM_EDGE_NONE          = 0
@@ -21,8 +21,7 @@ ROOM_EDGE_UP            = 3
 ROOM_EDGE_DOWN          = 4
 
 ; --- Hero Rendering, Movement & Collision Constants ---
-HERO_COLOR              = $AD       ; PAL color for Player 0 (PCOLR0 / COLPM0)
-HERO_SIZE               = 0         ; Normal width (SIZEP0 = 0, 1 cc per pixel = 8 cc total)
+HERO_SIZE               = 0         ; Normal width (SIZEP0 = SIZEP1 = 0, 1 cc per pixel = 8 cc total)
 HERO_COLLISION_WIDTH_CC = HERO_SPRITE_WIDTH_CC ; Horizontal collision footprint width (8 cc, tunable)
 HERO_MAX_X_CC           = PLAYFIELD_WIDTH_CC - HERO_COLLISION_WIDTH_CC ; 152 (rightmost valid x)
 HERO_WALK_STEP_CC       = 1         ; Horizontal step per move tick (cc, 1..4)
@@ -67,7 +66,7 @@ HERO_CMD_CLIMB_UP       = 8         ; UP only: climb/grab ladder if behind hero,
 ; --- Room Gameplay PMG Hardware Modes ---
 GAME_DMACTL             = $3A       ; Normal PF ($02) + Players DMA ($08) + 1-line PMG ($10) + DL DMA ($20)
 GAME_GRACTL             = $02       ; Players display enabled (no missiles)
-GAME_PRIOR              = $01       ; P0..P3 priority in front of playfield
+GAME_PRIOR              = $21       ; P0..P3 in front of PF ($01) + P0|P1 OR-color mix ($20), bit 4 clear
 
 ; --- Falling Vertical Step Table (PAL 1/50 s scanlines/frame, max <= 8 to prevent tunnelling) ---
 hero_fall_steps
@@ -151,37 +150,43 @@ hero_squat_set_tbl
     .endif
 
 ; ------------------------------------------------------------------------------
-; hero_pmg_clear_p0 — Clears all 256 bytes of PMG_P0 ($3C00..$3CFF)
+; hero_pmg_clear — Clears all 256 bytes of PMG_P0 ($3C00..$3CFF) and PMG_P1 ($3D00..$3DFF)
 ; ------------------------------------------------------------------------------
-.proc hero_pmg_clear_p0
+.proc hero_pmg_clear
     lda #0
     tax
 @loop
     sta PMG_P0,x
+    sta PMG_P1,x
     inx
     bne @loop
     rts
 .endp
+hero_pmg_clear_p0 = hero_pmg_clear
 
 ; ------------------------------------------------------------------------------
-; hero_pmg_erase_drawn — Clears only the 18 lines previously drawn at zp_hero_draw_y
+; hero_pmg_erase_drawn — Clears the HERO_SPRITE_HEIGHT lines previously drawn at
+;                        zp_hero_draw_y in both PMG_P0 and PMG_P1 (hard-clipped < 256)
 ; ------------------------------------------------------------------------------
 .proc hero_pmg_erase_drawn
-    lda zp_hero_drawn
-    beq @done
-    ldx zp_hero_draw_y
-    ldy #HERO_SPRITE_HEIGHT
-    lda #0
+    lda zp_hero_drawn                   ; 3
+    beq @done                           ; 2/3
+    ldx zp_hero_draw_y                  ; 3
+    ldy #HERO_SPRITE_HEIGHT             ; 2
+    lda #0                              ; 2
 @loop
-    sta PMG_P0,x
-    inx
-    dey
-    bne @loop
-    lda #0
-    sta zp_hero_drawn
-    sta zp_hero_dirty
+    sta PMG_P0,x                        ; 5
+    sta PMG_P1,x                        ; 5
+    dey                                 ; 2
+    beq @done_clear                     ; 2/3
+    inx                                 ; 2
+    bne @loop                           ; 2/3   Hard-clip at byte 255 (never wrap to 0)
+@done_clear
+    lda #0                              ; 2
+    sta zp_hero_drawn                   ; 3
+    sta zp_hero_dirty                   ; 3
 @done
-    rts
+    rts                                 ; 6
 .endp
 
 ; ------------------------------------------------------------------------------
@@ -207,7 +212,7 @@ hero_squat_set_tbl
     sta GRAFM
     sta zp_hero_drawn
     sta zp_hero_dirty
-    jsr hero_pmg_clear_p0
+    jsr hero_pmg_clear
     lda #$22                    ; Normal playfield + DL DMA only (PMG DMA off)
     sta SDMCTL
     sta DMACTL
@@ -367,13 +372,13 @@ hero_squat_set_tbl
 .endp
 
 ; ------------------------------------------------------------------------------
-; hero_body_rows — Computes playfield cell row span overlapped by 18-line sprite body
+; hero_body_rows — Computes playfield cell row span overlapped by 24-line sprite body
 ; Inputs:
 ;   A = hero top PMG scanline (pmg_y)
 ; Outputs:
 ;   C = 1, A = top_row (0..23), Y = bot_row (0..23) if body overlaps playfield
 ;   C = 0 if body lies completely outside playfield rows 0..23
-; Note: Excludes the support row below the feet (last body line = pmg_y + 17 = pf y - 15).
+; Note: Excludes the support row below the feet (last body line = pmg_y + 23 = pf y - 9).
 ; ------------------------------------------------------------------------------
 .proc hero_body_rows
     pha                                 ; 3     Save pmg_y
@@ -829,16 +834,16 @@ hero_squat_set_tbl
 .endp
 
 ; ------------------------------------------------------------------------------
-; hero_pmg_draw — Draws current 18-byte hero frame into PMG_P0 iff zp_hero_dirty != 0,
-;                 clearing only vacated scanlines to prevent sprite trails.
+; hero_pmg_draw — Draws current dual-plane (P0+P1) 24-byte hero frame iff zp_hero_dirty != 0,
+;                 clearing only vacated scanlines to prevent sprite trails and hard-clipping < 256.
 ; Trail-elimination rule:
-;   - If !zp_hero_drawn: PMG_P0 is already zero -> clear 0 lines.
+;   - If !zp_hero_drawn: PMG_P0/PMG_P1 are already zero -> clear 0 lines.
 ;   - Moving down (new_y > old_y, delta = new_y - old_y):
-;     * delta < 18 -> clear [old_y .. old_y + delta - 1]
-;     * delta >= 18 -> clear all 18 lines at old_y
+;     * delta < 24 -> clear [old_y .. old_y + delta - 1]
+;     * delta >= 24 -> clear all 24 lines at old_y
 ;   - Moving up (new_y < old_y, delta = old_y - new_y):
-;     * delta < 18 -> clear [new_y + 18 .. new_y + 18 + delta - 1]
-;     * delta >= 18 -> clear all 18 lines at old_y
+;     * delta < 24 -> clear [new_y + 24 .. new_y + 24 + delta - 1] (clipped < 256)
+;     * delta >= 24 -> clear all 24 lines at old_y
 ;   - Same vertical position (new_y == old_y): clear 0 lines.
 ; ------------------------------------------------------------------------------
 .proc hero_pmg_draw
@@ -847,16 +852,12 @@ hero_squat_set_tbl
     rts                                 ; 6     Fast exit (12 cyc incl. JSR/RTS = 18) when unchanged
 
 @redraw
-    ; Resolve zp_hero_ptr = hero_frame_lo/hi[hero_set_base[set] + frame]
+    ; Compute flat frame index in zp_hero_tmp = hero_set_base[set] + frame
     ldx zp_hero_anim_set                ; 3
     lda hero_set_base,x                 ; 4
     clc                                 ; 2
     adc zp_hero_anim_frame              ; 3
-    tay                                 ; 2
-    lda hero_frame_lo,y                 ; 4
-    sta zp_hero_ptr                     ; 3
-    lda hero_frame_hi,y                 ; 4
-    sta zp_hero_ptr+1                   ; 3
+    sta zp_hero_tmp                     ; 3
 
     ; Clear ONLY vacated bytes when already drawn
     lda zp_hero_drawn                   ; 3
@@ -873,9 +874,9 @@ hero_squat_set_tbl
     bcc @down_cnt_ok                    ; 2/3
     lda #HERO_SPRITE_HEIGHT             ; 2
 @down_cnt_ok
-    tay                                 ; 2     Y = vacated line count (1..18)
+    tay                                 ; 2     Y = vacated line count (1..24)
     ldx zp_hero_draw_y                  ; 3     X = start clearing at old_y
-    bne @clear_vacated                  ; 3     Unconditional (old_y >= 22)
+    jmp @clear_vacated                  ; 3
 
 @moved_up
     lda zp_hero_draw_y                  ; 3     delta = old_y - new_y
@@ -883,12 +884,13 @@ hero_squat_set_tbl
     sbc zp_hero_y                       ; 3
     cmp #HERO_SPRITE_HEIGHT             ; 2
     bcs @full_old_clear                 ; 2/3
-    tay                                 ; 2     Y = vacated count (1..17)
+    tay                                 ; 2     Y = vacated count (1..23)
     lda zp_hero_y                       ; 3
     clc                                 ; 2
     adc #HERO_SPRITE_HEIGHT             ; 2
-    tax                                 ; 2     X = new_y + 18
-    bne @clear_vacated                  ; 3
+    bcs @write_frame                    ; 2/3   Vacated band lies completely >= 256
+    tax                                 ; 2     X = new_y + 24
+    jmp @clear_vacated                  ; 3
 
 @full_old_clear
     ldy #HERO_SPRITE_HEIGHT             ; 2
@@ -898,25 +900,56 @@ hero_squat_set_tbl
     lda #0                              ; 2
 @clear_loop
     sta PMG_P0,x                        ; 5
-    inx                                 ; 2
+    sta PMG_P1,x                        ; 5
     dey                                 ; 2
-    bne @clear_loop                     ; 2/3
+    beq @write_frame                    ; 2/3
+    inx                                 ; 2
+    bne @clear_loop                     ; 2/3   Hard-clip at byte 255 (never wrap to 0)
 
 @write_frame
+    ; Copy Plane 0 into PMG_P0 (hard-clipped < 256)
+    ldy zp_hero_tmp                     ; 3
+    lda hero_frame_p0_lo,y              ; 4
+    sta zp_hero_ptr                     ; 3
+    lda hero_frame_p0_hi,y              ; 4
+    sta zp_hero_ptr+1                   ; 3
+
     ldy #0                              ; 2
     ldx zp_hero_y                       ; 3
-@copy_loop
+@copy_p0
     lda (zp_hero_ptr),y                 ; 5
     sta PMG_P0,x                        ; 5
-    inx                                 ; 2
     iny                                 ; 2
     cpy #HERO_SPRITE_HEIGHT             ; 2
-    bne @copy_loop                      ; 2/3
+    beq @done_p0                        ; 2/3
+    inx                                 ; 2
+    bne @copy_p0                        ; 2/3   Hard-clip at byte 255
+@done_p0
+
+    ; Copy Plane 1 into PMG_P1 (hard-clipped < 256)
+    ldy zp_hero_tmp                     ; 3
+    lda hero_frame_p1_lo,y              ; 4
+    sta zp_hero_ptr                     ; 3
+    lda hero_frame_p1_hi,y              ; 4
+    sta zp_hero_ptr+1                   ; 3
+
+    ldy #0                              ; 2
+    ldx zp_hero_y                       ; 3
+@copy_p1
+    lda (zp_hero_ptr),y                 ; 5
+    sta PMG_P1,x                        ; 5
+    iny                                 ; 2
+    cpy #HERO_SPRITE_HEIGHT             ; 2
+    beq @done_p1                        ; 2/3
+    inx                                 ; 2
+    bne @copy_p1                        ; 2/3   Hard-clip at byte 255
+@done_p1
 
     lda zp_hero_x                       ; 3
     clc                                 ; 2
     adc #PLAYFIELD_LEFT_CC              ; 2
     sta HPOSP0                          ; 4
+    sta HPOSP1                          ; 4
 
     lda zp_hero_y                       ; 3
     sta zp_hero_draw_y                  ; 3
@@ -928,7 +961,7 @@ hero_squat_set_tbl
 .endp
 
 ; ------------------------------------------------------------------------------
-; hero_init — Initializes PMG Player 0 hardware & places hero at cell (X, Y)
+; hero_init — Initializes PMG Players 0 & 1 hardware & places hero at cell (X, Y)
 ; Inputs:
 ;   X = start cell column (0..39), Y = start cell row (0..23)
 ; ------------------------------------------------------------------------------
@@ -936,17 +969,18 @@ hero_squat_set_tbl
     stx zp_hero_tmp
     sty zp_hero_tmp2
 
-    jsr hero_pmg_clear_p0
+    jsr hero_pmg_clear
 
     lda #>PMG_BASE
     sta PMBASE
     lda #HERO_SIZE
     sta SIZEP0
-    lda #0
     sta SIZEP1
+    lda #0
     sta SIZEP2
     sta SIZEP3
     sta SIZEM
+    sta HPOSP0
     sta HPOSP1
     sta HPOSP2
     sta HPOSP3
@@ -960,9 +994,12 @@ hero_squat_set_tbl
     sta GRAFP3
     sta GRAFM
 
-    lda #HERO_COLOR
+    lda #HERO_COLOR0
     sta PCOLR0
     sta COLPM0
+    lda #HERO_COLOR1
+    sta PCOLR1
+    sta COLPM1
 
     lda #GAME_PRIOR
     sta GPRIOR
@@ -972,7 +1009,7 @@ hero_squat_set_tbl
     sta GRACTL
 
     ; Convert cell (X, Y) -> playfield color clocks & PMG single-line top Y
-    ; x_cc = X * 4, bottom_pf = (Y + 1) * 8, top_pmg = bottom_pf + (32 - 18)
+    ; x_cc = X * 4, bottom_pf = (Y + 1) * 8, top_pmg = bottom_pf + (32 - 24)
     lda zp_hero_tmp
     asl
     asl
@@ -1045,7 +1082,7 @@ hero_squat_set_tbl
 ;   - ROOM_EDGE_LEFT  (1): x == 0 (cols 0..1), stepping left, room_left[cur] != 0
 ;   - ROOM_EDGE_RIGHT (2): x == HERO_MAX_X_CC (152, cols 38..39), stepping right, room_right[cur] != 0
 ;   - ROOM_EDGE_UP    (3): ON_LADDER at y == HERO_MIN_PMG_Y (32), holding UP on row 0 ladder, room_up[cur] != 0
-;   - ROOM_EDGE_DOWN  (4): ON_LADDER at bottom edge y == 206, holding DOWN on row 23 ladder, room_down[cur] != 0
+;   - ROOM_EDGE_DOWN  (4): ON_LADDER at bottom edge y == 200, holding DOWN on row 23 ladder, room_down[cur] != 0
 ;   - Always ROOM_EDGE_NONE (0) if zp_hero_fell_out != 0 or cur_room_id == 0.
 ; ------------------------------------------------------------------------------
 .proc hero_check_room_edge
@@ -1153,7 +1190,7 @@ hero_squat_set_tbl
 
 @do_squat
     ; HERO_CMD_SQUAT_RIGHT (5) / HERO_CMD_SQUAT_LEFT (6) / HERO_CMD_SQUAT (7)
-    ; Collision box stays 8x18 (squat frames already occupy bottom lines of 18B window).
+    ; Collision box stays 8x24 (squat frames already occupy bottom lines of 24B window).
     lda zp_hero_cmd                     ; 3
     cmp #HERO_CMD_SQUAT                 ; 2
     beq @squat_keep_facing              ; 2/3   DOWN only preserves zp_hero_facing
@@ -1701,7 +1738,7 @@ hero_squat_set_tbl
     pla                                 ; 4     A = new_bottom_pf
     clc                                 ; 2
     adc #HERO_TOP_TO_PF_BOTTOM          ; 2     cand_y
-    cmp #(HERO_BOTTOM_EDGE_PMG_Y + 1)   ; 2     Past row 23 bottom boundary (> 206)?
+    cmp #(HERO_BOTTOM_EDGE_PMG_Y + 1)   ; 2     Past row 23 bottom boundary (> 200)?
     bcc @down_in_bounds                 ; 2/3
 
     ; Clamp bottom of playfield to HERO_BOTTOM_EDGE_PMG_Y and check row 23 ladder

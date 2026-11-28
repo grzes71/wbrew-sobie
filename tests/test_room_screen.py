@@ -310,8 +310,10 @@ def test_room_dli_handler_switches_styles_and_preserves_registers() -> None:
 
     run_subroutine(mpu, labels["GAME_ENTER"])
 
-    assert raw_mem[0x02C0] == labels["HERO_COLOR"]  # PCOLR0
-    assert raw_mem[0xD012] == labels["HERO_COLOR"]  # COLPM0
+    assert raw_mem[0x02C0] == labels["HERO_COLOR0"]  # PCOLR0
+    assert raw_mem[0xD012] == labels["HERO_COLOR0"]  # COLPM0
+    assert raw_mem[0x02C1] == labels["HERO_COLOR1"]  # PCOLR1
+    assert raw_mem[0xD013] == labels["HERO_COLOR1"]  # COLPM1
 
     dli_count = raw_mem[labels["ROOM_DLI_COUNT"]]
     if dli_count > 0:
@@ -364,10 +366,11 @@ def test_room_dli_handler_switches_styles_and_preserves_registers() -> None:
         assert raw_mem[COLPF1] == raw_mem[colpf1_tbl + target_style]
         assert raw_mem[COLPF2] == raw_mem[colpf2_tbl + target_style]
         assert raw_mem[COLPF3] == raw_mem[colpf3_tbl + target_style]
-        # OS shadows stay Row 0 and Player 0 color is untouched by room DLIs
+        # OS shadows stay Row 0 and Player 0/1 colors are untouched by room DLIs
         assert raw_mem[CHBAS] == raw_mem[chbase_tbl + row0_style]
         assert raw_mem[COLOR4] == raw_mem[colbk_tbl + row0_style]
-        assert raw_mem[0xD012] == labels["HERO_COLOR"]
+        assert raw_mem[0xD012] == labels["HERO_COLOR0"]
+        assert raw_mem[0xD013] == labels["HERO_COLOR1"]
         assert mpu.a == 0xAA
         assert mpu.x == 0x55
         assert mpu.y == 0x33
@@ -421,7 +424,9 @@ def test_initial_room_state_flow_and_static_screen_until_fire() -> None:
     assert om[SDMCTL] == labels["GAME_DMACTL"]
     assert om[GRACTL] == labels["GAME_GRACTL"]
     assert om[0xD000] == labels["PLAYFIELD_LEFT_CC"] + 4 * labels["START_X"]
-    assert om[0xD012] == labels["HERO_COLOR"]
+    assert om[0xD001] == labels["PLAYFIELD_LEFT_CC"] + 4 * labels["START_X"]
+    assert om[0xD012] == labels["HERO_COLOR0"]
+    assert om[0xD013] == labels["HERO_COLOR1"]
     assert list(raw_mem[vram : vram + 960]) == expected_vram
 
     # Track VRAM writes during idle frames in STATE_GAME

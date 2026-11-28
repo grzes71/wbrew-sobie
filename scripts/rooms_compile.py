@@ -17,6 +17,11 @@ from typing import Any, Mapping, Sequence
 import yaml
 from PIL import Image
 
+try:
+    from scripts.compile_hero_sprites import HERO_SPRITE_HEIGHT as DEFAULT_HERO_SPRITE_HEIGHT
+except ImportError:
+    from compile_hero_sprites import HERO_SPRITE_HEIGHT as DEFAULT_HERO_SPRITE_HEIGHT
+
 # ---------------------------------------------------------------------------
 # Engine / hardware constants (SSOT for generated data)
 # ---------------------------------------------------------------------------
@@ -1993,7 +1998,7 @@ def compile_project(
 
     # Hero start footprint & bottom row warnings
     HERO_COLLISION_WIDTH_CC = 8
-    HERO_SPRITE_HEIGHT = 18
+    HERO_SPRITE_HEIGHT = DEFAULT_HERO_SPRITE_HEIGHT
     start_grid = blocking_grids[start_room]
     col_left = start_x
     col_right = min(ROOM_WIDTH - 1, (start_x * 4 + HERO_COLLISION_WIDTH_CC - 1) // 4)

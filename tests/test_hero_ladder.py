@@ -23,6 +23,7 @@ LAB_PATH = ROOT_DIR / "gen" / "main.lab"
 ROOMS_YAML = ROOT_DIR / "rooms.yaml"
 
 HPOSP0 = 0xD000
+HPOSP1 = 0xD001
 
 # Active-low Joystick 0 direction masks (bits 0..3: UP, DOWN, LEFT, RIGHT; 0 = pressed)
 JOY_CENTRE = 0x0F
@@ -122,13 +123,18 @@ def _read_bitmap(mem: bytearray | ObservableMemory, addr: int) -> list[list[bool
     return out
 
 
-def _frame_bytes(mem: bytearray | ObservableMemory, labels: dict[str, int], set_id: int, frame_idx: int) -> list[int]:
+def _frame_planes(
+    mem: bytearray | ObservableMemory, labels: dict[str, int], set_id: int, frame_idx: int
+) -> tuple[list[int], list[int]]:
     base = mem[labels["HERO_SET_BASE"] + set_id]
-    ptr = mem[labels["HERO_FRAME_LO"] + base + frame_idx] | (
-        mem[labels["HERO_FRAME_HI"] + base + frame_idx] << 8
+    ptr0 = mem[labels["HERO_FRAME_P0_LO"] + base + frame_idx] | (
+        mem[labels["HERO_FRAME_P0_HI"] + base + frame_idx] << 8
+    )
+    ptr1 = mem[labels["HERO_FRAME_P1_LO"] + base + frame_idx] | (
+        mem[labels["HERO_FRAME_P1_HI"] + base + frame_idx] << 8
     )
     h = labels["HERO_SPRITE_HEIGHT"]
-    return list(mem[ptr : ptr + h])
+    return list(mem[ptr0 : ptr0 + h]), list(mem[ptr1 : ptr1 + h])
 
 
 def _assert_pmg_clean(
@@ -141,11 +147,18 @@ def _assert_pmg_clean(
     anim_frame: int,
 ) -> None:
     pmg_p0 = labels["PMG_P0"]
+    pmg_p1 = labels["PMG_P1"]
     h = labels["HERO_SPRITE_HEIGHT"]
-    expected = [0] * 256
-    expected[y_pmg : y_pmg + h] = _frame_bytes(mem, labels, anim_set, anim_frame)
-    assert list(mem[pmg_p0 : pmg_p0 + 256]) == expected
-    assert mem[HPOSP0] == labels["PLAYFIELD_LEFT_CC"] + x_cc
+    p0_bytes, p1_bytes = _frame_planes(mem, labels, anim_set, anim_frame)
+    exp0 = [0] * 256
+    exp1 = [0] * 256
+    exp0[y_pmg : y_pmg + h] = p0_bytes
+    exp1[y_pmg : y_pmg + h] = p1_bytes
+    assert list(mem[pmg_p0 : pmg_p0 + 256]) == exp0
+    assert list(mem[pmg_p1 : pmg_p1 + 256]) == exp1
+    exp_x = labels["PLAYFIELD_LEFT_CC"] + x_cc
+    assert mem[HPOSP0] == exp_x
+    assert mem[HPOSP1] == exp_x
 
 
 def _init_hero(

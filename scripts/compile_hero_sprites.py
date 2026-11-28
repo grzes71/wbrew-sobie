@@ -22,8 +22,13 @@ REQUIRED_HERO_SETS: dict[int, tuple[str, str]] = {
     8: ("fall", "HERO_FALL"),
 }
 
+REQUIRED_HERO_BY_NAME: dict[str, tuple[int, str]] = {
+    name: (sid, const_name) for sid, (name, const_name) in REQUIRED_HERO_SETS.items()
+}
+
 HERO_SPRITE_WIDTH_CC = 8
-HERO_SPRITE_HEIGHT = 18
+HERO_SPRITE_HEIGHT = 24
+HERO_MAX_SPRITE_HEIGHT = 32
 HERO_DEFAULT_FRAME_TICKS = 4
 
 
@@ -33,13 +38,16 @@ class HeroCompileError(ValueError):
 
 @dataclass(frozen=True)
 class CompiledHeroSet:
-    """Validated metadata and frame bytes for a single hero animation set."""
+    """Validated metadata and dual-plane frame bytes for a single hero animation set."""
 
     set_id: int
     name: str
     const_name: str
+    height: int
+    color0: int
+    color1: int
     frame_duration: int
-    frames: tuple[bytes, ...]
+    frames: tuple[tuple[bytes, bytes], ...]
 
 
 @dataclass(frozen=True)
@@ -49,106 +57,159 @@ class HeroCompileReport:
     source_json: Path
     input_sha256: str
     set_count: int
+    sprite_height: int
+    color0: int
+    color1: int
     total_frames: int
     unique_frames: int
+    unique_planes: int
     meta_bytes: int
     frame_bytes: int
     total_bytes: int
     sets: tuple[CompiledHeroSet, ...]
 
 
-def _parse_frame_pixels(raw_frame: Any, set_id: int, frame_idx: int) -> bytes:
-    """Convert one 8x18 pixel grid frame into 18 MSB-first bytes."""
+def _parse_frame_pixels(
+    raw_frame: Any, set_id: int, frame_idx: int, expected_height: int
+) -> tuple[bytes, bytes]:
+    """Convert one 8 x expected_height 4-color ('0'..'3') grid into (P0, P1) MSB-first planes."""
     if not isinstance(raw_frame, Mapping):
         raise HeroCompileError(f"Set {set_id} frame {frame_idx} must be a mapping.")
     pixels = raw_frame.get("pixels")
-    if not isinstance(pixels, list) or len(pixels) != HERO_SPRITE_HEIGHT:
+    if not isinstance(pixels, list) or len(pixels) != expected_height:
         got = len(pixels) if isinstance(pixels, list) else type(pixels).__name__
         raise HeroCompileError(
-            f"Set {set_id} frame {frame_idx}: expected {HERO_SPRITE_HEIGHT} pixel rows, got {got}."
+            f"Set {set_id} frame {frame_idx}: expected {expected_height} pixel rows, got {got}."
         )
-    out = bytearray(HERO_SPRITE_HEIGHT)
+    out_p0 = bytearray(expected_height)
+    out_p1 = bytearray(expected_height)
     for row_idx, row in enumerate(pixels):
         if not isinstance(row, str) or len(row) != HERO_SPRITE_WIDTH_CC:
             raise HeroCompileError(
-                f"Set {set_id} frame {frame_idx} row {row_idx}: expected {HERO_SPRITE_WIDTH_CC}-char bitstring, got {row!r}."
+                f"Set {set_id} frame {frame_idx} row {row_idx}: expected {HERO_SPRITE_WIDTH_CC}-char pixel string, got {row!r}."
             )
-        byte_val = 0
+        b0 = 0
+        b1 = 0
         for ch in row:
-            if ch not in ("0", "1"):
+            if ch == "0":
+                p0_bit, p1_bit = 0, 0
+            elif ch == "1":
+                p0_bit, p1_bit = 1, 0
+            elif ch == "2":
+                p0_bit, p1_bit = 0, 1
+            elif ch == "3":
+                p0_bit, p1_bit = 1, 1
+            else:
                 raise HeroCompileError(
-                    f"Set {set_id} frame {frame_idx} row {row_idx}: invalid pixel char {ch!r} (expected '0' or '1')."
+                    f"Set {set_id} frame {frame_idx} row {row_idx}: invalid pixel char {ch!r} (expected '0'..'3')."
                 )
-            byte_val = (byte_val << 1) | (1 if ch == "1" else 0)
-        out[row_idx] = byte_val
-    return bytes(out)
+            b0 = (b0 << 1) | p0_bit
+            b1 = (b1 << 1) | p1_bit
+        out_p0[row_idx] = b0
+        out_p1[row_idx] = b1
+    return bytes(out_p0), bytes(out_p1)
+
+
+def _validate_color_byte(raw_val: Any, set_id: int, name: str, field_name: str) -> int:
+    if isinstance(raw_val, bool) or not isinstance(raw_val, int) or not (0 <= raw_val <= 255):
+        raise HeroCompileError(
+            f"Hero sprite '{name}' (set {set_id}): '{field_name}' must be integer 0..255, got {raw_val!r}."
+        )
+    return raw_val
 
 
 def _validate_and_load_hero_sets(raw_doc: Any) -> list[CompiledHeroSet]:
-    """Validate Sprite Studio JSON and return sets sorted 1..8."""
+    """Validate Sprite Studio JSON and return required 4-color hero sets sorted by canonical set_id 1..8."""
     if not isinstance(raw_doc, Mapping):
         raise HeroCompileError("Hero sprite JSON root must be an object.")
     raw_sprites = raw_doc.get("sprites")
     if not isinstance(raw_sprites, list):
         raise HeroCompileError("Hero sprite JSON must contain a 'sprites' list.")
 
-    by_id: dict[int, Mapping[str, Any]] = {}
+    by_name: dict[str, Mapping[str, Any]] = {}
     for idx, entry in enumerate(raw_sprites):
         if not isinstance(entry, Mapping):
             raise HeroCompileError(f"sprites[{idx}] must be an object.")
         raw_id = entry.get("id")
         if isinstance(raw_id, bool) or not isinstance(raw_id, int):
             raise HeroCompileError(f"sprites[{idx}].id must be an integer, got {raw_id!r}.")
-        if raw_id in REQUIRED_HERO_SETS:
-            if raw_id in by_id:
-                raise HeroCompileError(f"Duplicate hero sprite id {raw_id}.")
-            by_id[raw_id] = entry
+        desc = entry.get("description")
+        if desc in REQUIRED_HERO_BY_NAME:
+            if desc in by_name:
+                raise HeroCompileError(f"Duplicate hero sprite description {desc!r}.")
+            by_name[desc] = entry
 
-    missing = [sid for sid in sorted(REQUIRED_HERO_SETS) if sid not in by_id]
+    missing = [name for _, (name, _) in sorted(REQUIRED_HERO_SETS.items()) if name not in by_name]
     if missing:
-        raise HeroCompileError(f"Missing required hero sprite id(s): {missing}.")
+        raise HeroCompileError(f"Missing required hero sprite set(s): {missing}.")
 
     compiled: list[CompiledHeroSet] = []
+    common_height: int | None = None
+    common_colors: tuple[int, int] | None = None
+
     for sid in sorted(REQUIRED_HERO_SETS):
         expected_name, const_name = REQUIRED_HERO_SETS[sid]
-        entry = by_id[sid]
-
-        desc = entry.get("description")
-        if desc != expected_name:
-            raise HeroCompileError(
-                f"Hero sprite id {sid}: expected description {expected_name!r}, got {desc!r}."
-            )
+        entry = by_name[expected_name]
 
         width = entry.get("width")
-        height = entry.get("height")
-        if width != HERO_SPRITE_WIDTH_CC or height != HERO_SPRITE_HEIGHT:
+        if width != HERO_SPRITE_WIDTH_CC:
             raise HeroCompileError(
-                f"Hero sprite id {sid} ('{expected_name}'): expected size "
-                f"{HERO_SPRITE_WIDTH_CC}x{HERO_SPRITE_HEIGHT}, got {width!r}x{height!r}."
+                f"Hero sprite '{expected_name}' (set {sid}): expected width {HERO_SPRITE_WIDTH_CC}, got {width!r}."
+            )
+
+        height = entry.get("height")
+        if isinstance(height, bool) or not isinstance(height, int) or not (1 <= height <= HERO_MAX_SPRITE_HEIGHT):
+            raise HeroCompileError(
+                f"Hero sprite '{expected_name}' (set {sid}): height must be integer 1..{HERO_MAX_SPRITE_HEIGHT}, got {height!r}."
+            )
+        if common_height is None:
+            common_height = height
+        elif height != common_height:
+            raise HeroCompileError(
+                f"Hero sprite '{expected_name}' (set {sid}): inconsistent height {height} (expected {common_height})."
+            )
+
+        color_mode = entry.get("color_mode")
+        if color_mode != 4:
+            raise HeroCompileError(
+                f"Hero sprite '{expected_name}' (set {sid}): expected color_mode=4, got {color_mode!r}."
+            )
+
+        c0 = _validate_color_byte(entry.get("color"), sid, expected_name, "color")
+        c1 = _validate_color_byte(entry.get("color2"), sid, expected_name, "color2")
+        if common_colors is None:
+            common_colors = (c0, c1)
+        elif (c0, c1) != common_colors:
+            raise HeroCompileError(
+                f"Hero sprite '{expected_name}' (set {sid}): inconsistent colors (${c0:02X}, ${c1:02X}) "
+                f"(expected ${common_colors[0]:02X}, ${common_colors[1]:02X})."
             )
 
         anim = entry.get("animation")
         frame_dur = HERO_DEFAULT_FRAME_TICKS
         if anim is not None:
             if not isinstance(anim, Mapping):
-                raise HeroCompileError(f"Hero sprite id {sid}: 'animation' must be an object.")
+                raise HeroCompileError(f"Hero sprite '{expected_name}' (set {sid}): 'animation' must be an object.")
             raw_dur = anim.get("frame_duration")
             if raw_dur is not None:
                 if isinstance(raw_dur, bool) or not isinstance(raw_dur, int) or not (1 <= raw_dur <= 255):
                     raise HeroCompileError(
-                        f"Hero sprite id {sid}: animation.frame_duration must be 1..255, got {raw_dur!r}."
+                        f"Hero sprite '{expected_name}' (set {sid}): animation.frame_duration must be 1..255, got {raw_dur!r}."
                     )
                 frame_dur = raw_dur
 
         raw_frames = entry.get("frames")
         if not isinstance(raw_frames, list) or len(raw_frames) == 0:
-            raise HeroCompileError(f"Hero sprite id {sid} ('{expected_name}'): must contain at least 1 frame.")
-        frames = tuple(_parse_frame_pixels(rf, sid, fi) for fi, rf in enumerate(raw_frames))
+            raise HeroCompileError(f"Hero sprite '{expected_name}' (set {sid}): must contain at least 1 frame.")
+        frames = tuple(_parse_frame_pixels(rf, sid, fi, height) for fi, rf in enumerate(raw_frames))
         compiled.append(
             CompiledHeroSet(
                 set_id=sid,
                 name=expected_name,
                 const_name=const_name,
+                height=height,
+                color0=c0,
+                color1=c1,
                 frame_duration=frame_dur,
                 frames=frames,
             )
@@ -168,23 +229,30 @@ def compile_hero_sprites(input_path: Path, out_dir: Path) -> HeroCompileReport:
         raise HeroCompileError(f"Invalid JSON in {input_path}: {exc}") from exc
 
     sets = _validate_and_load_hero_sets(raw_doc)
+    sprite_height = sets[0].height
+    color0 = sets[0].color0
+    color1 = sets[0].color1
 
-    # Deduplicate 18-byte frames deterministically in ascending (set_id 1..8, frame_idx) order
-    unique_map: dict[bytes, str] = {}
-    unique_blocks: list[tuple[str, bytes]] = []
-    frame_refs: list[str] = []
+    # Deterministically deduplicate individual height-byte planes in ascending (set_id 1..8, frame_idx, plane) order
+    plane_map: dict[bytes, str] = {}
+    unique_planes: list[tuple[str, bytes]] = []
+    unique_frame_pairs: set[tuple[bytes, bytes]] = set()
+    p0_refs: list[str] = []
+    p1_refs: list[str] = []
     set_bases: list[int] = []
     total_frames = 0
 
     for hset in sets:
         set_bases.append(total_frames)
-        for frame_bytes in hset.frames:
-            lbl = unique_map.get(frame_bytes)
-            if lbl is None:
-                lbl = f"hero_frame_{len(unique_blocks)}"
-                unique_map[frame_bytes] = lbl
-                unique_blocks.append((lbl, frame_bytes))
-            frame_refs.append(lbl)
+        for p0_bytes, p1_bytes in hset.frames:
+            unique_frame_pairs.add((p0_bytes, p1_bytes))
+            for plane_bytes, ref_list in ((p0_bytes, p0_refs), (p1_bytes, p1_refs)):
+                lbl = plane_map.get(plane_bytes)
+                if lbl is None:
+                    lbl = f"hero_plane_{len(unique_planes)}"
+                    plane_map[plane_bytes] = lbl
+                    unique_planes.append((lbl, plane_bytes))
+                ref_list.append(lbl)
             total_frames += 1
 
     if total_frames > 255:
@@ -206,13 +274,16 @@ def compile_hero_sprites(input_path: Path, out_dir: Path) -> HeroCompileReport:
     defs_lines.extend(
         [
             "",
-            "; --- Hero Geometry & Timing Constants ---",
+            "; --- Hero Geometry, Colors & Timing Constants ---",
             f"HERO_NUM_SETS           = {len(sets)}",
-            f"HERO_SPRITE_HEIGHT      = {HERO_SPRITE_HEIGHT}",
+            f"HERO_SPRITE_HEIGHT      = {sprite_height}",
             f"HERO_SPRITE_WIDTH_CC    = {HERO_SPRITE_WIDTH_CC}",
+            f"HERO_COLOR0             = ${color0:02X} ; Player 0 hardware color ({color0})",
+            f"HERO_COLOR1             = ${color1:02X} ; Player 1 hardware color ({color1})",
             f"HERO_DEFAULT_FRAME_TICKS = {HERO_DEFAULT_FRAME_TICKS}",
             f"HERO_TOTAL_FRAMES       = {total_frames}",
-            f"HERO_UNIQUE_FRAMES      = {len(unique_blocks)}",
+            f"HERO_UNIQUE_FRAMES      = {len(unique_frame_pairs)}",
+            f"HERO_UNIQUE_PLANES      = {len(unique_planes)}",
             "",
         ]
     )
@@ -221,7 +292,7 @@ def compile_hero_sprites(input_path: Path, out_dir: Path) -> HeroCompileReport:
         "; ==============================================================================",
         "; HERO_SPRITES.ASM -- GENERATED - DO NOT EDIT",
         f"; Source: {source_label} (sha256: {input_sha256})",
-        f"; Sets: {len(sets)} | Total frames: {total_frames} | Unique deduplicated frames: {len(unique_blocks)}",
+        f"; Sets: {len(sets)} | Height: {sprite_height} | Total frames: {total_frames} | Unique planes: {len(unique_planes)}",
         "; ==============================================================================",
         "",
         "; --- Per-Set SoA Metadata (1-based indexed by set ID 1..HERO_NUM_SETS) ---",
@@ -237,30 +308,46 @@ def compile_hero_sprites(input_path: Path, out_dir: Path) -> HeroCompileReport:
         f"    dta {', '.join(str(b) for b in set_bases)}",
         "hero_set_base           = hero_set_base_base - 1",
         "",
-        "; --- Flat Frame Pointer Planes (SoA: low bytes, then high bytes) ---",
-        "hero_frame_lo",
+        "; --- Flat Dual-Plane Frame Pointer Tables (SoA: P0 lo/hi, then P1 lo/hi) ---",
+        "hero_frame_p0_lo",
     ]
     for hset, base in zip(sets, set_bases):
-        refs = frame_refs[base : base + len(hset.frames)]
+        refs = p0_refs[base : base + len(hset.frames)]
         sprites_lines.append(
-            f"    dta {', '.join(f'<{r}' for r in refs)} ; id {hset.set_id} ({hset.name})"
+            f"    dta {', '.join(f'<{r}' for r in refs)} ; id {hset.set_id} ({hset.name}) P0"
         )
-    sprites_lines.extend(["", "hero_frame_hi"])
+    sprites_lines.extend(["", "hero_frame_p0_hi"])
     for hset, base in zip(sets, set_bases):
-        refs = frame_refs[base : base + len(hset.frames)]
+        refs = p0_refs[base : base + len(hset.frames)]
         sprites_lines.append(
-            f"    dta {', '.join(f'>{r}' for r in refs)} ; id {hset.set_id} ({hset.name})"
+            f"    dta {', '.join(f'>{r}' for r in refs)} ; id {hset.set_id} ({hset.name}) P0"
+        )
+    sprites_lines.extend(["", "hero_frame_p1_lo"])
+    for hset, base in zip(sets, set_bases):
+        refs = p1_refs[base : base + len(hset.frames)]
+        sprites_lines.append(
+            f"    dta {', '.join(f'<{r}' for r in refs)} ; id {hset.set_id} ({hset.name}) P1"
+        )
+    sprites_lines.extend(["", "hero_frame_p1_hi"])
+    for hset, base in zip(sets, set_bases):
+        refs = p1_refs[base : base + len(hset.frames)]
+        sprites_lines.append(
+            f"    dta {', '.join(f'>{r}' for r in refs)} ; id {hset.set_id} ({hset.name}) P1"
         )
 
     sprites_lines.extend(["", "; --- Per-Set Frame Pointer Table Aliases (0 bytes) ---"])
     for hset, base in zip(sets, set_bases):
-        sprites_lines.append(f"hero_set_{hset.set_id}_lo          = hero_frame_lo + {base}")
-        sprites_lines.append(f"hero_set_{hset.set_id}_hi          = hero_frame_hi + {base}")
+        sprites_lines.append(f"hero_set_{hset.set_id}_p0_lo       = hero_frame_p0_lo + {base}")
+        sprites_lines.append(f"hero_set_{hset.set_id}_p0_hi       = hero_frame_p0_hi + {base}")
+        sprites_lines.append(f"hero_set_{hset.set_id}_p1_lo       = hero_frame_p1_lo + {base}")
+        sprites_lines.append(f"hero_set_{hset.set_id}_p1_hi       = hero_frame_p1_hi + {base}")
 
-    sprites_lines.extend(["", "; --- Deduplicated Frame Bitmaps (18 bytes each, MSB-first) ---"])
-    for lbl, fbytes in unique_blocks:
+    sprites_lines.extend(
+        ["", f"; --- Deduplicated Plane Bitmaps ({sprite_height} bytes each, MSB-first) ---"]
+    )
+    for lbl, pbytes in unique_planes:
         sprites_lines.append(lbl)
-        hex_str = ", ".join(f"${b:02X}" for b in fbytes)
+        hex_str = ", ".join(f"${b:02X}" for b in pbytes)
         sprites_lines.append(f"    dta {hex_str}")
     sprites_lines.append("")
 
@@ -268,14 +355,18 @@ def compile_hero_sprites(input_path: Path, out_dir: Path) -> HeroCompileReport:
     (out_dir / "hero_defs.asm").write_text("\n".join(defs_lines), encoding="utf-8")
     (out_dir / "hero_sprites.asm").write_text("\n".join(sprites_lines), encoding="utf-8")
 
-    meta_bytes = len(sets) * 3 + total_frames * 2
-    frame_bytes = len(unique_blocks) * HERO_SPRITE_HEIGHT
+    meta_bytes = len(sets) * 3 + total_frames * 4
+    frame_bytes = len(unique_planes) * sprite_height
     return HeroCompileReport(
         source_json=input_path,
         input_sha256=input_sha256,
         set_count=len(sets),
+        sprite_height=sprite_height,
+        color0=color0,
+        color1=color1,
         total_frames=total_frames,
-        unique_frames=len(unique_blocks),
+        unique_frames=len(unique_frame_pairs),
+        unique_planes=len(unique_planes),
         meta_bytes=meta_bytes,
         frame_bytes=frame_bytes,
         total_bytes=meta_bytes + frame_bytes,
@@ -307,9 +398,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(
         f"Compiled {report.source_json.as_posix()} (sha256: {report.input_sha256[:16]}): "
-        f"{report.set_count} sets, {report.total_frames} total frames -> "
-        f"{report.unique_frames} unique frames | "
-        f"meta={report.meta_bytes} B, frames={report.frame_bytes} B, total={report.total_bytes} B"
+        f"{report.set_count} sets ({report.sprite_height} lines, colors ${report.color0:02X}/${report.color1:02X}), "
+        f"{report.total_frames} total frames -> {report.unique_planes} unique planes | "
+        f"meta={report.meta_bytes} B, planes={report.frame_bytes} B, total={report.total_bytes} B"
     )
     return 0
 

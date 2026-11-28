@@ -16,6 +16,7 @@ LAB_PATH = ROOT_DIR / "gen" / "main.lab"
 ROOM_WIDTH = 40
 ROOM_HEIGHT = 24
 HPOSP0 = 0xD000
+HPOSP1 = 0xD001
 
 # Active-low Joystick 0 direction masks (bits 0..3: UP, DOWN, LEFT, RIGHT; 0 = pressed)
 JOY_CENTRE = 0x0F
@@ -106,13 +107,18 @@ def _poke_block_map(mem: bytearray | ObservableMemory, bmap_addr: int, grid: lis
                 mem[row_base + (c >> 3)] |= 0x80 >> (c & 7)
 
 
-def _frame_bytes(mem: bytearray | ObservableMemory, labels: dict[str, int], set_id: int, frame_idx: int) -> list[int]:
+def _frame_planes(
+    mem: bytearray | ObservableMemory, labels: dict[str, int], set_id: int, frame_idx: int
+) -> tuple[list[int], list[int]]:
     base = mem[labels["HERO_SET_BASE"] + set_id]
-    ptr = mem[labels["HERO_FRAME_LO"] + base + frame_idx] | (
-        mem[labels["HERO_FRAME_HI"] + base + frame_idx] << 8
+    ptr0 = mem[labels["HERO_FRAME_P0_LO"] + base + frame_idx] | (
+        mem[labels["HERO_FRAME_P0_HI"] + base + frame_idx] << 8
+    )
+    ptr1 = mem[labels["HERO_FRAME_P1_LO"] + base + frame_idx] | (
+        mem[labels["HERO_FRAME_P1_HI"] + base + frame_idx] << 8
     )
     h = labels["HERO_SPRITE_HEIGHT"]
-    return list(mem[ptr : ptr + h])
+    return list(mem[ptr0 : ptr0 + h]), list(mem[ptr1 : ptr1 + h])
 
 
 def _assert_pmg_clean(
@@ -125,11 +131,18 @@ def _assert_pmg_clean(
     anim_frame: int,
 ) -> None:
     pmg_p0 = labels["PMG_P0"]
+    pmg_p1 = labels["PMG_P1"]
     h = labels["HERO_SPRITE_HEIGHT"]
-    expected = [0] * 256
-    expected[y_pmg : y_pmg + h] = _frame_bytes(mem, labels, anim_set, anim_frame)
-    assert list(mem[pmg_p0 : pmg_p0 + 256]) == expected
-    assert mem[HPOSP0] == labels["PLAYFIELD_LEFT_CC"] + x_cc
+    p0_bytes, p1_bytes = _frame_planes(mem, labels, anim_set, anim_frame)
+    exp0 = [0] * 256
+    exp1 = [0] * 256
+    exp0[y_pmg : y_pmg + h] = p0_bytes
+    exp1[y_pmg : y_pmg + h] = p1_bytes
+    assert list(mem[pmg_p0 : pmg_p0 + 256]) == exp0
+    assert list(mem[pmg_p1 : pmg_p1 + 256]) == exp1
+    exp_x = labels["PLAYFIELD_LEFT_CC"] + x_cc
+    assert mem[HPOSP0] == exp_x
+    assert mem[HPOSP1] == exp_x
 
 
 def _init_hero_on_grid(
@@ -573,17 +586,15 @@ def test_col_range_blocked_and_hero_blocked_at() -> None:
     grid2 = _build_block_grid(floors=[(11, 0, 39)], cells=[(12, 8), (16, 9), (20, 10), (24, 7)])
     _poke_block_map(mem, labels["ROOM_BLOCK_MAP"], grid2)
 
-    y_row10 = 11 * 8 + labels["HERO_TOP_TO_PF_BOTTOM"]  # 102: PF [70..87] -> rows 8..10
-    # Wait: top_pf = 102 - 32 = 70 (row 8), last_pf = 102 - 15 = 87 (row 10)
-    # 102 mod 8 -> 102 - 14 = 88 -> support row 11 (floors[(11, 0, 39)] must NOT cause blocked_at=True)
+    y_row10 = 11 * 8 + labels["HERO_TOP_TO_PF_BOTTOM"]  # 96: PF [64..87] -> rows 8..10
     assert not _assert_blocked(mpu, labels, x_cc=4, y_pmg=y_row10)
     assert _assert_blocked(mpu, labels, x_cc=11 * 4, y_pmg=y_row10)  # touches (12, 8) -> head row
     assert _assert_blocked(mpu, labels, x_cc=15 * 4, y_pmg=y_row10)  # touches (16, 9) -> mid row
     assert _assert_blocked(mpu, labels, x_cc=19 * 4, y_pmg=y_row10)  # touches (20, 10) -> foot row
     assert not _assert_blocked(mpu, labels, x_cc=23 * 4, y_pmg=y_row10)  # (24, 7) is above head -> free
 
-    # Mid-stride y spanning 4 rows: y_pmg = 99 (top_pf = 67 -> row 8, last_pf = 84 -> row 10; 103 -> 71..88 -> rows 8..11)
-    y_4rows = 103  # top_pf = 71 (row 8), last_pf = 88 (row 11 -> floor at row 11 overlaps!)
+    # Mid-stride y spanning 4 rows (8..11 -> floor at row 11 overlaps!)
+    y_4rows = y_row10 + 1
     assert _assert_blocked(mpu, labels, x_cc=4, y_pmg=y_4rows)
 
     # Top of screen y=26 (partially above playfield top=32): clamps top_row=0, checks rows 0..1
@@ -747,7 +758,8 @@ def test_screen_edges_clamp_no_wrap_or_underflow() -> None:
     mpu_obs.reset()
     writes: list[int] = []
     om.subscribe_to_write(range(labels["PMG_P0"], labels["PMG_P0"] + 256), lambda a, _v: writes.append(a))
-    om.subscribe_to_write([HPOSP0], lambda a, _v: writes.append(a))
+    om.subscribe_to_write(range(labels["PMG_P1"], labels["PMG_P1"] + 256), lambda a, _v: writes.append(a))
+    om.subscribe_to_write([HPOSP0, HPOSP1], lambda a, _v: writes.append(a))
     mem[labels["ZP_JOY_CURR"]] = JOY_LEFT
     _run_subroutine(mpu_obs, labels["HERO_UPDATE"])
     assert writes == [] and mem[labels["ZP_HERO_X"]] == 0
@@ -849,15 +861,16 @@ def test_jump_left_and_right_ballistic_arc_and_landing() -> None:
 
 def test_jump_ceiling_wall_mid_arc_and_top_playfield_clamp() -> None:
     """Ceiling stops rise cleanly, mid-arc wall stops X only, top clamp prevents underflow, and no mid-air jump."""
-    # 1. Ceiling stop: floor at row 15 (hero y=134, head PF=102 -> row 12); ceiling block at row 11 cols 19..22!
+    # 1. Ceiling stop: floor at row 15 (hero y=128, head PF=96 -> row 12); ceiling block at row 10 cols 19..22!
     mpu, mem, labels = _fresh_emu()
-    grid = _build_block_grid(floors=[(15, 0, 39), (11, 19, 22)])
+    grid = _build_block_grid(floors=[(15, 0, 39), (10, 19, 22)])
     _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=20, start_y_cell=14)
     model = HeroModel.from_emu(mem, labels, grid, 20, 14)
     _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)
-    # After first rise step (4 lines): 134 -> 130 (PF 98 -> row 12). Second step (3 lines): 127 (PF 95 -> row 11 blocked!) -> snaps to 12*8+32 = 128!
     _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
-    assert model.y == 12 * 8 + labels["PLAYFIELD_TOP_PMG_Y"]  # 128
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    # Rise steps [4, 4, 3]: 128 -> 124 -> 120 (PF 88, row 11) -> 117 (PF 85, row 10 blocked!) -> snaps to 11*8+32 = 120!
+    assert model.y == 11 * 8 + labels["PLAYFIELD_TOP_PMG_Y"]  # 120
     assert model.state == labels["HERO_STATE_FALLING"]
     assert model.fall_idx == 0
     while model.state != labels["HERO_STATE_STANDING"]:
@@ -883,13 +896,14 @@ def test_jump_ceiling_wall_mid_arc_and_top_playfield_clamp() -> None:
     assert model.x == 22 * 4 - labels["HERO_COLLISION_WIDTH_CC"]  # Stopped flush at col 22 (80)
     assert model.y == start_y
 
-    # 3. Top of playfield clamp when jumping near row 3 -> clamps at HERO_MIN_PMG_Y (32), never underflows
+    # 3. Top of playfield clamp when jumping near row 4 -> clamps at HERO_MIN_PMG_Y (32), never underflows
     mpu, mem, labels = _fresh_emu()
-    grid = _build_block_grid(floors=[(3, 0, 39)])
-    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=15, start_y_cell=2)  # y = 3*8+14 = 38
-    model = HeroModel.from_emu(mem, labels, grid, 15, 2)
-    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # 38-4=34
-    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # 34-3=31 -> clamped to 32 & FALLING!
+    grid = _build_block_grid(floors=[(4, 0, 39)])
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=15, start_y_cell=3)  # y = 4*8+8 = 40
+    model = HeroModel.from_emu(mem, labels, grid, 15, 3)
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # 40-4=36
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # 36-4=32
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # at HERO_MIN_PMG_Y (32) -> FALLING!
     assert model.y == labels["HERO_MIN_PMG_Y"] == 32
     assert model.state == labels["HERO_STATE_FALLING"]
     while model.state != labels["HERO_STATE_STANDING"]:
@@ -948,7 +962,8 @@ def test_squat_left_right_animation_and_return_to_standing() -> None:
     mpu_obs.reset()
     writes: list[int] = []
     om.subscribe_to_write(range(labels["PMG_P0"], labels["PMG_P0"] + 256), lambda a, _v: writes.append(a))
-    om.subscribe_to_write([HPOSP0], lambda a, _v: writes.append(a))
+    om.subscribe_to_write(range(labels["PMG_P1"], labels["PMG_P1"] + 256), lambda a, _v: writes.append(a))
+    om.subscribe_to_write([HPOSP0, HPOSP1], lambda a, _v: writes.append(a))
     for joy in (JOY_DOWN, JOY_DOWN_RIGHT):  # Transition DOWN -> DOWN+RIGHT preserves final frame with 0 redraws
         mem[labels["ZP_JOY_CURR"]] = joy
         _run_subroutine(mpu_obs, labels["HERO_UPDATE"])
@@ -1009,7 +1024,8 @@ def test_idle_fast_path_zero_dirty_and_vbi_cycle_budget() -> None:
     mpu_obs.reset()
     writes: list[int] = []
     om.subscribe_to_write(range(labels["PMG_P0"], labels["PMG_P0"] + 256), lambda a, _v: writes.append(a))
-    om.subscribe_to_write([HPOSP0], lambda a, _v: writes.append(a))
+    om.subscribe_to_write(range(labels["PMG_P1"], labels["PMG_P1"] + 256), lambda a, _v: writes.append(a))
+    om.subscribe_to_write([HPOSP0, HPOSP1], lambda a, _v: writes.append(a))
     for joy, max_cyc in ((JOY_CENTRE, 300), (JOY_UP, 1000)):
         mem[labels["ZP_JOY_CURR"]] = joy
         idle_cyc = _run_subroutine(mpu_obs, labels["HERO_UPDATE"])
@@ -1029,5 +1045,5 @@ def test_idle_fast_path_zero_dirty_and_vbi_cycle_budget() -> None:
     while model.state != labels["HERO_STATE_STANDING"]:
         max_cyc = max(max_cyc, _step_and_check(mpu, mem, labels, model, JOY_CENTRE))
 
-    # Must fit easily in PAL VBI alongside anim_tick (< 2,500 cycles for hero_update)
-    assert max_cyc < 2500, f"Worst-case hero_update took {max_cyc} cycles"
+    # Dual-plane (P0+P1) 24-line rendering adds ~800 cycles over single-plane 18-line; fits well inside PAL frame/VBLANK budget (< 3,500 cycles)
+    assert max_cyc < 3500, f"Worst-case hero_update took {max_cyc} cycles"
