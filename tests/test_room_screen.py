@@ -238,7 +238,7 @@ def test_room_display_list_alignment_and_uniform_style(
     # Static boundary checks
     dlist_addr = labels["ROOM_DLIST"]
     dlist_len = labels["ROOM_DLIST_LEN"]
-    assert dlist_len == 35
+    assert dlist_len == 36
     assert (dlist_addr & 0xFC00) == ((dlist_addr + dlist_len - 1) & 0xFC00), "room_dlist crosses 1 KB boundary"
 
     vram_addr = labels["SCREEN_VRAM"]
@@ -276,24 +276,25 @@ def test_room_display_list_alignment_and_uniform_style(
             == expected_dli_styles
         )
 
-        # Inspect generated 35-byte ANTIC Display List
+        # Inspect generated 36-byte ANTIC Display List
         assert list(mem[dlist_addr : dlist_addr + 3]) == [0x70, 0x70, 0x30]  # BLANK8, BLANK8, BLANK4
         assert mem[dlist_addr + 3] == 0xC2  # DL_MODE_2 | DL_LMS | DL_DLI
         assert (mem[dlist_addr + 4] | (mem[dlist_addr + 5] << 8)) == status_vram_addr
+        assert mem[dlist_addr + 6] == 0x00  # DL_BLANK1 separator below status line
 
         row0_expected = 0x44 | (0x80 if expected_styles[1] != expected_styles[0] else 0x00)
-        assert mem[dlist_addr + 6] == row0_expected
-        assert (mem[dlist_addr + 7] | (mem[dlist_addr + 8] << 8)) == vram_addr
+        assert mem[dlist_addr + 7] == row0_expected
+        assert (mem[dlist_addr + 8] | (mem[dlist_addr + 9] << 8)) == vram_addr
 
         for r in range(1, ROOM_HEIGHT - 1):
             expected_op = 0x04 | (0x80 if expected_styles[r + 1] != expected_styles[r] else 0x00)
-            assert mem[dlist_addr + 8 + r] == expected_op, f"Row {r} DLIST byte mismatch"
+            assert mem[dlist_addr + 9 + r] == expected_op, f"Row {r} DLIST byte mismatch"
 
         # Row 23 never schedules a DLI
-        assert mem[dlist_addr + 31] == 0x04
+        assert mem[dlist_addr + 32] == 0x04
         # JVB termination back to room_dlist
-        assert mem[dlist_addr + 32] == 0x41
-        assert (mem[dlist_addr + 33] | (mem[dlist_addr + 34] << 8)) == dlist_addr
+        assert mem[dlist_addr + 33] == 0x41
+        assert (mem[dlist_addr + 34] | (mem[dlist_addr + 35] << 8)) == dlist_addr
 
     # Test uniform-style room: status-line DLI #0 keeps room_dli_count == 1 and NMIEN == $C0
     start_id = labels["START_ROOM"]
@@ -305,9 +306,10 @@ def test_room_display_list_alignment_and_uniform_style(
     assert mem[labels["ROOM_DLI_STYLE"]] == 0
     assert mem[NMIEN] == 0xC0
     assert (mem[dlist_addr + 3] & 0x80) == 0x80
-    assert (mem[dlist_addr + 6] & 0x80) == 0
+    assert mem[dlist_addr + 6] == 0x00
+    assert (mem[dlist_addr + 7] & 0x80) == 0
     for r in range(1, ROOM_HEIGHT):
-        assert (mem[dlist_addr + 8 + r] & 0x80) == 0
+        assert (mem[dlist_addr + 9 + r] & 0x80) == 0
 
 
 def test_room_dli_handler_switches_styles_and_preserves_registers() -> None:

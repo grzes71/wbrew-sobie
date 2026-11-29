@@ -273,7 +273,7 @@ def _build_synthetic_multiroom_xex(tmp_path: Path) -> tuple[Path, Path]:
                 "hero_ammo_hi    = hero_ammo + 1",
                 "status_tmp      = $33EB",
                 "status_tmp2     = $33EC",
-                "ROOM_DLIST_LEN  = 35",
+                "ROOM_DLIST_LEN  = 36",
                 "room_dlist      = $3440",
                 "cur_row_style   = $3468",
                 "room_dli_style  = $3480",
@@ -428,7 +428,8 @@ def test_horizontal_walk_jump_fall_transitions_and_refusals(tmp_path: Path) -> N
 
     # Modify energy & ammo before room transition to verify room switch does NOT reset status bar
     mpu.a = 23
-    _run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])  # 160 -> 137
+    _run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])
+    expected_energy = labels["HERO_ENERGY_MAX"] - 23
     mpu.a = 42
     mpu.x = 0
     _run_subroutine(mpu, labels["STATUS_AMMO_SET"])
@@ -440,7 +441,7 @@ def test_horizontal_walk_jump_fall_transitions_and_refusals(tmp_path: Path) -> N
     while mem[labels["CUR_ROOM_ID"]] == 2:
         _run_subroutine(mpu, labels["GAME_UPDATE"])
     assert mem[labels["CUR_ROOM_ID"]] == 3
-    assert mem[labels["HERO_ENERGY"]] == 137
+    assert mem[labels["HERO_ENERGY"]] == expected_energy
     assert (mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)) == 42
     assert bytes(mem[status_vram : status_vram + 40]) == status_snap
     assert mem[labels["ZP_HERO_X"]] == labels["HERO_MAX_X_CC"]

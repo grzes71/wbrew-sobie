@@ -307,7 +307,7 @@ def _build_synthetic_hero_env(
                 f"    icl '{(gen_dir / 'hero_defs.asm').as_posix()}'",
                 "SCREEN_VRAM     = $3000",
                 "STATUS_LINE_VRAM = $33C0",
-                "ROOM_DLIST_LEN  = 35",
+                "ROOM_DLIST_LEN  = 36",
                 "room_dlist      = $3440",
                 "cur_row_style   = $3468",
                 "room_dli_style  = $3480",
@@ -609,11 +609,12 @@ def test_blocking_map_synthetic_transparent_nonblockable_and_repeats(tmp_path: P
 # ---------------------------------------------------------------------------
 
 
-def _ref_fall_trace(steps: list[int], start_y_cell: int, blocked_rows: set[int]) -> tuple[list[int], int | None]:
+def _ref_fall_trace(
+    steps: list[int], start_y_cell: int, blocked_rows: set[int], pf_top: int
+) -> tuple[list[int], int | None]:
     """Reference Python simulation of hero_fall_steps returning (top_pmg_y_per_frame, landed_row or None)."""
-    pf_top = 36  # PLAYFIELD_TOP_PMG_Y (28 lines above row 0: 8+8+4 blank + 8 status)
-    pf_bottom = pf_top + 192  # 228 (PLAYFIELD_BOTTOM_PMG_Y)
-    top_to_bot = pf_top - HERO_SPRITE_HEIGHT  # 12
+    pf_bottom = pf_top + 192  # PLAYFIELD_BOTTOM_PMG_Y
+    top_to_bot = pf_top - HERO_SPRITE_HEIGHT  # HERO_TOP_TO_PF_BOTTOM
     y_top = (start_y_cell + 1) * 8 + top_to_bot
     trace: list[int] = []
     idx = 0
@@ -724,7 +725,7 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
         )
         h = labels["HERO_SPRITE_HEIGHT"]
         steps_tbl = list(mem[labels["HERO_FALL_STEPS"] : labels["HERO_FALL_STEPS"] + labels["HERO_FALL_STEP_COUNT"]])
-        ref_trace, ref_row = _ref_fall_trace(steps_tbl, 1, {6})
+        ref_trace, ref_row = _ref_fall_trace(steps_tbl, 1, {6}, labels["PLAYFIELD_TOP_PMG_Y"])
         assert ref_row == 6
 
         mpu.x = 1
@@ -771,7 +772,7 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
     mpu8.y = labels8["START_Y"]
     _run_subroutine(mpu8, labels8["HERO_INIT"])
 
-    ref8, row8 = _ref_fall_trace([8] * step_cnt, 8, {12})
+    ref8, row8 = _ref_fall_trace([8] * step_cnt, 8, {12}, labels["PLAYFIELD_TOP_PMG_Y"])
     assert row8 == 12
     stand_planes = _frame_planes_for("walk-right", 0)
     fall_planes = _frame_planes_for("fall", 0)
@@ -879,7 +880,7 @@ def test_hero_bottom_row_y23_fall_triggers_game_over_no_overflow(tmp_path: Path)
     mpu.reset()
 
     steps_tbl = list(mem[labels["HERO_FALL_STEPS"] : labels["HERO_FALL_STEPS"] + labels["HERO_FALL_STEP_COUNT"]])
-    ref_trace, landed = _ref_fall_trace(steps_tbl, 23, set())
+    ref_trace, landed = _ref_fall_trace(steps_tbl, 23, set(), labels["PLAYFIELD_TOP_PMG_Y"])
     assert landed is None and len(ref_trace) >= 1
 
     # Enter Room 1 cleanly via state machine
@@ -961,7 +962,9 @@ def test_real_game_start_room_hero_falls_and_lands_in_py65() -> None:
         assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
     else:
         assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_FALLING"]
-        ref_trace, landed_row = _ref_fall_trace(steps_tbl, proj.start.y, {r for r in blocked_rows if r > proj.start.y})
+        ref_trace, landed_row = _ref_fall_trace(
+            steps_tbl, proj.start.y, {r for r in blocked_rows if r > proj.start.y}, labels["PLAYFIELD_TOP_PMG_Y"]
+        )
         obs = []
         for _ in range(len(ref_trace)):
             _run_subroutine(mpu, labels["HERO_UPDATE"])

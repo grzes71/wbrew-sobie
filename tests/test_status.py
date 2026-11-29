@@ -1,4 +1,4 @@
-"""Headless py65 & Python-model parity tests for the STATE_GAME ANTIC Mode 2 status bar."""
+"""Headless py65 & Python-model parity tests for the STATE_GAME ANTIC Mode 2 status line."""
 
 from __future__ import annotations
 
@@ -24,52 +24,45 @@ NMIEN = 0xD40E
 VVBLKD = 0x0224
 XITVBV = 0xE462
 
-# Energy bar & status line model constants (mirrors engine/status.asm)
-STATUS_LINE_COLS = 40
-STATUS_ENERGY_CELLS = 20
-ENERGY_UNITS_PER_CELL = 8
-HERO_ENERGY_MAX = STATUS_ENERGY_CELLS * ENERGY_UNITS_PER_CELL  # 160
-STATUS_AMMO_ICON_COL = 35
-STATUS_AMMO_DIGITS_COL = 37
-HERO_AMMO_MAX = 999
-
-STATUS_CH_EMPTY = 0
-STATUS_CH_DIGIT0 = 16
-STATUS_CH_AMMO = 64
-STATUS_CH_FULL = 128
-ENERGY_CELL_CHAR = [0, 74, 75, 76, 77, 78, 79, 80, 128]
-
 
 # ---------------------------------------------------------------------------
-# Reference Python models
+# Reference Python models (derived from compiled labels)
 # ---------------------------------------------------------------------------
 
 
-def model_energy_bar(energy: int) -> list[int]:
-    """Reference model: map hero_energy (0..160) to 20 ANTIC internal screen codes."""
-    clamped = max(0, min(HERO_ENERGY_MAX, energy))
-    out: list[int] = []
-    for i in range(STATUS_ENERGY_CELLS):
-        r = max(0, min(ENERGY_UNITS_PER_CELL, clamped - ENERGY_UNITS_PER_CELL * i))
-        out.append(ENERGY_CELL_CHAR[r])
-    return out
-
-
-def model_ammo_digits(ammo: int) -> list[int]:
-    """Reference model: map ammo (0..999, clamped) to 3 zero-padded ANTIC screen codes."""
-    clamped = max(0, min(HERO_AMMO_MAX, ammo))
+def model_digits3(value: int, max_value: int, digit0: int) -> list[int]:
+    """Reference model: map value (clamped to 0..max_value) to 3 zero-padded ANTIC screen codes."""
+    clamped = max(0, min(max_value, value))
     hundreds = clamped // 100
     tens = (clamped // 10) % 10
     ones = clamped % 10
-    return [STATUS_CH_DIGIT0 + hundreds, STATUS_CH_DIGIT0 + tens, STATUS_CH_DIGIT0 + ones]
+    return [digit0 + hundreds, digit0 + tens, digit0 + ones]
 
 
-def model_status_line(energy: int, ammo: int) -> list[int]:
+def model_energy_readout(energy: int, labels: dict[str, int]) -> list[int]:
+    """Reference model: energy -> [STATUS_CH_ENERGY, STATUS_CH_EMPTY, d100, d10, d1]."""
+    return [
+        labels["STATUS_CH_ENERGY"],
+        labels["STATUS_CH_EMPTY"],
+        *model_digits3(energy, labels["HERO_ENERGY_MAX"], labels["STATUS_CH_DIGIT0"]),
+    ]
+
+
+def model_ammo_digits(ammo: int, labels: dict[str, int]) -> list[int]:
+    """Reference model: map ammo (0..HERO_AMMO_MAX, clamped) to 3 zero-padded ANTIC screen codes."""
+    return model_digits3(ammo, labels["HERO_AMMO_MAX"], labels["STATUS_CH_DIGIT0"])
+
+
+def model_status_line(energy: int, ammo: int, labels: dict[str, int]) -> list[int]:
     """Reference model: full 40-column STATUS_LINE_VRAM buffer."""
-    line = [STATUS_CH_EMPTY] * STATUS_LINE_COLS
-    line[0:STATUS_ENERGY_CELLS] = model_energy_bar(energy)
-    line[STATUS_AMMO_ICON_COL] = STATUS_CH_AMMO
-    line[STATUS_AMMO_DIGITS_COL : STATUS_AMMO_DIGITS_COL + 3] = model_ammo_digits(ammo)
+    cols = labels["STATUS_LINE_COLS"]
+    empty = labels["STATUS_CH_EMPTY"]
+    line = [empty] * cols
+    e_col = labels["STATUS_ENERGY_ICON_COL"]
+    line[e_col : e_col + 5] = model_energy_readout(energy, labels)
+    line[labels["STATUS_AMMO_ICON_COL"]] = labels["STATUS_CH_AMMO"]
+    a_col = labels["STATUS_AMMO_DIGITS_COL"]
+    line[a_col : a_col + 3] = model_ammo_digits(ammo, labels)
     return line
 
 
@@ -156,30 +149,38 @@ def test_status_font_alignment_and_binary_identity(
 
 
 # ---------------------------------------------------------------------------
-# 2. Energy bar: status_init & 160-step + multi-step status_energy_dec parity
+# 2. Energy numeric readout: status_init, status_draw_energy & status_energy_dec
 # ---------------------------------------------------------------------------
 
 
-def test_status_init_and_full_160_step_energy_decrement(
+def test_status_init_and_full_energy_decrement_sequence(
     emu: tuple[MPU, bytearray, dict[str, int]],
 ) -> None:
-    """Verify status_init and all 160 single-unit decrements plus zero saturation."""
+    """Verify status_init and every single-unit decrement from HERO_ENERGY_MAX down to 0 + saturation."""
     mpu, mem, labels = emu
     vram = labels["STATUS_LINE_VRAM"]
+    cols = labels["STATUS_LINE_COLS"]
+    e_max = labels["HERO_ENERGY_MAX"]
     energy_addr = labels["HERO_ENERGY"]
     ammo_lo = labels["HERO_AMMO_LO"]
     ammo_hi = labels["HERO_AMMO_HI"]
 
     # Fill VRAM with garbage first to confirm full initialization
-    mem[vram : vram + STATUS_LINE_COLS] = b"\x55" * STATUS_LINE_COLS
+    mem[vram : vram + cols] = b"\x55" * cols
     run_subroutine(mpu, labels["STATUS_INIT"])
 
-    assert mem[energy_addr] == HERO_ENERGY_MAX
+    assert mem[energy_addr] == e_max
     assert mem[ammo_lo] == 0 and mem[ammo_hi] == 0
-    assert list(mem[vram : vram + STATUS_LINE_COLS]) == model_status_line(HERO_ENERGY_MAX, 0)
+    assert list(mem[vram : vram + cols]) == model_status_line(e_max, 0, labels)
 
-    # Decrement by 1 all the way from 160 down to 0
-    for expected_energy in range(HERO_ENERGY_MAX - 1, -1, -1):
+    # Set non-zero ammo to verify energy updates never touch cols 5..34 or the ammo area
+    mpu.a = 42
+    mpu.x = 0
+    run_subroutine(mpu, labels["STATUS_AMMO_SET"])
+    assert list(mem[vram : vram + cols]) == model_status_line(e_max, 42, labels)
+
+    # Decrement by 1 all the way from HERO_ENERGY_MAX down to 0
+    for expected_energy in range(e_max - 1, -1, -1):
         mpu.a = 1
         run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])
         z_flag = (mpu.p & 0x02) != 0
@@ -188,7 +189,7 @@ def test_status_init_and_full_160_step_energy_decrement(
         assert z_flag == (expected_energy == 0), (
             f"Z flag mismatch at energy={expected_energy}: Z={z_flag}"
         )
-        assert list(mem[vram : vram + STATUS_LINE_COLS]) == model_status_line(expected_energy, 0), (
+        assert list(mem[vram : vram + cols]) == model_status_line(expected_energy, 42, labels), (
             f"Status line mismatch at energy={expected_energy}"
         )
 
@@ -199,27 +200,49 @@ def test_status_init_and_full_160_step_energy_decrement(
         assert mem[energy_addr] == 0
         assert mpu.a == 0
         assert (mpu.p & 0x02) != 0
-        assert list(mem[vram : vram + STATUS_LINE_COLS]) == model_status_line(0, 0)
+        assert list(mem[vram : vram + cols]) == model_status_line(0, 42, labels)
 
 
-def test_status_energy_dec_multi_step_and_cell_boundaries(
+def test_status_draw_energy_all_values_and_defensive_clamp(
     emu: tuple[MPU, bytearray, dict[str, int]],
 ) -> None:
-    """Verify multi-step decrements across cell boundaries, 0-damage no-op, and huge damage clamp."""
+    """Verify status_draw_energy for 0..HERO_ENERGY_MAX and defensive clamp above HERO_ENERGY_MAX."""
     mpu, mem, labels = emu
     vram = labels["STATUS_LINE_VRAM"]
+    cols = labels["STATUS_LINE_COLS"]
+    e_max = labels["HERO_ENERGY_MAX"]
     energy_addr = labels["HERO_ENERGY"]
 
     run_subroutine(mpu, labels["STATUS_INIT"])
-    expected = HERO_ENERGY_MAX
-    for step in (0, 3, 5, 13, 60, 78, 1, 50):
+    for val in list(range(0, e_max + 1)) + [min(255, e_max + 1), 200, 255]:
+        mem[energy_addr] = val
+        # Clobber cols 0..4 to prove status_draw_energy redraws icon, space, and all 3 digits
+        mem[vram : vram + 5] = b"\x55" * 5
+        run_subroutine(mpu, labels["STATUS_DRAW_ENERGY"])
+        assert list(mem[vram : vram + 5]) == model_energy_readout(val, labels)
+        assert list(mem[vram : vram + cols]) == model_status_line(val, 0, labels)
+
+
+def test_status_energy_dec_multi_step_and_digits_only_update(
+    emu: tuple[MPU, bytearray, dict[str, int]],
+) -> None:
+    """Verify multi-step decrements, 0-damage no-op, massive damage saturation, and cols 2..4-only redraw."""
+    mpu, mem, labels = emu
+    vram = labels["STATUS_LINE_VRAM"]
+    cols = labels["STATUS_LINE_COLS"]
+    e_max = labels["HERO_ENERGY_MAX"]
+    energy_addr = labels["HERO_ENERGY"]
+
+    run_subroutine(mpu, labels["STATUS_INIT"])
+    expected = e_max
+    for step in (0, 1, 7, 15, 29, 47, 1, 50):
         mpu.a = step
         run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])
         expected = max(0, expected - step)
         assert mem[energy_addr] == expected
         assert mpu.a == expected
         assert ((mpu.p & 0x02) != 0) == (expected == 0)
-        assert list(mem[vram : vram + STATUS_ENERGY_CELLS]) == model_energy_bar(expected)
+        assert list(mem[vram : vram + cols]) == model_status_line(expected, 0, labels)
 
     # Single massive hit (255) saturates from max directly to 0
     run_subroutine(mpu, labels["STATUS_INIT"])
@@ -228,7 +251,7 @@ def test_status_energy_dec_multi_step_and_cell_boundaries(
     assert mem[energy_addr] == 0
     assert mpu.a == 0
     assert (mpu.p & 0x02) != 0
-    assert list(mem[vram : vram + STATUS_ENERGY_CELLS]) == model_energy_bar(0)
+    assert list(mem[vram : vram + cols]) == model_status_line(0, 0, labels)
 
 
 # ---------------------------------------------------------------------------
@@ -241,37 +264,43 @@ def test_status_ammo_set_and_draw_matches_model(
     emu: tuple[MPU, bytearray, dict[str, int]],
     ammo_val: int,
 ) -> None:
-    """Verify 3-digit zero-padded rendering and 999 clamp against Python model."""
+    """Verify 3-digit zero-padded rendering and HERO_AMMO_MAX clamp against Python model."""
     mpu, mem, labels = emu
     vram = labels["STATUS_LINE_VRAM"]
+    cols = labels["STATUS_LINE_COLS"]
+    e_max = labels["HERO_ENERGY_MAX"]
+    a_max = labels["HERO_AMMO_MAX"]
 
     run_subroutine(mpu, labels["STATUS_INIT"])
     mpu.a = ammo_val & 0xFF
     mpu.x = (ammo_val >> 8) & 0xFF
     run_subroutine(mpu, labels["STATUS_AMMO_SET"])
 
-    clamped = min(HERO_AMMO_MAX, ammo_val)
+    clamped = min(a_max, ammo_val)
     stored = mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)
     assert stored == clamped
-    assert list(mem[vram : vram + STATUS_LINE_COLS]) == model_status_line(HERO_ENERGY_MAX, clamped)
+    assert list(mem[vram : vram + cols]) == model_status_line(e_max, clamped, labels)
 
 
 def test_status_ammo_add_carry_and_saturation(
     emu: tuple[MPU, bytearray, dict[str, int]],
 ) -> None:
-    """Verify status_ammo_add handles 8-bit carry into high byte and clamps at 999."""
+    """Verify status_ammo_add handles 8-bit carry into high byte and clamps at HERO_AMMO_MAX."""
     mpu, mem, labels = emu
     vram = labels["STATUS_LINE_VRAM"]
+    cols = labels["STATUS_LINE_COLS"]
+    e_max = labels["HERO_ENERGY_MAX"]
+    a_max = labels["HERO_AMMO_MAX"]
 
     run_subroutine(mpu, labels["STATUS_INIT"])
     expected = 0
     for delta in (7, 35, 214, 1, 250, 250, 250, 200):
         mpu.a = delta
         run_subroutine(mpu, labels["STATUS_AMMO_ADD"])
-        expected = min(HERO_AMMO_MAX, expected + delta)
+        expected = min(a_max, expected + delta)
         stored = mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)
         assert stored == expected
-        assert list(mem[vram : vram + STATUS_LINE_COLS]) == model_status_line(HERO_ENERGY_MAX, expected)
+        assert list(mem[vram : vram + cols]) == model_status_line(e_max, expected, labels)
 
 
 # ---------------------------------------------------------------------------
@@ -286,20 +315,24 @@ def test_room_draw_preserves_status_line_and_state(
     mpu, mem, labels = emu
     proj = load_project(ROOMS_YAML).project
     vram = labels["STATUS_LINE_VRAM"]
+    cols = labels["STATUS_LINE_COLS"]
+    e_max = labels["HERO_ENERGY_MAX"]
 
     run_subroutine(mpu, labels["STATUS_INIT"])
-    mpu.a = 37
-    run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])  # 160 -> 123
+    dmg = min(37, e_max - 1)
+    mpu.a = dmg
+    run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])
+    expected_energy = e_max - dmg
     mpu.a = 42
     mpu.x = 0
     run_subroutine(mpu, labels["STATUS_AMMO_SET"])
-    snapshot = bytes(mem[vram : vram + STATUS_LINE_COLS])
+    snapshot = bytes(mem[vram : vram + cols])
 
     for room in proj.rooms:
         mpu.x = room.id
         run_subroutine(mpu, labels["ROOM_DRAW"])
-        assert bytes(mem[vram : vram + STATUS_LINE_COLS]) == snapshot
-        assert mem[labels["HERO_ENERGY"]] == 123
+        assert bytes(mem[vram : vram + cols]) == snapshot
+        assert mem[labels["HERO_ENERGY"]] == expected_energy
         assert (mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)) == 42
 
 
@@ -308,16 +341,17 @@ def test_game_update_triggers_game_over_when_energy_reaches_zero(
 ) -> None:
     """game_update enters STATE_GAME_OVER_FAILURE via game_leave when hero_energy == 0."""
     mpu, mem, labels = emu
+    e_max = labels["HERO_ENERGY_MAX"]
     run_subroutine(mpu, labels["GAME_ENTER"])
 
     # Keep neutral input, no fire
     mem[labels["ZP_JOY_CURR"]] = 0x0F
     mem[labels["ZP_FIRE_PRESSED"]] = 0
     mem[labels["ZP_NEXT_STATE"]] = labels["STATE_NONE"]
-    assert mem[labels["HERO_ENERGY"]] == HERO_ENERGY_MAX
+    assert mem[labels["HERO_ENERGY"]] == e_max
 
     # Deplete energy to 1 -> still in game
-    mpu.a = HERO_ENERGY_MAX - 1
+    mpu.a = e_max - 1
     run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])
     run_subroutine(mpu, labels["GAME_UPDATE"])
     assert mem[labels["ZP_NEXT_STATE"]] == labels["STATE_NONE"]
@@ -375,14 +409,15 @@ def test_room_dlist_status_and_dli_table_for_uniform_and_mixed_rooms(
             if expected_styles[r + 1] != expected_styles[r]
         ]
 
-        assert list(mem[dlist_addr : dlist_addr + 3]) == [0x70, 0x70, 0x30]
+        assert list(mem[dlist_addr : dlist_addr + 3]) == [0x70, 0x70, 0x30]  # BLANK8, BLANK8, BLANK4
         assert mem[dlist_addr + 3] == 0xC2  # DL_MODE_2 | DL_LMS | DL_DLI
         assert (mem[dlist_addr + 4] | (mem[dlist_addr + 5] << 8)) == status_vram
-        assert (mem[dlist_addr + 6] & 0x7F) == 0x44  # DL_MODE_4 | DL_LMS
-        assert (mem[dlist_addr + 7] | (mem[dlist_addr + 8] << 8)) == screen_vram
-        assert mem[dlist_addr + 31] == 0x04  # Row 23 never has DLI
-        assert mem[dlist_addr + 32] == 0x41  # DL_JVB
-        assert (mem[dlist_addr + 33] | (mem[dlist_addr + 34] << 8)) == dlist_addr
+        assert mem[dlist_addr + 6] == 0x00  # DL_BLANK1 separator below status line
+        assert (mem[dlist_addr + 7] & 0x7F) == 0x44  # DL_MODE_4 | DL_LMS
+        assert (mem[dlist_addr + 8] | (mem[dlist_addr + 9] << 8)) == screen_vram
+        assert mem[dlist_addr + 32] == 0x04  # Row 23 never has DLI
+        assert mem[dlist_addr + 33] == 0x41  # DL_JVB
+        assert (mem[dlist_addr + 34] | (mem[dlist_addr + 35] << 8)) == dlist_addr
 
         assert mem[labels["ROOM_DLI_STYLE"]] == expected_styles[0]
         assert mem[labels["ROOM_DLI_COUNT"]] == 1 + len(transitions)
@@ -401,6 +436,7 @@ def test_room_dlist_status_and_dli_table_for_uniform_and_mixed_rooms(
     assert mem[labels["ROOM_DLI_COUNT"]] == 1
     assert mem[labels["ROOM_DLI_STYLE"]] == 0
     assert mem[dlist_addr + 3] == 0xC2
-    assert mem[dlist_addr + 6] == 0x44
+    assert mem[dlist_addr + 6] == 0x00
+    assert mem[dlist_addr + 7] == 0x44
     for r in range(1, ROOM_HEIGHT):
-        assert mem[dlist_addr + 8 + r] == 0x04
+        assert mem[dlist_addr + 9 + r] == 0x04

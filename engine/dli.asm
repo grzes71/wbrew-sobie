@@ -54,11 +54,11 @@
 ; ------------------------------------------------------------------------------
 ; room_dli_handler — Switches CHBASE and 5 GTIA playfield/background colors
 ; Triggered on scanline 7 of:
-;   - DLI #0: ANTIC Mode 2 status line -> restores full room row 0 style
+;   - DLI #0: ANTIC Mode 2 status line -> STA WSYNC releases into the DL_BLANK1
+;             separator scanline (no playfield/badline DMA), so all 6 register
+;             writes (CHBASE, COLBK, COLPF1, COLPF2, COLPF0, COLPF3; 40 cycles)
+;             complete cleanly before Mode 4 row 0 begins.
 ;   - DLI #1..K: room Mode 4 rows preceding a row-style change in room_dlist
-; Write order after WSYNC prioritizes CHBASE, COLBK, COLPF1, COLPF2 (24 cycles
-; total, completing before pixel 0 of Mode 4 row 0); COLOR0/COLOR3 already hold
-; row 0 values during the ANTIC 2 status line.
 ; ------------------------------------------------------------------------------
 .proc room_dli_handler
     pha                         ; 3  (3)  Save A

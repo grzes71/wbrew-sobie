@@ -896,15 +896,15 @@ def test_jump_ceiling_wall_mid_arc_and_top_playfield_clamp() -> None:
     assert model.x == 22 * 4 - labels["HERO_COLLISION_WIDTH_CC"]  # Stopped flush at col 22 (80)
     assert model.y == start_y
 
-    # 3. Top of playfield clamp when jumping near row 4 -> clamps at HERO_MIN_PMG_Y (36), never underflows
+    # 3. Top of playfield clamp when jumping near row 4 -> clamps at HERO_MIN_PMG_Y, never underflows
     mpu, mem, labels = _fresh_emu()
     grid = _build_block_grid(floors=[(4, 0, 39)])
-    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=15, start_y_cell=3)  # y = 4*8+12 = 44
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=15, start_y_cell=3)  # y = 4*8 + HERO_TOP_TO_PF_BOTTOM
     model = HeroModel.from_emu(mem, labels, grid, 15, 3)
-    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # 44-4=40
-    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # 40-4=36
-    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # at HERO_MIN_PMG_Y (36) -> FALLING!
-    assert model.y == labels["HERO_MIN_PMG_Y"] == labels["PLAYFIELD_TOP_PMG_Y"] == 36
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # -4
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # -4 -> HERO_MIN_PMG_Y
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)  # at HERO_MIN_PMG_Y -> FALLING!
+    assert model.y == labels["HERO_MIN_PMG_Y"] == labels["PLAYFIELD_TOP_PMG_Y"]
     assert model.state == labels["HERO_STATE_FALLING"]
     while model.state != labels["HERO_STATE_STANDING"]:
         _step_and_check(mpu, mem, labels, model, JOY_CENTRE)

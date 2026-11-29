@@ -122,7 +122,7 @@ def _build_anim_test_env(
                 f"    icl '{(gen_dir / 'rooms_defs.asm').as_posix()}'",
                 "SCREEN_VRAM     = $3000",
                 "STATUS_LINE_VRAM = $33C0",
-                "ROOM_DLIST_LEN  = 35",
+                "ROOM_DLIST_LEN  = 36",
                 "room_dlist      = $3440",
                 "cur_row_style   = $3468",
                 "room_dli_style  = $3480",

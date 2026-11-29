@@ -24,7 +24,7 @@ SCREEN_VRAM             = $3000     ; 40x24 screen buffer (960 bytes: $3000..$33
 
 ; --- Gameplay Status Bar VRAM & Runtime Variables ($33C0..$33FF, 64 B free below $3400) ---
 STATUS_LINE_VRAM        = $33C0     ; 40-byte ANTIC Mode 2 status line ($33C0..$33E7)
-hero_energy             = $33E8     ; 1 B: Hero energy (0..160)
+hero_energy             = $33E8     ; 1 B: Hero energy (0..100)
 hero_ammo               = $33E9     ; 2 B: Hero ammo (binary 0..999, little-endian)
 hero_ammo_lo            = hero_ammo ; 1 B: Hero ammo low byte
 hero_ammo_hi            = hero_ammo + 1 ; 1 B: Hero ammo high byte
@@ -36,8 +36,8 @@ STATUS_RAM_END          = $33ED
     .endif
 
 ; --- Dynamic Room Display Buffers ($3440..$3499, after $3400..$343F title/game_dlist) ---
-ROOM_DLIST_LEN          = 35        ; 3 blanks + ANTIC 2 LMS/DLI + 24x ANTIC 4 (LMS) + JVB
-room_dlist              = $3440     ; Dynamic room Display List (35 bytes: $3440..$3462)
+ROOM_DLIST_LEN          = 36        ; 3 blanks + ANTIC 2 LMS/DLI + BLANK1 + 24x ANTIC 4 (LMS) + JVB
+room_dlist              = $3440     ; Dynamic room Display List (36 bytes: $3440..$3463)
 cur_row_style           = $3468     ; Active room per-row style cache (24 bytes: $3468..$347F)
 room_dli_style          = $3480     ; Target style ID per DLI transition (24 bytes: $3480..$3497)
 room_dli_count          = $3498     ; Active DLI count for current room (1..24; #0 = status->row 0)

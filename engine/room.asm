@@ -5,7 +5,7 @@
 
 ; --- Assembly-time Hardware Boundary Assertions ---
     .ifndef ROOM_DLIST_LEN
-ROOM_DLIST_LEN          = 35        ; Fallback for standalone test harnesses
+ROOM_DLIST_LEN          = 36        ; Fallback for standalone test harnesses
     .endif
     .if ((room_dlist) & $FC00) <> ((room_dlist + ROOM_DLIST_LEN - 1) & $FC00)
         .error 'room_dlist crosses 1KB ANTIC Display List boundary'
@@ -838,15 +838,15 @@ col_bit_mask
 .endp
 
 ; ------------------------------------------------------------------------------
-; room_setup_display — Resolves row styles, builds 35-byte room_dlist (ANTIC 2
-;                      status bar + 24 ANTIC 4 rows) & DLI table, and applies
-;                      status-line style to OS shadow and hardware registers.
+; room_setup_display — Resolves row styles, builds 36-byte room_dlist (ANTIC 2
+;                      status bar + 1 blank line + 24 ANTIC 4 rows) & DLI table,
+;                      and applies status-line style to OS shadow/HW registers.
 ; Input:
 ;   X = room ID (1..ROOM_MAX_ID)
 ; Outputs:
 ;   cur_room_id          = X
 ;   cur_row_style[0..23] = style ID for each Mode 4 row
-;   room_dlist[0..34]    = complete Display List (status ANTIC 2 + 24x ANTIC 4 + JVB)
+;   room_dlist[0..35]    = complete Display List (status ANTIC 2 + BLANK1 + 24x ANTIC 4 + JVB)
 ;   room_dli_style[0..K] = style IDs: entry 0 = cur_row_style[0] (status -> row 0),
 ;                          entries 1..K = mid-room row-style transitions
 ;   room_dli_count       = K + 1 (1..24; always >= 1 due to status-line DLI)
@@ -881,8 +881,8 @@ col_bit_mask
     bpl @copy_mixed
 
 @build_dlist
-    ; 2. Populate room_dlist (35 bytes: $3440..$3462) & room_dli_style
-    ;    Top blanking: 8 + 8 + 4 = 20 blank scanlines + 8 status scanlines = 28
+    ; 2. Populate room_dlist (36 bytes: $3440..$3463) & room_dli_style
+    ;    Top lines above row 0: 8 + 8 + 4 blank + 8 status + 1 blank = 29
     lda #DL_BLANK8
     sta room_dlist+0
     sta room_dlist+1
@@ -897,18 +897,22 @@ col_bit_mask
     lda #>STATUS_LINE_VRAM
     sta room_dlist+5
 
-    ; Room row 0 LMS address (offsets 7..8): SCREEN_VRAM
+    ; 1 blank scanline separating status bar from room row 0 (offset 6)
+    lda #DL_BLANK1
+    sta room_dlist+6
+
+    ; Room row 0 LMS address (offsets 8..9): SCREEN_VRAM
     lda #<SCREEN_VRAM
-    sta room_dlist+7
-    lda #>SCREEN_VRAM
     sta room_dlist+8
+    lda #>SCREEN_VRAM
+    sta room_dlist+9
 
     ; DLI #0 (status line -> row 0) always restores cur_row_style[0]
     lda cur_row_style+0
     sta room_dli_style+0
     ldy #1                      ; Y = number of scheduled DLIs (starts at 1)
 
-    ; Row 0 instruction (offset 6): DL_MODE_4 | DL_LMS [| DL_DLI]
+    ; Row 0 instruction (offset 7): DL_MODE_4 | DL_LMS [| DL_DLI]
     lda cur_row_style+0
     cmp cur_row_style+1
     beq @row0_no_dli
@@ -920,9 +924,9 @@ col_bit_mask
 @row0_no_dli
     lda #(DL_MODE_4 | DL_LMS)
 @row0_store
-    sta room_dlist+6
+    sta room_dlist+7
 
-    ; Rows 1..22 (offsets 9..30 = room_dlist + 8 + X)
+    ; Rows 1..22 (offsets 10..31 = room_dlist + 9 + X)
     ldx #1
 @dl_row_loop
     lda cur_row_style,x
@@ -936,22 +940,22 @@ col_bit_mask
 @row_no_dli
     lda #DL_MODE_4
 @row_store
-    sta room_dlist+8,x
+    sta room_dlist+9,x
     inx
     cpx #ROOM_HEIGHT-1          ; 23
     bcc @dl_row_loop
 
-    ; Row 23 (offset 31): final row never schedules a DLI
+    ; Row 23 (offset 32): final row never schedules a DLI
     lda #DL_MODE_4
-    sta room_dlist+31
-
-    ; JVB instruction (offsets 32..34)
-    lda #DL_JVB
     sta room_dlist+32
-    lda #<room_dlist
+
+    ; JVB instruction (offsets 33..35)
+    lda #DL_JVB
     sta room_dlist+33
-    lda #>room_dlist
+    lda #<room_dlist
     sta room_dlist+34
+    lda #>room_dlist
+    sta room_dlist+35
 
     sty room_dli_count
 

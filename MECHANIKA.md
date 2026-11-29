@@ -62,8 +62,8 @@ pomieszczenie i umieszcza postać przy przeciwległej krawędzi:
   ----------------------------------- -----------------------
   Prawo (`walk`/`jump`/`fall`)        Lewa krawędź (`x = 0`)
   Lewo (`walk`/`jump`/`fall`)         Prawa krawędź (`x = 152`)
-  Góra (tylko po drabinie)            Dolna krawędź (`y = 204`)
-  Dół (tylko po drabinie)             Górna krawędź (`y = 36`)
+  Góra (tylko po drabinie)            Dolna krawędź (`y = 205`)
+  Dół (tylko po drabinie)             Górna krawędź (`y = 37`)
 
 -   **Przejścia poziome (lewo / prawo):** wysokość (`Y`), stan (chodzenie,
     skok lub spadanie), prędkość pozioma, zwrot i faza animacji (liczniki
