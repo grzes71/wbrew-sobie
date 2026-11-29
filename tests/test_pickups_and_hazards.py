@@ -302,6 +302,7 @@ def _build_synthetic_pickup_xex(tmp_path: Path) -> tuple[Path, Path, dict[str, A
                 "pickup_end_idx          = $33F3",
                 "pickup_took_flag        = $33F4",
                 "pickup_tmp              = $33F5",
+                "hazard_grace            = $33F6",
                 "ROOM_DLIST_LEN          = 36",
                 "room_dlist              = $3440",
                 "cur_row_style           = $3468",
@@ -719,7 +720,7 @@ def test_py65_pickups_effects_removal_persistence_and_reset(tmp_path: Path) -> N
 
 
 def test_py65_colpf3_hazard_cadence_hitclr_pickup_priority_and_game_over(tmp_path: Path) -> None:
-    """Verify P0PF/P1PF bit 3 hazard cadence, HITCLR clears, pickup priority, Game Over at 0, and cycle budget."""
+    """Verify P0PF/P1PF bit 3 hazard cadence, HITCLR clears, pickup priority, post-switch hazard grace, Game Over at 0, and cycle budget."""
     xex, lab, _doc, _expected = _build_synthetic_pickup_xex(tmp_path)
     omem = ObservableMemory(subject=bytearray(65536))
     _load_xex(xex, omem)
@@ -759,13 +760,14 @@ def test_py65_colpf3_hazard_cadence_hitclr_pickup_priority_and_game_over(tmp_pat
         omem[labels["ZP_TRIG_CURR"]] = 1
         return _run_subroutine(mpu, labels["GAME_UPDATE"])
 
-    # game_enter must clear HITCLR & hazard_timer
+    # game_enter must clear HITCLR & hazard_timer and arm the post-switch hazard grace
     gtia_state["p0pf"] = PF_COL_PF3
     gtia_state["hitclr_writes"] = 0
     run_subroutine(mpu, labels["GAME_ENTER"])
     assert gtia_state["hitclr_writes"] >= 1, "game_enter must write HITCLR"
     assert gtia_state["p0pf"] == 0
     assert omem[labels["HAZARD_TIMER"]] == 0
+    assert omem[labels["HAZARD_GRACE"]] == 1, "game_enter must arm the post-switch hazard grace"
 
     # Place hero on safe floor spot (x=4, row 12)
     omem[labels["ZP_HERO_X"]] = 4
@@ -773,13 +775,16 @@ def test_py65_colpf3_hazard_cadence_hitclr_pickup_priority_and_game_over(tmp_pat
     omem[labels["ZP_HERO_STATE"]] = 0
     omem[labels["ZP_NEXT_STATE"]] = labels["STATE_NONE"]
 
-    # 1. No collision & non-COLPF3 collisions (PF0|PF1|PF2) deal 0 damage and clear HITCLR each frame
-    for _ in range(10):
+    # 1. No collision & non-COLPF3 collisions (PF0|PF1|PF2) deal 0 damage and clear HITCLR each frame.
+    #    The FIRST frame after game_enter also consumes the post-switch hazard grace
+    #    (game_update step 0 writes an extra HITCLR before hazard_update runs).
+    for i in range(10):
         prev_clr = gtia_state["hitclr_writes"]
         step_frame(p0=PF_COL_PF0 | PF_COL_PF1 | PF_COL_PF2, p1=PF_COL_PF2)
-        assert gtia_state["hitclr_writes"] == prev_clr + 1
+        assert gtia_state["hitclr_writes"] == prev_clr + (2 if i == 0 else 1)
         assert omem[labels["HERO_ENERGY"]] == e_max
         assert omem[labels["HAZARD_TIMER"]] == 0
+    assert omem[labels["HAZARD_GRACE"]] == 0, "Grace must be consumed exactly once after game_enter"
 
     # 2. Continuous COLPF3 collision on P0PF drains HAZARD_DAMAGE every HAZARD_TICK_FRAMES frames
     for frame in range(1, tick_frames * 3 + 1):
@@ -817,6 +822,31 @@ def test_py65_colpf3_hazard_cadence_hitclr_pickup_priority_and_game_over(tmp_pat
     assert omem[labels["CUR_ROOM_ID"]] == 2
     assert omem[labels["HAZARD_TIMER"]] == 0
     assert gtia_state["hitclr_writes"] >= prev_clr + 1
+
+    # 5b. Post-transition hazard grace: the first game_update after an accepted room
+    #     switch flushes partial-frame phantom latches (mid-frame commit replays the
+    #     Display List misaligned through the hero) with ZERO damage; contact
+    #     accumulation then resumes from the very next frame.
+    assert omem[labels["HAZARD_GRACE"]] == 1, "Accepted transition must arm hazard grace"
+    omem[labels["ZP_HERO_X"]] = 4
+    omem[labels["ZP_HERO_Y"]] = pf_top + 12 * 8 - labels["HERO_SPRITE_HEIGHT"]
+    omem[labels["ZP_HERO_STATE"]] = 0
+    energy_before_5b = omem[labels["HERO_ENERGY"]]
+    prev_clr = gtia_state["hitclr_writes"]
+    step_frame(p0=PF_COL_PF3 | PF_COL_PF1, p1=PF_COL_PF3)  # phantom partial-frame latch
+    assert omem[labels["HERO_ENERGY"]] == energy_before_5b, "Grace frame must deal 0 hazard damage"
+    assert omem[labels["HAZARD_GRACE"]] == 0, "Grace must be consumed exactly once"
+    assert omem[labels["HAZARD_TIMER"]] == 0
+    assert gtia_state["hitclr_writes"] >= prev_clr + 1, "Grace frame must flush HITCLR"
+    # Next frame: identical (now genuine) contact resumes cadence accumulation
+    step_frame(p0=PF_COL_PF3, p1=0)
+    if tick_frames == 1:
+        # 1-frame cadence: first post-grace contact frame already damages & resets
+        assert omem[labels["HERO_ENERGY"]] == energy_before_5b - dmg
+        assert omem[labels["HAZARD_TIMER"]] == 0
+    else:
+        assert omem[labels["HERO_ENERGY"]] == energy_before_5b
+        assert omem[labels["HAZARD_TIMER"]] == 1
 
     # 6. Cycle budget on non-pickup frame (pickups_update + hazard_update)
     omem[labels["CUR_ROOM_ID"]] = 1  # Room 1 has 7 pickables

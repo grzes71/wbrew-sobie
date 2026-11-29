@@ -4,8 +4,13 @@
 ; ==============================================================================
 
 ; --- Tunable COLPF3 Hazard Constants ---
-; 1 energy point every 4 PAL frames (12.5 pts/s -> 400 frames = 8.0 s from 100 to 0):
-; drains energy steadily during continuous contact without instant unavoidable death.
+; HAZARD_DAMAGE energy points are lost every HAZARD_TICK_FRAMES of CONTINUOUS
+; COLPF3 contact (currently 2 pts per PAL frame, i.e. 100 pts/s -> 1.0 s from
+; 100 to 0). NOTE: the first game_update after game_enter or an accepted room
+; transition never counts: game_update consumes hazard_grace there and flushes
+; all GTIA latches (see scenes/game.asm step 0) because the mid-frame commit
+; renders one vertically misaligned partial frame that can latch phantom
+; COLPF3 collisions against the hero sprite that are not real on-screen contact.
 HAZARD_DAMAGE           = 2         ; Energy lost per hazard tick (1..HERO_ENERGY_MAX)
 HAZARD_TICK_FRAMES      = 1         ; Continuous COLPF3 collision frames per damage tick
 
@@ -271,6 +276,9 @@ HAZARD_TICK_FRAMES      = 1         ; Continuous COLPF3 collision frames per dam
 ; hazard_update — Checks GTIA P0PF/P1PF bit 3 (COLPF3) latched from last frame,
 ;                 clears HITCLR, and applies HAZARD_DAMAGE every HAZARD_TICK_FRAMES
 ; Must NOT be called on frames where a pickup was collected (pickup has priority).
+; Contract: on the first frame after game_enter / an accepted room switch,
+;           game_update step 0 has already consumed hazard_grace and flushed all
+;           latches, so phantom partial-frame collisions never reach this proc.
 ; Clobbers: A, X, Y, status_tmp
 ; ------------------------------------------------------------------------------
 .proc hazard_update

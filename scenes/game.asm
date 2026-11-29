@@ -109,9 +109,13 @@
     jsr hero_init
     jsr status_init
 
-    ; 4. Clear stale GTIA collision latches before enabling display
+    ; 4. Clear stale GTIA collision latches before enabling display and arm the
+    ;    post-switch hazard grace so the first game_update flushes latches that
+    ;    the mid-frame commit's partial frame may accumulate against the sprite
     lda #0
     sta HITCLR
+    lda #1
+    sta hazard_grace
 
     ; 5. Atomically install Display List, DLI, deferred VBI, DMA, and NMIEN
     jmp game_commit_display
@@ -279,6 +283,8 @@
     lda #0
     sta hazard_timer            ; Clear hazard cadence & stale GTIA collision latches on room entry
     sta HITCLR
+    lda #1
+    sta hazard_grace            ; Next game_update flushes partial-frame phantom latches once (game_update step 0)
     jsr game_commit_display
 
     lda #ROOM_EDGE_NONE
@@ -291,6 +297,21 @@
     ; Keep top-of-frame DLI index synchronized every VBLANK
     lda #0
     sta zp_dli_idx
+
+    ; 0. Post-switch hazard grace: game_enter and accepted room transitions set
+    ;    hazard_grace because their commit re-enables DMA mid-frame and ANTIC
+    ;    then replays the Display List from its top for the rest of that frame.
+    ;    During that partial frame the room renders several rows BELOW its true
+    ;    position and sweeps through the already-redrawn hero sprite, latching
+    ;    phantom P0PF/P1PF COLPF3 collisions that were never genuine on-screen
+    ;    contact. Consume the grace exactly once: flush all latches so the
+    ;    hazard check below decides from the first FULL, aligned frame.
+    lda hazard_grace
+    beq @no_grace
+    lda #0
+    sta hazard_grace
+    sta HITCLR                 ; Discard partial-frame phantom collision latches
+@no_grace
 
     ; 1. Movement: hero physics, animation, PMG draw, bottom-edge & room-edge check
     jsr hero_update

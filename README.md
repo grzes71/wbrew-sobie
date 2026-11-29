@@ -2,6 +2,8 @@
 
 Gra oraz narzędzia deweloperskie dla komputerów **Atari 800XL / 65XE** (64 KB RAM, procesor MOS 6502), łącząca kod w asemblerze 6502 (**MADS**) z potokiem danych i testów w **Pythonie** (`pytest`, `py65`, `PySide6`).
 
+![Atari 8-bit screen](cover.png)
+
 ---
 
 ## Wymagania

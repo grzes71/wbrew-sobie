@@ -282,6 +282,7 @@ def _build_synthetic_multiroom_xex(tmp_path: Path) -> tuple[Path, Path]:
                 "pickup_end_idx  = $33F3",
                 "pickup_took_flag = $33F4",
                 "pickup_tmp      = $33F5",
+                "hazard_grace    = $33F6",
                 "ROOM_DLIST_LEN  = 36",
                 "room_dlist      = $3440",
                 "cur_row_style   = $3468",
