@@ -53,7 +53,12 @@
 
 ; ------------------------------------------------------------------------------
 ; room_dli_handler — Switches CHBASE and 5 GTIA playfield/background colors
-; Triggered on scanline 7 of rows preceding a row-style change in room_dlist
+; Triggered on scanline 7 of:
+;   - DLI #0: ANTIC Mode 2 status line -> restores full room row 0 style
+;   - DLI #1..K: room Mode 4 rows preceding a row-style change in room_dlist
+; Write order after WSYNC prioritizes CHBASE, COLBK, COLPF1, COLPF2 (24 cycles
+; total, completing before pixel 0 of Mode 4 row 0); COLOR0/COLOR3 already hold
+; row 0 values during the ANTIC 2 status line.
 ; ------------------------------------------------------------------------------
 .proc room_dli_handler
     pha                         ; 3  (3)  Save A
@@ -68,14 +73,14 @@
     ldx style_colbk,y           ; 4  (28) Preload COLBK before WSYNC
 
     sta WSYNC                   ; 4  (32) Wait for horizontal blank at end of scanline 7
-    sta CHBASE                  ; 4  (4)  Commit charset base for next row
-    stx COLBK                   ; 4  (8)  Commit background color
-    lda style_colpf0,y          ; 4  (12)
-    sta COLPF0                  ; 4  (16) Commit COLPF0
-    lda style_colpf1,y          ; 4  (20)
-    sta COLPF1                  ; 4  (24) Commit COLPF1
-    lda style_colpf2,y          ; 4  (28)
-    sta COLPF2                  ; 4  (32) Commit COLPF2
+    sta CHBASE                  ; 4  (4)  Commit charset base (scanline 7 HBlank)
+    stx COLBK                   ; 4  (8)  Commit background color (scanline 7 HBlank)
+    lda style_colpf1,y          ; 4  (12)
+    sta COLPF1                  ; 4  (16) Commit COLPF1 (before pixel 0)
+    lda style_colpf2,y          ; 4  (20)
+    sta COLPF2                  ; 4  (24) Commit COLPF2 (before pixel 0)
+    lda style_colpf0,y          ; 4  (28)
+    sta COLPF0                  ; 4  (32) Commit COLPF0
     lda style_colpf3,y          ; 4  (36)
     sta COLPF3                  ; 4  (40) Commit COLPF3
 

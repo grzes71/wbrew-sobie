@@ -40,6 +40,7 @@ COLBK = 0xD01A
 TRIG0 = 0xD010
 PORTA = 0xD300
 CHBASE = 0xD409
+CHACTL = 0xD401
 NMIEN = 0xD40E
 VDSLST = 0x0200
 VVBLKD = 0x0224
@@ -50,6 +51,7 @@ COLOR1 = 0x02C5
 COLOR2 = 0x02C6
 COLOR3 = 0x02C7
 COLOR4 = 0x02C8
+CHACT = 0x02F3
 CHBAS = 0x02F4
 
 
@@ -228,24 +230,30 @@ def test_room_draw_all_rooms_and_empty_room_match_reference(
 def test_room_display_list_alignment_and_uniform_style(
     emu: tuple[MPU, bytearray, dict[str, int]],
 ) -> None:
-    """Verify DLIST structure, DLI bit placement, hardware alignment, and NMIEN for uniform rooms."""
+    """Verify 35-byte DLIST structure (ANTIC 2 status + 24x ANTIC 4), DLI bits, alignment, and NMIEN."""
     mpu, mem, labels = emu
     proj = load_project(ROOMS_YAML).project
     raw_yaml = yaml.safe_load(ROOMS_YAML.read_text(encoding="utf-8"))
 
     # Static boundary checks
     dlist_addr = labels["ROOM_DLIST"]
-    assert (dlist_addr & 0xFC00) == ((dlist_addr + 31) & 0xFC00), "room_dlist crosses 1 KB boundary"
+    dlist_len = labels["ROOM_DLIST_LEN"]
+    assert dlist_len == 35
+    assert (dlist_addr & 0xFC00) == ((dlist_addr + dlist_len - 1) & 0xFC00), "room_dlist crosses 1 KB boundary"
 
     vram_addr = labels["SCREEN_VRAM"]
     assert (vram_addr & 0xF000) == ((vram_addr + 959) & 0xF000), "SCREEN_VRAM crosses 4 KB boundary"
+
+    status_vram_addr = labels["STATUS_LINE_VRAM"]
+    assert (status_vram_addr & 0xF000) == ((status_vram_addr + 39) & 0xF000), "STATUS_LINE_VRAM crosses 4 KB boundary"
+    assert (labels["STATUS_FONT"] & 0x03FF) == 0, f"STATUS_FONT not 1 KB aligned (${labels['STATUS_FONT']:04X})"
 
     for group in proj.object_groups:
         cname = f"CHARSET_{re.sub(r'[^A-Z0-9]+', '_', group.name.upper()).strip('_')}"
         assert cname in labels
         assert (labels[cname] & 0x03FF) == 0, f"{cname} not 1 KB aligned (${labels[cname]:04X})"
 
-    # Dynamic per-room Display List verification
+    # Dynamic per-room Display List verification (all rooms from rooms.yaml)
     for room in proj.rooms:
         mpu.x = room.id
         run_subroutine(mpu, labels["ROOM_SETUP_DISPLAY"])
@@ -256,46 +264,54 @@ def test_room_display_list_alignment_and_uniform_style(
             for r in range(ROOM_HEIGHT - 1)
             if expected_styles[r + 1] != expected_styles[r]
         ]
+        # DLI #0 (status line -> row 0) always restores cur_row_style[0]
+        expected_dli_styles = [expected_styles[0]] + expected_transitions
 
         assert mem[labels["CUR_ROOM_ID"]] == room.id
         assert list(mem[labels["CUR_ROW_STYLE"] : labels["CUR_ROW_STYLE"] + ROOM_HEIGHT]) == expected_styles
-        assert mem[labels["ROOM_DLI_COUNT"]] == len(expected_transitions)
+        assert mem[labels["ROOM_DLI_COUNT"]] == len(expected_dli_styles)
+        assert mem[labels["ROOM_DLI_STYLE"]] == expected_styles[0]
         assert (
-            list(mem[labels["ROOM_DLI_STYLE"] : labels["ROOM_DLI_STYLE"] + len(expected_transitions)])
-            == expected_transitions
+            list(mem[labels["ROOM_DLI_STYLE"] : labels["ROOM_DLI_STYLE"] + len(expected_dli_styles)])
+            == expected_dli_styles
         )
 
-        # Inspect generated 32-byte ANTIC Display List
-        assert list(mem[dlist_addr : dlist_addr + 3]) == [0x70, 0x70, 0x70]
+        # Inspect generated 35-byte ANTIC Display List
+        assert list(mem[dlist_addr : dlist_addr + 3]) == [0x70, 0x70, 0x30]  # BLANK8, BLANK8, BLANK4
+        assert mem[dlist_addr + 3] == 0xC2  # DL_MODE_2 | DL_LMS | DL_DLI
+        assert (mem[dlist_addr + 4] | (mem[dlist_addr + 5] << 8)) == status_vram_addr
+
         row0_expected = 0x44 | (0x80 if expected_styles[1] != expected_styles[0] else 0x00)
-        assert mem[dlist_addr + 3] == row0_expected
-        assert (mem[dlist_addr + 4] | (mem[dlist_addr + 5] << 8)) == vram_addr
+        assert mem[dlist_addr + 6] == row0_expected
+        assert (mem[dlist_addr + 7] | (mem[dlist_addr + 8] << 8)) == vram_addr
 
         for r in range(1, ROOM_HEIGHT - 1):
             expected_op = 0x04 | (0x80 if expected_styles[r + 1] != expected_styles[r] else 0x00)
-            assert mem[dlist_addr + 5 + r] == expected_op, f"Row {r} DLIST byte mismatch"
+            assert mem[dlist_addr + 8 + r] == expected_op, f"Row {r} DLIST byte mismatch"
 
         # Row 23 never schedules a DLI
-        assert mem[dlist_addr + 28] == 0x04
+        assert mem[dlist_addr + 31] == 0x04
         # JVB termination back to room_dlist
-        assert mem[dlist_addr + 29] == 0x41
-        assert (mem[dlist_addr + 30] | (mem[dlist_addr + 31] << 8)) == dlist_addr
+        assert mem[dlist_addr + 32] == 0x41
+        assert (mem[dlist_addr + 33] | (mem[dlist_addr + 34] << 8)) == dlist_addr
 
-    # Test uniform-style room: game_enter must keep DLI disabled (NMIEN = $40)
+    # Test uniform-style room: status-line DLI #0 keeps room_dli_count == 1 and NMIEN == $C0
     start_id = labels["START_ROOM"]
     mem[labels["ROOM_FLAGS_BASE"] + (start_id - 1)] = labels["ROOM_FLAG_UNIFORM_STYLE"]
     mem[labels["ROOM_ROWSTYLE_LO_BASE"] + (start_id - 1)] = 0
     mem[labels["ROOM_ROWSTYLE_HI_BASE"] + (start_id - 1)] = 0
     run_subroutine(mpu, labels["GAME_ENTER"])
-    assert mem[labels["ROOM_DLI_COUNT"]] == 0
-    assert mem[NMIEN] == 0x40
-    assert (mem[dlist_addr + 3] & 0x80) == 0
+    assert mem[labels["ROOM_DLI_COUNT"]] == 1
+    assert mem[labels["ROOM_DLI_STYLE"]] == 0
+    assert mem[NMIEN] == 0xC0
+    assert (mem[dlist_addr + 3] & 0x80) == 0x80
+    assert (mem[dlist_addr + 6] & 0x80) == 0
     for r in range(1, ROOM_HEIGHT):
-        assert (mem[dlist_addr + 5 + r] & 0x80) == 0
+        assert (mem[dlist_addr + 8 + r] & 0x80) == 0
 
 
 def test_room_dli_handler_switches_styles_and_preserves_registers() -> None:
-    """Verify Row 0 setup and per-DLI style updates across the entire START_ROOM frame."""
+    """Verify top-of-frame status bar shadows and per-DLI style updates across START_ROOM frame."""
     raw_mem = bytearray(65536)
     load_xex(XEX_PATH, raw_mem)
     labels = parse_labels(LAB_PATH)
@@ -316,12 +332,11 @@ def test_room_dli_handler_switches_styles_and_preserves_registers() -> None:
     assert raw_mem[0xD013] == labels["HERO_COLOR1"]  # COLPM1
 
     dli_count = raw_mem[labels["ROOM_DLI_COUNT"]]
-    if dli_count > 0:
-        assert raw_mem[NMIEN] == 0xC0
-    else:
-        assert raw_mem[NMIEN] == 0x40
+    assert dli_count >= 1
+    assert raw_mem[NMIEN] == 0xC0
 
     row0_style = raw_mem[labels["CUR_ROW_STYLE"]]
+    assert raw_mem[labels["ROOM_DLI_STYLE"]] == row0_style
     chbase_tbl = labels["STYLE_CHBASE"]
     colbk_tbl = labels["STYLE_COLBK"]
     colpf0_tbl = labels["STYLE_COLPF0"]
@@ -329,16 +344,21 @@ def test_room_dli_handler_switches_styles_and_preserves_registers() -> None:
     colpf2_tbl = labels["STYLE_COLPF2"]
     colpf3_tbl = labels["STYLE_COLPF3"]
 
-    assert raw_mem[CHBAS] == raw_mem[chbase_tbl + row0_style]
-    assert raw_mem[CHBASE] == raw_mem[chbase_tbl + row0_style]
-    assert raw_mem[COLOR4] == raw_mem[colbk_tbl + row0_style]
-    assert raw_mem[COLBK] == raw_mem[colbk_tbl + row0_style]
+    status_chbase = labels["STATUS_FONT"] >> 8
+    # Top of frame (OS shadows & hardware regs) holds ANTIC 2 status bar style
+    assert raw_mem[CHBAS] == status_chbase
+    assert raw_mem[CHBASE] == status_chbase
+    assert raw_mem[CHACT] == 0x02
+    assert raw_mem[CHACTL] == 0x02
+    assert raw_mem[COLOR4] == labels["STATUS_COLBK"]
+    assert raw_mem[COLBK] == labels["STATUS_COLBK"]
+    assert raw_mem[COLOR1] == labels["STATUS_COLPF1"]
+    assert raw_mem[COLPF1] == labels["STATUS_COLPF1"]
+    assert raw_mem[COLOR2] == labels["STATUS_COLPF2"]
+    assert raw_mem[COLPF2] == labels["STATUS_COLPF2"]
+    # Unused ANTIC 2 registers preloaded with row 0 values
     assert raw_mem[COLOR0] == raw_mem[colpf0_tbl + row0_style]
     assert raw_mem[COLPF0] == raw_mem[colpf0_tbl + row0_style]
-    assert raw_mem[COLOR1] == raw_mem[colpf1_tbl + row0_style]
-    assert raw_mem[COLPF1] == raw_mem[colpf1_tbl + row0_style]
-    assert raw_mem[COLOR2] == raw_mem[colpf2_tbl + row0_style]
-    assert raw_mem[COLPF2] == raw_mem[colpf2_tbl + row0_style]
     assert raw_mem[COLOR3] == raw_mem[colpf3_tbl + row0_style]
     assert raw_mem[COLPF3] == raw_mem[colpf3_tbl + row0_style]
 
@@ -366,9 +386,11 @@ def test_room_dli_handler_switches_styles_and_preserves_registers() -> None:
         assert raw_mem[COLPF1] == raw_mem[colpf1_tbl + target_style]
         assert raw_mem[COLPF2] == raw_mem[colpf2_tbl + target_style]
         assert raw_mem[COLPF3] == raw_mem[colpf3_tbl + target_style]
-        # OS shadows stay Row 0 and Player 0/1 colors are untouched by room DLIs
-        assert raw_mem[CHBAS] == raw_mem[chbase_tbl + row0_style]
-        assert raw_mem[COLOR4] == raw_mem[colbk_tbl + row0_style]
+        # OS shadows stay at status bar values and Player 0/1 colors are untouched by room DLIs
+        assert raw_mem[CHBAS] == status_chbase
+        assert raw_mem[COLOR4] == labels["STATUS_COLBK"]
+        assert raw_mem[COLOR2] == labels["STATUS_COLPF2"]
+        assert raw_mem[COLOR1] == labels["STATUS_COLPF1"]
         assert raw_mem[0xD012] == labels["HERO_COLOR0"]
         assert raw_mem[0xD013] == labels["HERO_COLOR1"]
         assert mpu.a == 0xAA

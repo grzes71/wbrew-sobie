@@ -31,10 +31,15 @@
 
 ## 3. MEMORY LAYOUT
 - OS ROM stays enabled: all code, graphics and data **MUST end at or below `$BFFF`**. `$C000`–`$DFFF` is never RAM.
+- Fixed gameplay RAM (`$3000`–`$3FFF`):
+  - `$3000..$33BF`: `SCREEN_VRAM` (`960` B, `40×24` ANTIC Mode 4).
+  - `$33C0..$33EC`: `STATUS_LINE_VRAM` (`40` B, `$33C0..$33E7` ANTIC Mode 2 status bar), `hero_energy` (`$33E8`), `hero_ammo` (`$33E9..$33EA`), `status_tmp`/`status_tmp2` (`$33EB..$33EC`).
+  - `$3440..$3499`: `room_dlist` (`$3440..$3462`, `35` B), `cur_row_style` (`$3468..$347F`), `room_dli_style` (`$3480..$3497`, `24` B), `room_dli_count` (`$3498`, `1..24`), `cur_room_id` (`$3499`).
+  - `$34E0..`: room animation runtime state; `$3700..$37EF`: `room_block_map` / `room_ladder_map`; `$3800..$3FFF`: 2 KB single-line PMG buffer.
 - `main.asm` includes in strictly ascending `org` order (no location-counter backtracking):
-  - `$2000`: `lib/rle.asm`, `lib/pmg.asm`, `engine/input.asm`, `engine/dli.asm`, `scenes/title.asm`, title screen data.
+  - `$2000`: `lib/rle.asm`, `lib/pmg.asm`, `engine/input.asm`, `engine/dli.asm`, `scenes/title.asm`, title screen data (`$3400`, `$4000`).
   - `$5000`: `lib/player.asm` (POKEY music player), `gen/title_music.asm`.
-  - `$6000`: `gen/*` data (charsets, styles, objects, rooms, teleports, animations, intro text, hero sprites), then `engine/room.asm`, `engine/anim.asm`, `engine/hero.asm`, `scenes/intro.asm`, `scenes/game.asm`, `scenes/gameover.asm`.
+  - `$6000`: `gen/charsets.asm`, `status_font` (1 KB aligned `fonts/font.fnt`), `gen/*` data (styles, objects, rooms, teleports, animations, intro text, hero sprites), then `engine/room.asm`, `engine/anim.asm`, `engine/hero.asm`, `engine/status.asm`, `scenes/intro.asm`, `scenes/game.asm`, `scenes/gameover.asm`.
 - Keep audio player code and song data isolated from dynamic buffers, sprite tables and graphics data.
 - `scripts/check_memory.py` is the single source of truth for segment bounds and headroom. It runs in `make all`.
 - Do not keep the whole world in RAM: load the current room only (see `MECHANIKA.md` §8.2).
@@ -48,7 +53,7 @@
 | `main.asm` | Entry point; includes all modules in ascending `org` order |
 | `hardware.asm`, `colors.asm` | Hardware equates (ANTIC/GTIA/POKEY/PIA) and color constants |
 | `zeropage.asm` | Zero-page allocations (`$80`–`$FF` only) |
-| `engine/` | `input.asm`, `dli.asm`, `room.asm` (room rendering/logic), `anim.asm` (object animations), `hero.asm` (hero movement/state/sprites) |
+| `engine/` | `input.asm`, `dli.asm`, `room.asm` (room rendering/logic), `anim.asm` (object animations), `hero.asm` (hero movement/state/sprites), `status.asm` (ANTIC 2 status bar energy/ammo) |
 | `lib/` | `rle.asm` (RLE decompressor), `pmg.asm` (PMG helpers), `player.asm` (POKEY music player) |
 | `scenes/` | `title.asm`, `intro.asm`, `game.asm`, `gameover.asm` |
 | `gen/` | Generated ASM/data/`.lab`/`.lst` — **never edit by hand**; recreated by `make` |
@@ -78,10 +83,11 @@
 
 ## 6. ENGINE NOTES
 - Game scenes are state-like modules in `scenes/` (title → intro → game → game over), each with `*_enter` / `*_update` procs. `zp_next_state` requests a scene change.
-- `game_update` (`scenes/game.asm`) runs once per frame: reset `zp_dli_idx`, call `hero_update`, check `zp_hero_fell_out`, then handle the temporary FIRE exit (FIRE + joy UP → success, otherwise failure). There is no separate collision or render phase: input reading, movement, collision and PMG drawing all happen inside `hero_update` (`engine/hero.asm`).
+- `game_update` (`scenes/game.asm`) runs once per frame: reset `zp_dli_idx`, call `hero_update`, check `zp_hero_fell_out` and `hero_energy == 0` (leaving via shared `game_leave`), handle pending room transitions, then handle the temporary FIRE exit (FIRE + joy UP → success, otherwise failure). There is no separate collision or render phase: input reading, movement, collision and PMG drawing all happen inside `hero_update` (`engine/hero.asm`).
+- Status bar (`engine/status.asm`): 40-column ANTIC Mode 2 line (`STATUS_LINE_VRAM = $33C0`, `status_font` = 1 KB-aligned `fonts/font.fnt`, `CHACT = $02`) placed above the 24-row ANTIC Mode 4 room in the 35-byte `room_dlist` (`DL_BLANK8, DL_BLANK8, DL_BLANK4, DL_MODE_2|DL_LMS|DL_DLI, 24×DL_MODE_4, DL_JVB`; shifts `PLAYFIELD_TOP_PMG_Y` from `32` to `36`). Initialized once in `game_enter` (`status_init`, preserved across room switches); exposes `status_energy_dec`, `status_ammo_set`, `status_ammo_add`, `status_draw_energy`, `status_draw_ammo`.
 - Hero is a state machine in `engine/hero.asm`: standing/walk (`hero_update_walk`), `hero_update_jump`, `hero_update_fall`, `hero_update_squat`, `hero_update_ladder`. Transitions use `hero_enter_*` procs. Collision uses per-room block and ladder bitmaps (`engine/room.asm`: `cell_blocked`, `row_range_blocked`, `col_range_blocked`, `cell_ladder`, `row_range_ladder`, `row_range_support`).
 - Modules communicate through shared variables/flags (zero page or fixed RAM); the consumer handles and clears the request in its own phase (e.g. `zp_anim_pending` / `zp_anim_active` for object animations).
-- Deferred VBI (`game_vbi_deferred` in `engine/dli.asm`, installed in `game_enter` via `VVBLKD`): runs `anim_tick` only when `zp_anim_active` is set, resets `zp_dli_idx`, exits via `XITVBV`. DLI (`room_dli_handler`): only mid-frame register changes (colors, `CHBASE`, PMG positions); enabled only when `room_dli_count` is non-zero.
+- Deferred VBI (`game_vbi_deferred` in `engine/dli.asm`, installed in `game_enter` via `VVBLKD`): runs `anim_tick` only when `zp_anim_active` is set, resets `zp_dli_idx`, exits via `XITVBV`. DLI (`room_dli_handler`): always enabled in `STATE_GAME` (`NMIEN = $C0`, `room_dli_count = 1..24`); DLI #0 fires on scanline 7 of the ANTIC 2 status line to restore room row 0's `CHBASE` and colors (OS shadows hold status-line style for VBI top-of-frame reload), followed by any mid-room style transitions.
 - Keep hero movement/collision logic tied to the data model of `rooms.yaml` objects (blockable flag, tags); see `docs/rooms-data-format.md`.
 
 ---

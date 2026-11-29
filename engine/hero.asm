@@ -6,12 +6,12 @@
 ; --- Screen / PMG Coordinate Constants ---
 PLAYFIELD_LEFT_CC       = 48        ; Left edge of 40-cell ANTIC 4 playfield in color clocks
 PLAYFIELD_WIDTH_CC      = ROOM_WIDTH * 4 ; 160 playfield color clocks (cols 0..39)
-PLAYFIELD_TOP_PMG_Y     = 32        ; PMG scanline matching playfield row 0 top (scanline 0)
+PLAYFIELD_TOP_PMG_Y     = 36        ; PMG scanline matching playfield row 0 top (8+8+4 blank + 8 status = 28 -> +8 = 36)
 PLAYFIELD_HEIGHT        = ROOM_HEIGHT * 8 ; 192 scanlines (rows 0..23)
-PLAYFIELD_BOTTOM_PMG_Y  = PLAYFIELD_TOP_PMG_Y + PLAYFIELD_HEIGHT ; 224 (first line below playfield)
-HERO_TOP_TO_PF_BOTTOM   = PLAYFIELD_TOP_PMG_Y - HERO_SPRITE_HEIGHT ; 8 (top_pmg = bottom_pf + 8)
+PLAYFIELD_BOTTOM_PMG_Y  = PLAYFIELD_TOP_PMG_Y + PLAYFIELD_HEIGHT ; 228 (first line below playfield)
+HERO_TOP_TO_PF_BOTTOM   = PLAYFIELD_TOP_PMG_Y - HERO_SPRITE_HEIGHT ; 12 (top_pmg = bottom_pf + 12)
 HERO_MIN_PMG_Y          = PLAYFIELD_TOP_PMG_Y ; Top clamp preventing PMG_P0/PMG_P1 underflow
-HERO_BOTTOM_EDGE_PMG_Y  = PLAYFIELD_BOTTOM_PMG_Y - HERO_SPRITE_HEIGHT ; 200 (feet flush at row 23 bottom)
+HERO_BOTTOM_EDGE_PMG_Y  = PLAYFIELD_BOTTOM_PMG_Y - HERO_SPRITE_HEIGHT ; 204 (feet flush at row 23 bottom)
 
 ; --- Room Edge Transition Request Codes (zp_room_change_req / zp_room_edge_hit) ---
 ROOM_EDGE_NONE          = 0
@@ -145,8 +145,11 @@ hero_squat_set_tbl
     .if HERO_JUMP_STEP_COUNT < 1
         .error 'HERO_JUMP_STEP_COUNT must be >= 1'
     .endif
-    .if (PLAYFIELD_BOTTOM_PMG_Y + 8 + HERO_SPRITE_HEIGHT) > 256
-        .error 'Hero bottom/clear coordinates exceed 8-bit PMG page bounds'
+    .if (PLAYFIELD_BOTTOM_PMG_Y + 8) > 256
+        .error 'Hero fall-check Y exceeds 8-bit PMG range'
+    .endif
+    .if (PLAYFIELD_BOTTOM_PMG_Y - 1 + HERO_SPRITE_HEIGHT) > 256
+        .error 'Hero max drawn bottom scanline exceeds 8-bit PMG page bounds'
     .endif
 
 ; ------------------------------------------------------------------------------
@@ -383,7 +386,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
 .proc hero_body_rows
     pha                                 ; 3     Save pmg_y
     sec                                 ; 2
-    sbc #(HERO_TOP_TO_PF_BOTTOM + 1)    ; 2     A = pmg_y - 15 = last body scanline in PF
+    sbc #(HERO_TOP_TO_PF_BOTTOM + 1)    ; 2     A = pmg_y - 13 = last body scanline in PF
     bcc @none_pop                       ; 2/3   Entirely above playfield row 0
     lsr                                 ; 2
     lsr                                 ; 2
@@ -395,7 +398,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     tay                                 ; 2     Y = bot_row
     pla                                 ; 4     Restore pmg_y
     sec                                 ; 2
-    sbc #PLAYFIELD_TOP_PMG_Y            ; 2     A = pmg_y - 32 = top scanline in PF
+    sbc #PLAYFIELD_TOP_PMG_Y            ; 2     A = pmg_y - 36 = top scanline in PF
     bcc @top_zero                       ; 2/3   Head above playfield top -> top_row = 0
     lsr                                 ; 2
     lsr                                 ; 2
@@ -1009,7 +1012,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta GRACTL
 
     ; Convert cell (X, Y) -> playfield color clocks & PMG single-line top Y
-    ; x_cc = X * 4, bottom_pf = (Y + 1) * 8, top_pmg = bottom_pf + (32 - 24)
+    ; x_cc = X * 4, bottom_pf = (Y + 1) * 8, top_pmg = bottom_pf + (36 - 24)
     lda zp_hero_tmp
     asl
     asl
@@ -1078,11 +1081,11 @@ hero_pmg_clear_p0 = hero_pmg_clear
 ; ------------------------------------------------------------------------------
 ; hero_check_room_edge — Evaluates zp_room_edge_hit against current room neighbours
 ;                        and writes ROOM_EDGE_* to zp_room_change_req iff valid.
-; Edge conditions (based on zp_hero_x in 0..152 & zp_hero_y in 32..206):
+; Edge conditions (based on zp_hero_x in 0..152 & zp_hero_y in 36..204):
 ;   - ROOM_EDGE_LEFT  (1): x == 0 (cols 0..1), stepping left, room_left[cur] != 0
 ;   - ROOM_EDGE_RIGHT (2): x == HERO_MAX_X_CC (152, cols 38..39), stepping right, room_right[cur] != 0
-;   - ROOM_EDGE_UP    (3): ON_LADDER at y == HERO_MIN_PMG_Y (32), holding UP on row 0 ladder, room_up[cur] != 0
-;   - ROOM_EDGE_DOWN  (4): ON_LADDER at bottom edge y == 200, holding DOWN on row 23 ladder, room_down[cur] != 0
+;   - ROOM_EDGE_UP    (3): ON_LADDER at y == HERO_MIN_PMG_Y (36), holding UP on row 0 ladder, room_up[cur] != 0
+;   - ROOM_EDGE_DOWN  (4): ON_LADDER at bottom edge y == 204, holding DOWN on row 23 ladder, room_down[cur] != 0
 ;   - Always ROOM_EDGE_NONE (0) if zp_hero_fell_out != 0 or cur_room_id == 0.
 ; ------------------------------------------------------------------------------
 .proc hero_check_room_edge
@@ -1499,7 +1502,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     pla                                 ; 4     A = new_bottom_pf
     clc                                 ; 2
     adc #HERO_TOP_TO_PF_BOTTOM          ; 2     A = new zp_hero_y
-    cmp #PLAYFIELD_BOTTOM_PMG_Y         ; 2     Top >= bottom of playfield (224)?
+    cmp #PLAYFIELD_BOTTOM_PMG_Y         ; 2     Top >= bottom of playfield (228)?
     bcs @fell_out                       ; 2/3
 
     sta zp_hero_y                       ; 3
@@ -1738,7 +1741,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     pla                                 ; 4     A = new_bottom_pf
     clc                                 ; 2
     adc #HERO_TOP_TO_PF_BOTTOM          ; 2     cand_y
-    cmp #(HERO_BOTTOM_EDGE_PMG_Y + 1)   ; 2     Past row 23 bottom boundary (> 200)?
+    cmp #(HERO_BOTTOM_EDGE_PMG_Y + 1)   ; 2     Past row 23 bottom boundary (> 204)?
     bcc @down_in_bounds                 ; 2/3
 
     ; Clamp bottom of playfield to HERO_BOTTOM_EDGE_PMG_Y and check row 23 ladder

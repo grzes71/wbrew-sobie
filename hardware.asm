@@ -115,6 +115,7 @@ COLOR1      = $02C5     ; Cień COLPF1
 COLOR2      = $02C6     ; Cień COLPF2
 COLOR3      = $02C7     ; Cień COLPF3
 COLOR4      = $02C8     ; Cień COLBK
+CHACT       = $02F3     ; Cień CHACTL (kontrola inwersji/migotania znaków)
 CHBAS       = $02F4     ; Cień CHBASE
 CH          = $02FC     ; Kod ostatnio wciśniętego klawisza ($FF = brak)
 RUNAD       = $02E0     ; Wektor uruchomienia pliku binarnego DOS

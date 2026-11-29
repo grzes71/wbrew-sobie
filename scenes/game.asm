@@ -45,13 +45,29 @@
     sta DMACTL
 
     sta NMIRES
-    lda room_dli_count
-    beq @no_dli
-    lda #$C0                    ; VBI + DLI enabled
-    bne @set_nmien              ; unconditional (non-zero)
-@no_dli
-    lda #$40                    ; VBI only (uniform room style)
-@set_nmien
+    lda #$C0                    ; VBI + DLI always enabled (DLI #0 = status bar -> row 0)
+    sta NMIEN
+    rts
+.endp
+
+; ------------------------------------------------------------------------------
+; game_leave — Cleanly exits STATE_GAME and requests transition to target state
+; Input:
+;   A = target state ID (e.g. STATE_GAME_OVER_FAILURE / STATE_GAME_OVER_SUCCESS)
+; ------------------------------------------------------------------------------
+.proc game_leave
+    sta zp_next_state
+    jsr hero_pmg_disable
+    lda #$00
+    sta zp_anim_active
+    sta zp_anim_pending
+    sta NMIEN
+    lda #<XITVBV
+    sta VVBLKD
+    lda #>XITVBV
+    sta VVBLKD+1
+    sta NMIRES
+    lda #$40
     sta NMIEN
     rts
 .endp
@@ -80,7 +96,7 @@
     sta GRAFM
 
     ; 3. Render START_ROOM into SCREEN_VRAM ($3000), build Display List,
-    ;    init animations, and place Hero Player 0 at (START_X, START_Y)
+    ;    init animations, place Hero at (START_X, START_Y), and init status bar
     ldx #START_ROOM
     jsr room_draw
     ldx #START_ROOM
@@ -90,6 +106,7 @@
     ldx #START_X
     ldy #START_Y
     jsr hero_init
+    jsr status_init
 
     ; 4. Atomically install Display List, DLI, deferred VBI, DMA, and NMIEN
     jmp game_commit_display
@@ -271,6 +288,8 @@
     jsr hero_update
     lda zp_hero_fell_out
     bne @failure
+    lda hero_energy
+    beq @failure
 
     ; Handle pending room transition if requested by hero_check_room_edge
     lda zp_room_change_req
@@ -290,23 +309,10 @@
 
 @failure
     lda #STATE_GAME_OVER_FAILURE
-    bne @leave_game
+    jmp game_leave
 @victory
     lda #STATE_GAME_OVER_SUCCESS
-@leave_game
-    sta zp_next_state
-    jsr hero_pmg_disable
-    lda #$00
-    sta zp_anim_active
-    sta zp_anim_pending
-    sta NMIEN
-    lda #<XITVBV
-    sta VVBLKD
-    lda #>XITVBV
-    sta VVBLKD+1
-    sta NMIRES
-    lda #$40
-    sta NMIEN
+    jmp game_leave
 @stay
     rts
 .endp

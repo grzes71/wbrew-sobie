@@ -301,15 +301,19 @@ def _build_synthetic_hero_env(
         "\n".join(
             [
                 f"    icl '{(ROOT_DIR / 'hardware.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'colors.asm').as_posix()}'",
                 f"    icl '{(ROOT_DIR / 'zeropage.asm').as_posix()}'",
                 f"    icl '{(gen_dir / 'rooms_defs.asm').as_posix()}'",
                 f"    icl '{(gen_dir / 'hero_defs.asm').as_posix()}'",
                 "SCREEN_VRAM     = $3000",
-                "room_dlist      = $3480",
-                "cur_row_style   = $34A0",
-                "room_dli_style  = $34C0",
-                "room_dli_count  = $34D8",
-                "cur_room_id     = $34D9",
+                "STATUS_LINE_VRAM = $33C0",
+                "ROOM_DLIST_LEN  = 35",
+                "room_dlist      = $3440",
+                "cur_row_style   = $3468",
+                "room_dli_style  = $3480",
+                "room_dli_count  = $3498",
+                "cur_room_id     = $3499",
+                "status_font     = $6400",
                 "anim_room_count = $34E0",
                 "anim_st_id      = $34E1",
                 "anim_st_cnt     = $34E2",
@@ -607,7 +611,9 @@ def test_blocking_map_synthetic_transparent_nonblockable_and_repeats(tmp_path: P
 
 def _ref_fall_trace(steps: list[int], start_y_cell: int, blocked_rows: set[int]) -> tuple[list[int], int | None]:
     """Reference Python simulation of hero_fall_steps returning (top_pmg_y_per_frame, landed_row or None)."""
-    top_to_bot = 32 - HERO_SPRITE_HEIGHT  # 8
+    pf_top = 36  # PLAYFIELD_TOP_PMG_Y (28 lines above row 0: 8+8+4 blank + 8 status)
+    pf_bottom = pf_top + 192  # 228 (PLAYFIELD_BOTTOM_PMG_Y)
+    top_to_bot = pf_top - HERO_SPRITE_HEIGHT  # 12
     y_top = (start_y_cell + 1) * 8 + top_to_bot
     trace: list[int] = []
     idx = 0
@@ -624,7 +630,7 @@ def _ref_fall_trace(steps: list[int], start_y_cell: int, blocked_rows: set[int])
             trace.append(y_top)
             return trace, new_row
         y_top += step
-        if y_top >= 224:
+        if y_top >= pf_bottom:
             return trace, None
         trace.append(y_top)
     raise AssertionError("Reference trace did not terminate")
@@ -676,7 +682,7 @@ def test_hero_standing_no_movement_and_pmg_registers(tmp_path: Path) -> None:
     stand_planes = (list(mem[ptr0 : ptr0 + h]), list(mem[ptr1 : ptr1 + h]))
     init_y = (9 + 1) * 8 + labels["HERO_TOP_TO_PF_BOTTOM"]
     assert mem[labels["ZP_HERO_Y"]] == init_y
-    assert (init_y + h) % 8 == 0  # feet_y mod 8 == 0
+    assert (init_y + h - labels["PLAYFIELD_TOP_PMG_Y"]) % 8 == 0  # feet_pf mod 8 == 0
     _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], init_y, stand_planes, h)
 
     # Track writes to PMG_P0, PMG_P1, HPOSP0, HPOSP1 during hero_update -> ZERO writes when staying STANDING
@@ -738,7 +744,7 @@ def test_hero_falling_landing_narrow_ledges_trails_and_step8_no_tunnelling(tmp_p
             is_last = fnum == len(ref_trace) - 1
             if is_last:
                 assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
-                assert (cur_y + h) % 8 == 0
+                assert (cur_y + h - labels["PLAYFIELD_TOP_PMG_Y"]) % 8 == 0
                 _assert_no_trails(mem, labels["PMG_P0"], labels["PMG_P1"], cur_y, stand_planes, h)
             else:
                 assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_FALLING"]
@@ -963,7 +969,7 @@ def test_real_game_start_room_hero_falls_and_lands_in_py65() -> None:
         assert obs == ref_trace
         if landed_row is not None:
             assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
-            assert (mem[labels["ZP_HERO_Y"]] + labels["HERO_SPRITE_HEIGHT"]) % 8 == 0
+            assert (mem[labels["ZP_HERO_Y"]] + labels["HERO_SPRITE_HEIGHT"] - labels["PLAYFIELD_TOP_PMG_Y"]) % 8 == 0
         else:
             _run_subroutine(mpu, labels["HERO_UPDATE"])
             assert mem[labels["ZP_HERO_FELL_OUT"]] == 1

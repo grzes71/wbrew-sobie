@@ -266,11 +266,20 @@ def _build_synthetic_multiroom_xex(tmp_path: Path) -> tuple[Path, Path]:
                 "STATE_GAME_OVER_FAILURE = 3",
                 "STATE_GAME_OVER_SUCCESS = 4",
                 "SCREEN_VRAM     = $3000",
-                "room_dlist      = $3480",
-                "cur_row_style   = $34A0",
-                "room_dli_style  = $34C0",
-                "room_dli_count  = $34D8",
-                "cur_room_id     = $34D9",
+                "STATUS_LINE_VRAM = $33C0",
+                "hero_energy     = $33E8",
+                "hero_ammo       = $33E9",
+                "hero_ammo_lo    = hero_ammo",
+                "hero_ammo_hi    = hero_ammo + 1",
+                "status_tmp      = $33EB",
+                "status_tmp2     = $33EC",
+                "ROOM_DLIST_LEN  = 35",
+                "room_dlist      = $3440",
+                "cur_row_style   = $3468",
+                "room_dli_style  = $3480",
+                "room_dli_count  = $3498",
+                "cur_room_id     = $3499",
+                "status_font     = $6400",
                 "    .if MAX_ROOM_ANIMS > 0",
                 "ANIM_STATE_CAP  = MAX_ROOM_ANIMS",
                 "    .else",
@@ -317,6 +326,7 @@ def _build_synthetic_multiroom_xex(tmp_path: Path) -> tuple[Path, Path]:
                 f"    icl '{(ROOT_DIR / 'engine/room.asm').as_posix()}'",
                 f"    icl '{(ROOT_DIR / 'engine/anim.asm').as_posix()}'",
                 f"    icl '{(ROOT_DIR / 'engine/hero.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'engine/status.asm').as_posix()}'",
                 f"    icl '{(ROOT_DIR / 'scenes/game.asm').as_posix()}'",
                 "    org $02E0",
                 "    .word main_stub",
@@ -416,11 +426,23 @@ def test_horizontal_walk_jump_fall_transitions_and_refusals(tmp_path: Path) -> N
     assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
     y_floor = mem[labels["ZP_HERO_Y"]]
 
+    # Modify energy & ammo before room transition to verify room switch does NOT reset status bar
+    mpu.a = 23
+    _run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])  # 160 -> 137
+    mpu.a = 42
+    mpu.x = 0
+    _run_subroutine(mpu, labels["STATUS_AMMO_SET"])
+    status_vram = labels["STATUS_LINE_VRAM"]
+    status_snap = bytes(mem[status_vram : status_vram + 40])
+
     # A) Walk LEFT from Room 2 -> enters Room 3 at X = HERO_MAX_X_CC, same Y, state & walk anim preserved
     mem[labels["ZP_JOY_CURR"]] = JOY_LEFT
     while mem[labels["CUR_ROOM_ID"]] == 2:
         _run_subroutine(mpu, labels["GAME_UPDATE"])
     assert mem[labels["CUR_ROOM_ID"]] == 3
+    assert mem[labels["HERO_ENERGY"]] == 137
+    assert (mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)) == 42
+    assert bytes(mem[status_vram : status_vram + 40]) == status_snap
     assert mem[labels["ZP_HERO_X"]] == labels["HERO_MAX_X_CC"]
     assert mem[labels["ZP_HERO_Y"]] == y_floor
     assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
@@ -448,7 +470,8 @@ def test_horizontal_walk_jump_fall_transitions_and_refusals(tmp_path: Path) -> N
             assert mem[labels["ZP_HERO_JUMP_DIR"]] == labels["HERO_FACING_RIGHT"]
             assert mem[labels["ZP_HERO_JUMP_IDX"]] > 0
             assert mem[labels["ZP_HERO_X"]] == 0
-            assert mem[labels["NMIEN"]] == 0x40  # Room 2 has uniform style -> DLI disabled
+            assert mem[labels["NMIEN"]] == 0xC0  # Status-line DLI #0 always enabled
+            assert mem[labels["ROOM_DLI_COUNT"]] == 1  # Room 2 has uniform style -> status DLI only
             crossed_mid_jump = True
             break
     assert crossed_mid_jump

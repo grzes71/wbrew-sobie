@@ -4,7 +4,10 @@
 ; ==============================================================================
 
 ; --- Assembly-time Hardware Boundary Assertions ---
-    .if ((room_dlist) & $FC00) <> ((room_dlist + 31) & $FC00)
+    .ifndef ROOM_DLIST_LEN
+ROOM_DLIST_LEN          = 35        ; Fallback for standalone test harnesses
+    .endif
+    .if ((room_dlist) & $FC00) <> ((room_dlist + ROOM_DLIST_LEN - 1) & $FC00)
         .error 'room_dlist crosses 1KB ANTIC Display List boundary'
     .endif
 
@@ -835,16 +838,18 @@ col_bit_mask
 .endp
 
 ; ------------------------------------------------------------------------------
-; room_setup_display — Resolves row styles, builds room_dlist & DLI table, and
-;                      applies row 0 style to OS shadow and hardware registers.
+; room_setup_display — Resolves row styles, builds 35-byte room_dlist (ANTIC 2
+;                      status bar + 24 ANTIC 4 rows) & DLI table, and applies
+;                      status-line style to OS shadow and hardware registers.
 ; Input:
 ;   X = room ID (1..ROOM_MAX_ID)
 ; Outputs:
 ;   cur_room_id          = X
 ;   cur_row_style[0..23] = style ID for each Mode 4 row
-;   room_dlist[0..31]    = complete ANTIC Mode 4 Display List (24 rows + LMS + JVB)
-;   room_dli_style[0..K] = style IDs for rows needing DLI switches
-;   room_dli_count       = K (0 if uniform single style)
+;   room_dlist[0..34]    = complete Display List (status ANTIC 2 + 24x ANTIC 4 + JVB)
+;   room_dli_style[0..K] = style IDs: entry 0 = cur_row_style[0] (status -> row 0),
+;                          entries 1..K = mid-room row-style transitions
+;   room_dli_count       = K + 1 (1..24; always >= 1 due to status-line DLI)
 ;   zp_dli_idx           = 0
 ; ------------------------------------------------------------------------------
 .proc room_setup_display
@@ -876,20 +881,34 @@ col_bit_mask
     bpl @copy_mixed
 
 @build_dlist
-    ; 2. Populate room_dlist ($3480..$349F) & room_dli_style
+    ; 2. Populate room_dlist (35 bytes: $3440..$3462) & room_dli_style
+    ;    Top blanking: 8 + 8 + 4 = 20 blank scanlines + 8 status scanlines = 28
     lda #DL_BLANK8
     sta room_dlist+0
     sta room_dlist+1
+    lda #DL_BLANK4
     sta room_dlist+2
 
-    lda #<SCREEN_VRAM
+    ; Status line (offsets 3..5): ANTIC Mode 2 + LMS STATUS_LINE_VRAM + DLI
+    lda #(DL_MODE_2 | DL_LMS | DL_DLI)
+    sta room_dlist+3
+    lda #<STATUS_LINE_VRAM
     sta room_dlist+4
-    lda #>SCREEN_VRAM
+    lda #>STATUS_LINE_VRAM
     sta room_dlist+5
 
-    ldy #0                      ; Y = number of scheduled DLIs
+    ; Room row 0 LMS address (offsets 7..8): SCREEN_VRAM
+    lda #<SCREEN_VRAM
+    sta room_dlist+7
+    lda #>SCREEN_VRAM
+    sta room_dlist+8
 
-    ; Row 0 instruction (offset 3): DL_MODE_4 | DL_LMS [| DL_DLI]
+    ; DLI #0 (status line -> row 0) always restores cur_row_style[0]
+    lda cur_row_style+0
+    sta room_dli_style+0
+    ldy #1                      ; Y = number of scheduled DLIs (starts at 1)
+
+    ; Row 0 instruction (offset 6): DL_MODE_4 | DL_LMS [| DL_DLI]
     lda cur_row_style+0
     cmp cur_row_style+1
     beq @row0_no_dli
@@ -901,9 +920,9 @@ col_bit_mask
 @row0_no_dli
     lda #(DL_MODE_4 | DL_LMS)
 @row0_store
-    sta room_dlist+3
+    sta room_dlist+6
 
-    ; Rows 1..22 (offsets 6..27 = room_dlist + 5 + X)
+    ; Rows 1..22 (offsets 9..30 = room_dlist + 8 + X)
     ldx #1
 @dl_row_loop
     lda cur_row_style,x
@@ -917,42 +936,48 @@ col_bit_mask
 @row_no_dli
     lda #DL_MODE_4
 @row_store
-    sta room_dlist+5,x
+    sta room_dlist+8,x
     inx
     cpx #ROOM_HEIGHT-1          ; 23
     bcc @dl_row_loop
 
-    ; Row 23 (offset 28): final row never schedules a DLI
+    ; Row 23 (offset 31): final row never schedules a DLI
     lda #DL_MODE_4
-    sta room_dlist+28
-
-    ; JVB instruction (offsets 29..31)
-    lda #DL_JVB
-    sta room_dlist+29
-    lda #<room_dlist
-    sta room_dlist+30
-    lda #>room_dlist
     sta room_dlist+31
+
+    ; JVB instruction (offsets 32..34)
+    lda #DL_JVB
+    sta room_dlist+32
+    lda #<room_dlist
+    sta room_dlist+33
+    lda #>room_dlist
+    sta room_dlist+34
 
     sty room_dli_count
 
-    ; 3. Apply row 0 style to both OS shadows and hardware registers
-    ldy cur_row_style+0
-    lda style_chbase,y
+    ; 3. Apply status-line style to OS shadows & hardware registers (loaded by OS VBI
+    ;    at top of frame). Keep COLOR0/COLOR3 at row 0 values (unused by ANTIC 2) so
+    ;    DLI #0 only needs CHBASE/COLBK/COLPF1/COLPF2 before row 0 pixel 0.
+    lda #>status_font
     sta CHBAS
     sta CHBASE
-    lda style_colbk,y
+    lda #$02                    ; Normal video + inverse video bit enabled (glyph 128)
+    sta CHACT
+    sta CHACTL
+    lda #STATUS_COLBK
     sta COLOR4
     sta COLBK
+    lda #STATUS_COLPF2
+    sta COLOR2
+    sta COLPF2
+    lda #STATUS_COLPF1
+    sta COLOR1
+    sta COLPF1
+
+    ldy cur_row_style+0
     lda style_colpf0,y
     sta COLOR0
     sta COLPF0
-    lda style_colpf1,y
-    sta COLOR1
-    sta COLPF1
-    lda style_colpf2,y
-    sta COLOR2
-    sta COLPF2
     lda style_colpf3,y
     sta COLOR3
     sta COLPF3

@@ -21,11 +21,39 @@ STATE_NONE              = $FF
 
 ; --- Memory Map Constants ---
 SCREEN_VRAM             = $3000     ; 40x24 screen buffer (960 bytes: $3000..$33BF)
-room_dlist              = $3480     ; Dynamic room Display List (32 bytes: $3480..$349F)
-cur_row_style           = $34A0     ; Active room per-row style cache (24 bytes: $34A0..$34B7)
-room_dli_style          = $34C0     ; Target style ID per DLI transition (24 bytes: $34C0..$34D7)
-room_dli_count          = $34D8     ; Active DLI count for current room (0..23)
-cur_room_id             = $34D9     ; Currently active room ID (1..ROOM_MAX_ID)
+
+; --- Gameplay Status Bar VRAM & Runtime Variables ($33C0..$33FF, 64 B free below $3400) ---
+STATUS_LINE_VRAM        = $33C0     ; 40-byte ANTIC Mode 2 status line ($33C0..$33E7)
+hero_energy             = $33E8     ; 1 B: Hero energy (0..160)
+hero_ammo               = $33E9     ; 2 B: Hero ammo (binary 0..999, little-endian)
+hero_ammo_lo            = hero_ammo ; 1 B: Hero ammo low byte
+hero_ammo_hi            = hero_ammo + 1 ; 1 B: Hero ammo high byte
+status_tmp              = $33EB     ; 1 B: Status bar scratch (avoids full ZP $80..$FF)
+status_tmp2             = $33EC     ; 1 B: Status bar scratch
+STATUS_RAM_END          = $33ED
+    .if STATUS_RAM_END > $3400
+        .error "Status bar RAM overflows into title_dlist ($3400)!"
+    .endif
+
+; --- Dynamic Room Display Buffers ($3440..$3499, after $3400..$343F title/game_dlist) ---
+ROOM_DLIST_LEN          = 35        ; 3 blanks + ANTIC 2 LMS/DLI + 24x ANTIC 4 (LMS) + JVB
+room_dlist              = $3440     ; Dynamic room Display List (35 bytes: $3440..$3462)
+cur_row_style           = $3468     ; Active room per-row style cache (24 bytes: $3468..$347F)
+room_dli_style          = $3480     ; Target style ID per DLI transition (24 bytes: $3480..$3497)
+room_dli_count          = $3498     ; Active DLI count for current room (1..24; #0 = status->row 0)
+cur_room_id             = $3499     ; Currently active room ID (1..ROOM_MAX_ID)
+    .if (room_dlist + ROOM_DLIST_LEN) > cur_row_style
+        .error "room_dlist overflows into cur_row_style!"
+    .endif
+    .if (cur_row_style + ROOM_HEIGHT) > room_dli_style
+        .error "cur_row_style overflows into room_dli_style!"
+    .endif
+    .if (room_dli_style + ROOM_HEIGHT) > room_dli_count
+        .error "room_dli_style overflows into room_dli_count!"
+    .endif
+    .if (cur_room_id + 1) > $34E0
+        .error "Room display buffers overflow into anim_room_count ($34E0)!"
+    .endif
 
 ; --- Room Animation Runtime State ($34E0+, below PMG_BASE=$3800) ---
     .if MAX_ROOM_ANIMS > 0
@@ -213,10 +241,16 @@ state_update_hi
     icl 'lib/player.asm'
     icl 'gen/title_music.asm'
 
-; --- Room Charsets (1 KB aligned at $6000), Compiled Data & Gameplay Engine ---
+; --- Room Charsets (1 KB aligned at $6000), Status Font, Compiled Data & Gameplay Engine ---
 ROOMS_ALIGN_CHARSETS = 1
     org $6000
     icl 'gen/charsets.asm'
+    .align $0400
+status_font
+    ins 'fonts/font.fnt'
+    .if (* - status_font) <> $0400
+        .error "status_font must be exactly 1024 bytes!"
+    .endif
     icl 'gen/styles.asm'
     icl 'gen/objects.asm'
     icl 'gen/rooms.asm'
@@ -227,6 +261,7 @@ ROOMS_ALIGN_CHARSETS = 1
     icl 'engine/room.asm'
     icl 'engine/anim.asm'
     icl 'engine/hero.asm'
+    icl 'engine/status.asm'
     icl 'scenes/intro.asm'
     icl 'scenes/game.asm'
     icl 'scenes/gameover.asm'
