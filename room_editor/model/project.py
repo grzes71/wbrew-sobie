@@ -45,6 +45,7 @@ ROOM_DISPLAY_HEIGHT = ROOM_PIXEL_HEIGHT
 MAX_ROOMS = 255
 MAX_OBJECTS = 255
 MAX_OBJECT_CELLS = 255
+MAX_INSTANCE_AMOUNT = 255
 
 ImageStatus = Literal["none", "ok", "missing", "invalid"]
 
@@ -353,11 +354,13 @@ class ObjectInstance:
     object_id: int
     x: int
     y: int
+    amount: int = 0
 
     def __post_init__(self) -> None:
         self.object_id = int(self.object_id)
         self.x = int(self.x)
         self.y = int(self.y)
+        self.amount = int(self.amount)
 
 
 @dataclass(frozen=True)

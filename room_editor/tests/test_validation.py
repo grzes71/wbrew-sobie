@@ -378,3 +378,29 @@ def test_warnings_all_types_positive_and_negative() -> None:
     proj.object_groups.pop()
     proj.rebuild_glyph_tables()
     assert _codes(proj) == set()
+
+
+def test_error_instance_amount_validation() -> None:
+    """Validate per-instance amount bounds (0..255) and pickable-only restriction."""
+    proj = _valid_project()
+    # Non-pickable object with amount == 0 -> valid
+    assert "INSTANCE_AMOUNT_NOT_PICKABLE" not in _codes(proj)
+    assert "INSTANCE_INVALID_AMOUNT" not in _codes(proj)
+
+    # Non-pickable object with amount > 0 -> error
+    proj.rooms[0].instances[0].amount = 10
+    assert "INSTANCE_AMOUNT_NOT_PICKABLE" in _codes(proj)
+
+    # Out-of-range amounts (-1, 256) -> INSTANCE_INVALID_AMOUNT
+    proj.objects[0].pickable = True
+    proj.rooms[0].instances[0].amount = -1
+    assert "INSTANCE_INVALID_AMOUNT" in _codes(proj)
+    proj.rooms[0].instances[0].amount = 256
+    assert "INSTANCE_INVALID_AMOUNT" in _codes(proj)
+
+    # Valid boundaries (0, 1, 255) on pickable object
+    for valid_amt in (0, 1, 255):
+        proj.rooms[0].instances[0].amount = valid_amt
+        codes = _codes(proj)
+        assert "INSTANCE_INVALID_AMOUNT" not in codes
+        assert "INSTANCE_AMOUNT_NOT_PICKABLE" not in codes

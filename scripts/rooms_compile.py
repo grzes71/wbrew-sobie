@@ -46,12 +46,14 @@ MAX_GROUP_REPEAT = 255
 MAX_INSTANCES_PER_ROOM = 255
 MAX_STYLES = 256
 MAX_TELEPORTS = 255
+MAX_INSTANCE_AMOUNT = 255
 
 OBJ_FLAG_NON_BLOCKABLE = 0x01
 OBJ_FLAG_COLPF3 = 0x02
 OBJ_FLAG_PICKABLE = 0x04
 ROOM_FLAG_UNIFORM_STYLE = 0x01
 INST_Y_REPEAT_MASK = 0x80
+INST_FLAG_AMOUNT = 0x40
 INST_Y_COORD_MASK = 0x1F
 
 _POLISH_TRANS = str.maketrans(
@@ -246,10 +248,15 @@ class CompiledInstance:
     y: int
     repeat_w: int
     repeat_h: int
+    amount: int = 0
 
     @property
     def is_repeat(self) -> bool:
         return self.repeat_w > 1 or self.repeat_h > 1
+
+    @property
+    def has_amount(self) -> bool:
+        return self.amount > 0
 
 
 @dataclass
@@ -272,6 +279,7 @@ class CompiledRoom:
     rowstyle_block_name: str = ""
     inst_block_name: str = ""
     repeat_count: int = 0
+    amount_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -301,6 +309,8 @@ class RoomSizeStats:
     non_blockable_count: int
     blockable_count: int
     repeat_entries: int
+    amount_entries: int
+    amount_bytes: int
     rowstyle_bytes: int
     instance_bytes: int
     baseline_instance_bytes: int
@@ -368,6 +378,7 @@ class CompileReport:
     teleport_count: int
     id_gap_wasted_bytes: int
     room_stats: list[RoomSizeStats]
+    total_amount_bytes: int
     section_bytes: dict[str, int]
     total_bytes: int
     warnings: list[Diagnostic]
@@ -422,19 +433,21 @@ class CompileReport:
         tot_inst = 0
         tot_base = 0
         tot_rs = 0
+        tot_amt = 0
         for rs in self.room_stats:
             tot_inst += rs.instance_bytes
             tot_base += rs.baseline_instance_bytes
             tot_rs += rs.rowstyle_bytes
+            tot_amt += rs.amount_bytes
             pct_vs_960 = 100.0 * rs.total_bytes / ROOM_SCREEN_SIZE
             lines.append(
                 f"    Room {rs.room_id:3d} ({rs.name}): "
-                f"{rs.total_instances} inst (nb={rs.non_blockable_count}, bl={rs.blockable_count}, rep={rs.repeat_entries}) -> "
-                f"inst={rs.instance_bytes} B (baseline {rs.baseline_instance_bytes} B), "
+                f"{rs.total_instances} inst (nb={rs.non_blockable_count}, bl={rs.blockable_count}, rep={rs.repeat_entries}, amt={rs.amount_entries}) -> "
+                f"inst={rs.instance_bytes} B (baseline {rs.baseline_instance_bytes} B, amount +{rs.amount_bytes} B), "
                 f"rowstyle={rs.rowstyle_bytes} B, total={rs.total_bytes} B ({pct_vs_960:.1f}% of 960 B)"
             )
         lines.append(
-            f"    Subtotal room payloads: inst={tot_inst} B (baseline {tot_base} B, saved {tot_base - tot_inst} B), rowstyle={tot_rs} B"
+            f"    Subtotal room payloads: inst={tot_inst} B (baseline {tot_base} B, saved {tot_base - tot_inst} B, amount +{tot_amt} B / dedup +{self.total_amount_bytes} B), rowstyle={tot_rs} B"
         )
         lines.append("  Output bytes by file:")
         for fname, bcount in self.section_bytes.items():
@@ -1676,6 +1689,18 @@ def compile_project(
                     f"{ROOM_WIDTH}x{ROOM_HEIGHT}: x={ix}+{span_x}, y={iy}+{span_y}."
                 )
 
+            amount = _req_int(
+                p.get("amount", 0),
+                f"room '{rname}' (ID {rid}) placed[{p_idx}] (object '{obj.name}' ID {oid}).amount",
+                min_val=0,
+                max_val=MAX_INSTANCE_AMOUNT,
+            )
+            if amount > 0 and not obj.pickable:
+                raise RoomCompileError(
+                    f"Room '{rname}' (ID {rid}) placed[{p_idx}] (object '{obj.name}' ID {oid}): "
+                    f"amount={amount} is only allowed on pickable objects."
+                )
+
             # Validate blockable overlap & cross-group row mismatch across expanded cells
             for ry_i in range(rh):
                 for rx_i in range(rw):
@@ -1710,7 +1735,16 @@ def compile_project(
                                     )
                                 blockable_occupied[(cx, cy)] = oid
 
-            instances.append(CompiledInstance(object_id=oid, x=ix, y=iy, repeat_w=rw, repeat_h=rh))
+            instances.append(
+                CompiledInstance(
+                    object_id=oid,
+                    x=ix,
+                    y=iy,
+                    repeat_w=rw,
+                    repeat_h=rh,
+                    amount=amount,
+                )
+            )
 
         # Reorder to exact runtime draw order: non-blockable (preserving z-order), then blockable
         nb_inst = [inst for inst in instances if objects_by_id[inst.object_id].non_blockable]
@@ -1726,6 +1760,7 @@ def compile_project(
             raw_placed=instances,
             ordered_placed=ordered,
             repeat_count=sum(1 for inst in ordered if inst.is_repeat),
+            amount_count=sum(1 for inst in ordered if inst.has_amount),
         )
         rooms.append(room)
         rooms_by_id[rid] = room
@@ -1806,6 +1841,7 @@ def compile_project(
         p_yf = bytearray()
         p_rw = bytearray()
         p_rh = bytearray()
+        p_amt = bytearray()
         for inst in insts:
             p_obj.append(inst.object_id)
             p_x.append(inst.x)
@@ -1814,11 +1850,15 @@ def compile_project(
                 yf |= INST_Y_REPEAT_MASK
                 p_rw.append(inst.repeat_w)
                 p_rh.append(inst.repeat_h)
+            if inst.has_amount:
+                yf |= INST_FLAG_AMOUNT
+                p_amt.append(inst.amount)
             p_yf.append(yf)
-        return bytes(p_obj + p_x + p_yf + p_rw + p_rh)
+        return bytes(p_obj + p_x + p_yf + p_rw + p_rh + p_amt)
 
     inst_blocks: list[tuple[str, bytes]] = []
     inst_block_by_bytes: dict[bytes, str] = {}
+    inst_block_amount_bytes: dict[str, int] = {}
     anim_lists: list[tuple[str, list[int]]] = []
     anim_list_by_seq: dict[tuple[int, ...], str] = {}
     max_room_anims = 0
@@ -1864,6 +1904,7 @@ def compile_project(
                 lbl = f"room_inst_block_{len(inst_blocks)}"
                 inst_block_by_bytes[payload] = lbl
                 inst_blocks.append((lbl, payload))
+                inst_block_amount_bytes[lbl] = room.amount_count
             room.inst_block_name = lbl
         else:
             room.inst_block_name = ""
@@ -1881,6 +1922,8 @@ def compile_project(
                 non_blockable_count=nb_cnt,
                 blockable_count=bl_cnt,
                 repeat_entries=room.repeat_count,
+                amount_entries=room.amount_count,
+                amount_bytes=room.amount_count,
                 rowstyle_bytes=rs_bytes,
                 instance_bytes=inst_bytes,
                 baseline_instance_bytes=base_bytes,
@@ -2084,6 +2127,7 @@ def compile_project(
             f"OBJ_FLAG_PICKABLE       = ${OBJ_FLAG_PICKABLE:02X}",
             f"ROOM_FLAG_UNIFORM_STYLE = ${ROOM_FLAG_UNIFORM_STYLE:02X}",
             f"INST_Y_REPEAT_MASK      = ${INST_Y_REPEAT_MASK:02X}",
+            f"INST_FLAG_AMOUNT        = ${INST_FLAG_AMOUNT:02X}",
             f"INST_Y_COORD_MASK       = ${INST_Y_COORD_MASK:02X}",
             "",
             "; --- Hero Start Position ---",
@@ -2284,8 +2328,9 @@ def compile_project(
             "Room metadata SoA (1-based ID indexing via base-1 equates: `lda room_left,x` with X=room_id).",
             "Row styles: bit 0 of room_flags = uniform single style (id stored directly in room_rowstyle_lo);",
             "otherwise room_rowstyle_lo/hi points to a deduplicated 24-byte style table.",
-            "Instance draw blocks: non-blockable (in z-order) then blockable, 5 contiguous SoA planes:",
-            "  [obj_id x N][x x N][y_flag x N][rep_w x R][rep_h x R] where bit 7 of y_flag indicates repeat entry.",
+            "Instance draw blocks: non-blockable (in z-order) then blockable, up to 6 contiguous SoA planes:",
+            "  [obj_id x N][x x N][y_flag x N][rep_w x R][rep_h x R][amount x A]",
+            "where bit 7 ($80) of y_flag indicates repeat entry and bit 6 ($40) indicates amount entry.",
         ),
     )
     r_left = [0] * room_max_id
@@ -2604,6 +2649,7 @@ def compile_project(
         teleport_count=len(teleports),
         id_gap_wasted_bytes=id_gap_wasted_bytes,
         room_stats=room_stats,
+        total_amount_bytes=sum(inst_block_amount_bytes.values()),
         section_bytes=section_bytes,
         total_bytes=sum(section_bytes.values()),
         warnings=warnings,

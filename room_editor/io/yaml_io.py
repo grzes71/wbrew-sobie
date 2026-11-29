@@ -32,6 +32,7 @@ from room_editor.model.glyphs import (
 )
 from room_editor.model.palette import NamedPalette, Palette
 from room_editor.model.project import (
+    MAX_INSTANCE_AMOUNT,
     PROJECT_VERSION,
     ROOM_HEIGHT,
     GameObject,
@@ -106,6 +107,8 @@ def _compress_entry_to_yaml(entry: CompressedPlacement) -> _FlowMap:
         item["repeat-x"] = entry.repeat_x
     elif entry.repeat_y > 1:
         item["repeat-y"] = entry.repeat_y
+    if entry.amount > 0:
+        item["amount"] = int(entry.amount)
     return item
 
 
@@ -604,6 +607,12 @@ def deserialize_project_from_yaml(
             if rx < 1 or ry < 1:
                 raise ProjectIOError(f"Repeat counts must be >= 1; got ({rx}, {ry}).")
 
+            amount = _parse_int(p_raw.get("amount", 0), "placed[].amount")
+            if not (0 <= amount <= MAX_INSTANCE_AMOUNT):
+                raise ProjectIOError(
+                    f"Placement amount ({amount}) must be in 0..{MAX_INSTANCE_AMOUNT}."
+                )
+
             compressed_entries.append(
                 CompressedPlacement(
                     object_id=obj_id,
@@ -611,6 +620,7 @@ def deserialize_project_from_yaml(
                     y=py,
                     repeat_x=rx,
                     repeat_y=ry,
+                    amount=amount,
                 )
             )
 

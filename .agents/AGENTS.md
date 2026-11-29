@@ -88,7 +88,7 @@
 - Hero is a state machine in `engine/hero.asm`: standing/walk (`hero_update_walk`), `hero_update_jump`, `hero_update_fall`, `hero_update_squat`, `hero_update_ladder`. Transitions use `hero_enter_*` procs. Collision uses per-room block and ladder bitmaps (`engine/room.asm`: `cell_blocked`, `row_range_blocked`, `col_range_blocked`, `cell_ladder`, `row_range_ladder`, `row_range_support`).
 - Modules communicate through shared variables/flags (zero page or fixed RAM); the consumer handles and clears the request in its own phase (e.g. `zp_anim_pending` / `zp_anim_active` for object animations).
 - Deferred VBI (`game_vbi_deferred` in `engine/dli.asm`, installed in `game_enter` via `VVBLKD`): runs `anim_tick` only when `zp_anim_active` is set, resets `zp_dli_idx`, exits via `XITVBV`. DLI (`room_dli_handler`): always enabled in `STATE_GAME` (`NMIEN = $C0`, `room_dli_count = 1..24`); DLI #0 fires on scanline 7 of the ANTIC 2 status line to restore room row 0's `CHBASE` and colors (OS shadows hold status-line style for VBI top-of-frame reload), followed by any mid-room style transitions.
-- Keep hero movement/collision logic tied to the data model of `rooms.yaml` objects (blockable flag, tags); see `docs/rooms-data-format.md`.
+- Keep hero movement/collision logic tied to the data model of `rooms.yaml` objects (blockable flag, tags, per-instance pickable `amount` via `room_get_pickable_amount` in `engine/room.asm`); see `docs/rooms-data-format.md`.
 
 ---
 

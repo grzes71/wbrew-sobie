@@ -74,6 +74,8 @@ def compute_line_placements(
     y0: int,
     x1: int,
     y1: int,
+    *,
+    amount: int = 0,
 ) -> list[ObjectInstance]:
     """Compute ObjectInstances along a line from (x0, y0) to (x1, y1).
 
@@ -81,6 +83,7 @@ def compute_line_placements(
     """
     if project.object_placement_error(obj):
         return []
+    eff_amount = int(amount) if obj.pickable else 0
     if obj.non_blockable:
         occupied: set[tuple[int, int]] = set()
         placed_anchors: set[tuple[int, int]] = set()
@@ -91,7 +94,7 @@ def compute_line_placements(
     result: list[ObjectInstance] = []
     for px, py in _bresenham_points(x0, y0, x1, y1):
         if _can_add_against_occupied(obj, px, py, occupied, placed_anchors):
-            result.append(ObjectInstance(object_id=obj.id, x=px, y=py))
+            result.append(ObjectInstance(object_id=obj.id, x=px, y=py, amount=eff_amount))
             _mark_occupied(obj, px, py, occupied, placed_anchors)
     return result
 
@@ -104,6 +107,8 @@ def compute_rect_placements(
     y0: int,
     x1: int,
     y1: int,
+    *,
+    amount: int = 0,
 ) -> list[ObjectInstance]:
     """Compute tiled ObjectInstances inside a rectangle.
 
@@ -111,6 +116,7 @@ def compute_rect_placements(
     """
     if project.object_placement_error(obj):
         return []
+    eff_amount = int(amount) if obj.pickable else 0
     rx0 = max(0, min(x0, x1))
     ry0 = max(0, min(y0, y1))
     rx1 = min(ROOM_WIDTH - 1, max(x0, x1))
@@ -131,7 +137,7 @@ def compute_rect_placements(
         x = rx0
         while x + obj.w - 1 <= rx1:
             if _can_add_against_occupied(obj, x, y, occupied, placed_anchors):
-                result.append(ObjectInstance(object_id=obj.id, x=x, y=y))
+                result.append(ObjectInstance(object_id=obj.id, x=x, y=y, amount=eff_amount))
                 _mark_occupied(obj, x, y, occupied, placed_anchors)
             x += step_x
         y += step_y
@@ -144,6 +150,8 @@ def compute_fill_placements(
     obj: GameObject,
     start_x: int,
     start_y: int,
+    *,
+    amount: int = 0,
 ) -> list[ObjectInstance]:
     """Flood-fill contiguous space starting at (start_x, start_y) in object steps.
 
@@ -151,6 +159,7 @@ def compute_fill_placements(
     """
     if project.object_placement_error(obj):
         return []
+    eff_amount = int(amount) if obj.pickable else 0
     blockable_cells = set(project.room_blockable_cells(room).keys())
     if obj.non_blockable:
         start_on_blockable = any(
@@ -176,7 +185,7 @@ def compute_fill_placements(
         cx, cy = queue.popleft()
         if not _can_add_against_occupied(obj, cx, cy, occupied, placed_anchors):
             continue
-        result.append(ObjectInstance(object_id=obj.id, x=cx, y=cy))
+        result.append(ObjectInstance(object_id=obj.id, x=cx, y=cy, amount=eff_amount))
         _mark_occupied(obj, cx, cy, occupied, placed_anchors)
 
         for nx, ny in (

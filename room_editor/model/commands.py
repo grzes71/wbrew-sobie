@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 from room_editor.model.glyphs import (
@@ -18,6 +18,7 @@ from room_editor.model.glyphs import (
 )
 from room_editor.model.palette import NamedPalette, Palette
 from room_editor.model.project import (
+    MAX_INSTANCE_AMOUNT,
     GameObject,
     ImageStatus,
     ObjectGroup,
@@ -310,6 +311,44 @@ class ReplaceRoomInstancesCommand(Command):
 
     def undo(self) -> None:
         self._room.instances = [copy.deepcopy(i) for i in self._old_instances]
+
+
+class SetInstancesAmountCommand(Command):
+    """Undoable update of per-instance `amount` for one or more pickable instances."""
+
+    def __init__(
+        self,
+        project: Project,
+        room: Room,
+        indices: Sequence[int],
+        new_amount: int,
+    ) -> None:
+        amt = int(new_amount)
+        if not (0 <= amt <= MAX_INSTANCE_AMOUNT):
+            raise ValueError(
+                f"Instance amount ({amt}) must be in 0..{MAX_INSTANCE_AMOUNT}."
+            )
+        self._room = room
+        self._new_amount = amt
+        valid_indices = sorted({int(i) for i in indices if 0 <= int(i) < len(room.instances)})
+        self._old_amounts: list[tuple[int, int]] = []
+        for idx in valid_indices:
+            inst = room.instances[idx]
+            obj = project.get_object(inst.object_id)
+            if amt > 0 and (obj is None or not obj.pickable):
+                name = obj.name if obj is not None else f"ID {inst.object_id}"
+                raise ValueError(f"Non-pickable object '{name}' cannot have amount {amt}.")
+            self._old_amounts.append((idx, inst.amount))
+        self.description = f"Set instance amount to {amt}"
+        self.has_change = any(old != amt for _, old in self._old_amounts)
+
+    def execute(self) -> None:
+        for idx, _old in self._old_amounts:
+            self._room.instances[idx].amount = self._new_amount
+
+    def undo(self) -> None:
+        for idx, old in self._old_amounts:
+            self._room.instances[idx].amount = old
 
 
 ZOrderAction = Literal["bring_to_front", "send_to_back", "move_up", "move_down"]
@@ -850,6 +889,14 @@ class UpdateObjectCommand(Command):
             new_frames,
             int(obj.animation_speed if animation_speed is None else animation_speed),
         )
+        # Clear non-zero instance amounts when pickable is turned OFF (restorable on undo)
+        self._cleared_amounts: list[tuple[Room, int, int]] = []
+        if self._old_state[5] and not self._new_state[5]:
+            old_oid = self._old_state[0]
+            for room in project.rooms:
+                for idx, inst in enumerate(room.instances):
+                    if inst.object_id == old_oid and inst.amount > 0:
+                        self._cleared_amounts.append((room, idx, inst.amount))
 
     def _apply(
         self,
@@ -874,10 +921,16 @@ class UpdateObjectCommand(Command):
         self._project.rebuild_glyph_tables()
 
     def execute(self) -> None:
+        for room, idx, _amt in self._cleared_amounts:
+            if idx < len(room.instances):
+                room.instances[idx].amount = 0
         self._apply(self._new_state, self._old_state[0])
 
     def undo(self) -> None:
         self._apply(self._old_state, self._new_state[0])
+        for room, idx, amt in self._cleared_amounts:
+            if idx < len(room.instances):
+                room.instances[idx].amount = amt
 
 
 class AddObjectFrameCommand(Command):

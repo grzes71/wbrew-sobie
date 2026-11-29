@@ -21,6 +21,9 @@ room_block_map          = $3700     ; Fallback for standalone test harnesses
     .ifndef room_ladder_map
 room_ladder_map         = $3778     ; Fallback for standalone test harnesses
     .endif
+    .ifndef INST_FLAG_AMOUNT
+INST_FLAG_AMOUNT        = $40       ; Fallback for standalone test harnesses (bit 6 = has amount)
+    .endif
 
 ROOM_BLOCK_ROW_BYTES    = 5         ; 40 cells = 5 bytes/row (MSB = leftmost cell in group of 8)
 ROOM_BLOCK_MAP_SIZE     = ROOM_HEIGHT * ROOM_BLOCK_ROW_BYTES ; 120 bytes
@@ -505,6 +508,7 @@ col_bit_mask
     jmp @next_inst
 
 @single_rep
+    and #INST_Y_COORD_MASK
     sta zp_room_cur_y
     lda #1
     sta zp_room_rep_w_tot
@@ -695,6 +699,7 @@ col_bit_mask
     jmp @rep_y_loop
 
 @single_rep
+    and #INST_Y_COORD_MASK
     sta zp_room_cur_y
     lda #1
     sta zp_room_rep_w_tot
@@ -835,6 +840,131 @@ col_bit_mask
 
 @done
     rts
+.endp
+
+; ------------------------------------------------------------------------------
+; room_get_pickable_amount — Looks up per-instance amount for an anchor cell (x,y)
+; Iterates compacted room_inst_block (6th plane inst_amount at base+3*N+2*R).
+; Entries without INST_FLAG_AMOUNT ($40) are skipped cleanly while tracking rep_idx.
+; Repeated pickable entries match every copy anchor (x + rx*w, y + ry*h).
+; Inputs:
+;   X = room ID (1..ROOM_MAX_ID)
+;   A = target anchor X (0..39)
+;   Y = target anchor Y (0..23)
+; Outputs:
+;   A = amount (1..255 if found with non-zero amount; 0 if not found / amount==0)
+;   Z = 1 iff A == 0; C = 1 iff found with non-zero amount (C = 0 otherwise)
+; Clobbers:
+;   A, X, Y, zp_room_* ($B0..$CE)
+; ------------------------------------------------------------------------------
+.proc room_get_pickable_amount
+    sta zp_room_base_x          ; 3  Save target anchor X
+    sty zp_room_draw_y          ; 3  Save target anchor Y
+    cpx #0                      ; 2
+    beq @not_found              ; 2/3
+
+    jsr _room_init_inst_ptrs    ; 6+ Setup SoA pointers, zp_room_rep_idx=0, preserves X
+    beq @not_found              ; 2/3 Empty room (N == 0)
+
+    ; inst_amount plane starts right after rep_h: rep_h + room_rep_count[room_id]
+    clc                         ; 2
+    lda zp_room_rep_h           ; 3
+    adc room_rep_count,x        ; 4
+    sta zp_room_obj_ptr         ; 3
+    lda zp_room_rep_h+1         ; 3
+    adc #0                      ; 2
+    sta zp_room_obj_ptr+1       ; 3
+
+    ldy #0                      ; 2  Y = instance index (0..N-1)
+@entry_loop
+    lda (zp_room_inst_yf),y     ; 5
+    sta zp_room_col_save        ; 3  Preserve y_flag (bit7=repeat, bit6=amount, bits0..4=y)
+    and #INST_FLAG_AMOUNT       ; 2
+    bne @has_amount             ; 2/3
+
+    lda zp_room_col_save        ; 3  No amount: advance rep_idx iff bit 7 set
+    bpl @next_entry             ; 2/3
+    inc zp_room_rep_idx         ; 5
+    jmp @next_entry             ; 3
+
+@has_amount
+    lda zp_room_col_save        ; 3
+    bmi @check_repeat           ; 2/3 Bit 7 set -> expand repeat-w x repeat-h grid
+
+    lda (zp_room_inst_x),y      ; 5  Single copy: compare (inst_x[y], y_flag & $1F)
+    cmp zp_room_base_x          ; 3
+    bne @miss_amt               ; 2/3
+    lda zp_room_col_save        ; 3
+    and #INST_Y_COORD_MASK      ; 2
+    cmp zp_room_draw_y          ; 3
+    beq @found                  ; 2/3
+
+@miss_amt
+    inc zp_room_inst_idx        ; 5  Advance amount plane cursor
+@next_entry
+    iny                         ; 2
+    cpy zp_room_inst_cnt        ; 3  Reached N?
+    bcc @entry_loop             ; 2/3
+
+@not_found
+    lda #0                      ; 2  A=0, Z=1, C=0
+    clc                         ; 2
+    rts                         ; 6
+
+@found
+    ldy zp_room_inst_idx        ; 3
+    lda (zp_room_obj_ptr),y     ; 5  A = inst_amount[amt_idx] (1..255 -> Z=0)
+    sec                         ; 2  C = 1 (found)
+    rts                         ; 6
+
+@check_repeat
+    sty zp_room_row_cnt         ; 3  Preserve entry index Y across repeat scan
+    lda (zp_room_inst_obj),y    ; 5
+    tax                         ; 2  X = obj_id
+    lda obj_w,x                 ; 4
+    sta zp_room_obj_w           ; 3
+    lda obj_h,x                 ; 4
+    sta zp_room_obj_h           ; 3
+    lda (zp_room_inst_x),y      ; 5
+    sta zp_room_cur_x           ; 3
+
+    ldy zp_room_rep_idx         ; 3
+    lda (zp_room_rep_w),y       ; 5
+    sta zp_room_rep_w_cnt       ; 3
+    lda (zp_room_rep_h),y       ; 5
+    sta zp_room_rep_h_cnt       ; 3
+    inc zp_room_rep_idx         ; 5
+
+@rep_x_loop
+    lda zp_room_cur_x           ; 3
+    cmp zp_room_base_x          ; 3
+    beq @x_matched              ; 2/3
+    bcs @rep_miss               ; 2/3 cur_x > target_x
+    clc                         ; 2
+    adc zp_room_obj_w           ; 3
+    sta zp_room_cur_x           ; 3
+    dec zp_room_rep_w_cnt       ; 5
+    bne @rep_x_loop             ; 2/3
+
+@rep_miss
+    ldy zp_room_row_cnt         ; 3  Restore entry index Y
+    jmp @miss_amt               ; 3  Unconditional (safe even when Y == 0)
+
+@x_matched
+    lda zp_room_col_save        ; 3
+    and #INST_Y_COORD_MASK      ; 2
+    sta zp_room_cur_y           ; 3
+@rep_y_loop
+    lda zp_room_cur_y           ; 3
+    cmp zp_room_draw_y          ; 3
+    beq @found                  ; 2/3 Matches repeated copy anchor (target_x, target_y)
+    bcs @rep_miss               ; 2/3 cur_y > target_y
+    clc                         ; 2
+    adc zp_room_obj_h           ; 3
+    sta zp_room_cur_y           ; 3
+    dec zp_room_rep_h_cnt       ; 5
+    bne @rep_y_loop             ; 2/3
+    jmp @rep_miss               ; 3
 .endp
 
 ; ------------------------------------------------------------------------------

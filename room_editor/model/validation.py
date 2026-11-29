@@ -19,6 +19,7 @@ from room_editor.model.graph import (
     get_adjacent_rooms,
 )
 from room_editor.model.project import (
+    MAX_INSTANCE_AMOUNT,
     MAX_OBJECT_CELLS,
     MAX_OBJECTS,
     MAX_ROOMS,
@@ -673,6 +674,37 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                     )
                 )
                 continue
+
+            if not (0 <= inst.amount <= MAX_INSTANCE_AMOUNT):
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="INSTANCE_INVALID_AMOUNT",
+                        message=(
+                            f"Object '{obj.name}' (ID {obj.id}) at ({inst.x}, {inst.y}) in room '{room.name}' "
+                            f"has invalid amount {inst.amount} (must be 0..{MAX_INSTANCE_AMOUNT})."
+                        ),
+                        target_type="room",
+                        target_id=room.id,
+                        x=inst.x,
+                        y=inst.y,
+                    )
+                )
+            elif inst.amount > 0 and not obj.pickable:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="INSTANCE_AMOUNT_NOT_PICKABLE",
+                        message=(
+                            f"Non-pickable object '{obj.name}' (ID {obj.id}) at ({inst.x}, {inst.y}) "
+                            f"in room '{room.name}' cannot have amount {inst.amount}."
+                        ),
+                        target_type="room",
+                        target_id=room.id,
+                        x=inst.x,
+                        y=inst.y,
+                    )
+                )
 
             if (
                 inst.x < 0

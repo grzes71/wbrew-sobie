@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from room_editor.io.png import load_png
 from room_editor.io.yaml_io import load_project, save_project
-from room_editor.model.commands import AddInstancesCommand, UndoStack
+from room_editor.model.commands import AddInstancesCommand, SetInstancesAmountCommand, UndoStack, UpdateObjectCommand
 from room_editor.model.glyphs import IndexedImage, StampRegion
 from room_editor.model.graph import compute_room_groups
 from room_editor.model.palette import NamedPalette, Palette
@@ -192,4 +192,89 @@ def test_gui_smoke_acceptance_workflow(qapp: QApplication, tmp_path: Path) -> No
     assert reloaded.invalid_images == []
     assert reloaded.glyph_table_mismatches == []
     assert reloaded.project == proj
+    win.close()
+
+
+def test_pickable_amount_commands_and_gui_spinbox(qapp: QApplication, tmp_path: Path) -> None:
+    """Verify Amount spin box enablement, Mode (a) placement, Mode (b) edit, copy/paste, and Undo/Redo."""
+    png_a = _make_png(tmp_path / "images" / "a.png", 1)
+    win = MainWindow()
+    proj = win.project
+    proj.object_groups = [
+        ObjectGroup(
+            name="g1",
+            image_path="images/a.png",
+            palettes=[NamedPalette("default", Palette(colbk=0, colpf0=40, colpf1=202, colpf2=148, colpf3=15))],
+            image=load_png(png_a),
+        )
+    ]
+    wall = GameObject(id=1, name="wall", group="g1", non_blockable=False, pickable=False, region=StampRegion(0, 0, 1, 1))
+    potion = GameObject(id=2, name="health", group="g1", non_blockable=False, pickable=True, region=StampRegion(1, 0, 1, 1))
+    proj.objects = [wall, potion]
+    room = Room(id=1, name="K1", pos=(0, 0), row_groups=["g1"] * ROOM_HEIGHT)
+    proj.rooms = [room]
+    proj.start = StartPosition(room_id=1, x=0, y=0)
+    proj.rebuild_glyph_tables()
+
+    win._bind_context()
+    win._open_room_in_editor(1)
+    rev = win.room_editor_view
+    canvas = rev._canvas
+
+    # Non-pickable active object -> Amount spin box disabled and stays 0
+    rev._object_list.setCurrentRow(0)
+    assert not rev._amount_spin.isEnabled()
+    assert rev._amount_spin.value() == 0
+
+    # Pickable active object -> Amount spin box enabled; Mode (a) placement sets amount
+    rev._object_list.setCurrentRow(1)
+    assert rev._amount_spin.isEnabled()
+    assert rev._amount_spin.value() == 0
+    rev._amount_spin.setValue(35)
+    assert canvas._placement_amount == 35
+
+    # Place instance via command using canvas placement amount + copy/paste
+    win.undo_stack.push_and_execute(
+        AddInstancesCommand(room, [ObjectInstance(2, 5, 5, amount=canvas._placement_amount)])
+    )
+    assert room.instances[0].amount == 35
+
+    # Copy/paste preserves amount
+    canvas.select_indices({0})
+    assert rev._amount_spin.isEnabled()
+    assert rev._amount_spin.value() == 35
+    canvas.copy_selection()
+    canvas._hover_cell = (7, 5)
+    canvas.paste_clipboard()
+    assert len(room.instances) == 2
+    assert room.instances[1].amount == 35
+
+    # Mode (b) editing selected pickable instance creates undoable SetInstancesAmountCommand
+    canvas.select_indices({1})
+    rev._amount_spin.setValue(90)
+    assert room.instances[1].amount == 90
+    win.action_undo()
+    assert room.instances[1].amount == 35
+    win.action_redo()
+    assert room.instances[1].amount == 90
+
+    # Repaint canvas with overlay badge and confirm clean offscreen render size matches unmodified room
+    canvas.repaint()
+    img = win.renderer.render_room_image(proj, room)
+    assert (img.width(), img.height()) == (ROOM_DISPLAY_WIDTH, ROOM_DISPLAY_HEIGHT)
+
+    # SetInstancesAmountCommand rejects non-pickable objects with non-zero amount
+    win.undo_stack.push_and_execute(AddInstancesCommand(room, [ObjectInstance(1, 0, 0)]))
+    with pytest.raises(ValueError):
+        SetInstancesAmountCommand(proj, room, [2], 10)
+
+    # Toggling pickable OFF on GameObject clears placed amounts cleanly (undoable)
+    cmd_unpick = UpdateObjectCommand(proj, potion, pickable=False)
+    win.undo_stack.push_and_execute(cmd_unpick)
+    assert all(inst.amount == 0 for inst in room.instances if inst.object_id == 2)
+    win.action_undo()
+    assert room.instances[0].amount == 35
+    assert room.instances[1].amount == 90
+
+    win.undo_stack.mark_clean()
     win.close()

@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Literal
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPainter, QPen, QWheelEvent
+from PySide6.QtGui import QBrush, QColor, QFont, QMouseEvent, QPainter, QPen, QWheelEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -26,6 +27,7 @@ from room_editor.model.commands import (
     AddInstancesCommand,
     RemoveInstancesCommand,
     ReorderNonBlockableCommand,
+    SetInstancesAmountCommand,
     SetRoomRowGroupsCommand,
     UndoStack,
     ZOrderAction,
@@ -33,6 +35,7 @@ from room_editor.model.commands import (
 from room_editor.model.graph import compute_edge_passages, get_adjacent_rooms
 from room_editor.model.palette import PalPaletteTable
 from room_editor.model.project import (
+    MAX_INSTANCE_AMOUNT,
     ROOM_HEIGHT,
     ROOM_WIDTH,
     GameObject,
@@ -160,6 +163,7 @@ class RoomGridCanvas(QWidget):
     cursor_moved = Signal(int, int, int, str, str)  # (x, y, char_code, row_group, row_palette)
     zoom_changed = Signal(int)
     model_changed = Signal()
+    selection_changed = Signal()
 
     def __init__(self, renderer: QtRenderer, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -168,6 +172,7 @@ class RoomGridCanvas(QWidget):
         self._undo_stack = UndoStack()
         self._room: Room | None = None
         self._active_object: GameObject | None = None
+        self._placement_amount: int = 0
         self._tool: ToolName = "stamp"
         self._zoom = 2
         self._show_grid = True
@@ -177,7 +182,7 @@ class RoomGridCanvas(QWidget):
         self._drag_start_cell: tuple[int, int] | None = None
         self._drag_current_cell: tuple[int, int] | None = None
         self._selected_indices: set[int] = set()
-        self._clipboard: list[tuple[int, int, int]] = []  # (object_id, dx, dy)
+        self._clipboard: list[tuple[int, int, int, int]] = []  # (object_id, dx, dy, amount)
         self._frame_overrides: dict[int, int] = {}
 
         self.setMouseTracking(True)
@@ -190,14 +195,32 @@ class RoomGridCanvas(QWidget):
     def set_context(self, project: Project, undo_stack: UndoStack, room: Room | None) -> None:
         self._project = project
         self._undo_stack = undo_stack
+        selection_cleared = False
         if self._room is not room:
+            selection_cleared = bool(self._selected_indices)
             self._selected_indices.clear()
         self._room = room
         self.update()
+        if selection_cleared:
+            self.selection_changed.emit()
 
     def set_active_object(self, obj: GameObject | None) -> None:
         self._active_object = obj
         self.update()
+
+    def set_placement_amount(self, amount: int) -> None:
+        self._placement_amount = max(0, min(MAX_INSTANCE_AMOUNT, int(amount)))
+
+    def select_indices(self, indices: set[int]) -> None:
+        if self._room is None:
+            new_sel: set[int] = set()
+        else:
+            n = len(self._room.instances)
+            new_sel = {i for i in indices if 0 <= i < n}
+        if new_sel != self._selected_indices:
+            self._selected_indices = new_sel
+            self.update()
+            self.selection_changed.emit()
 
     def set_tool(self, tool: ToolName) -> None:
         self._tool = tool
@@ -236,7 +259,8 @@ class RoomGridCanvas(QWidget):
         if self._room is None or self._active_object is None:
             return []
         if self._tool == "stamp" and self._hover_cell is not None:
-            return [ObjectInstance(self._active_object.id, self._hover_cell[0], self._hover_cell[1])]
+            eff_amt = self._placement_amount if self._active_object.pickable else 0
+            return [ObjectInstance(self._active_object.id, self._hover_cell[0], self._hover_cell[1], amount=eff_amt)]
         if self._tool == "line" and self._drag_start_cell and self._drag_current_cell:
             return compute_line_placements(
                 self._project,
@@ -246,6 +270,7 @@ class RoomGridCanvas(QWidget):
                 self._drag_start_cell[1],
                 self._drag_current_cell[0],
                 self._drag_current_cell[1],
+                amount=self._placement_amount,
             )
         if self._tool == "rect" and self._drag_start_cell and self._drag_current_cell:
             return compute_rect_placements(
@@ -256,6 +281,7 @@ class RoomGridCanvas(QWidget):
                 self._drag_start_cell[1],
                 self._drag_current_cell[0],
                 self._drag_current_cell[1],
+                amount=self._placement_amount,
             )
         return []
 
@@ -316,8 +342,32 @@ class RoomGridCanvas(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(r)
 
-        # Selected instances highlight
+        # Pickable instance amount badges (UI-only overlay; never affects exported render)
         objects_by_id = {o.id: o for o in self._project.objects}
+        badge_font = QFont(painter.font())
+        badge_font.setPointSize(max(7, min(10, ch // 2)))
+        badge_font.setBold(True)
+        painter.setFont(badge_font)
+        fm = painter.fontMetrics()
+        for inst in self._room.instances:
+            if inst.amount <= 0:
+                continue
+            obj = objects_by_id.get(inst.object_id)
+            if obj is None or not obj.pickable:
+                continue
+            label = str(inst.amount)
+            text_w = fm.horizontalAdvance(label)
+            text_h = fm.height()
+            box_w = text_w + 4
+            box_h = max(10, text_h)
+            bx = inst.x * cw + 1
+            by = inst.y * ch + 1
+            badge_rect = QRect(bx, by, box_w, box_h)
+            painter.fillRect(badge_rect, QColor(0, 0, 0, 195))
+            painter.setPen(QColor(255, 240, 110))
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, label)
+
+        # Selected instances highlight
         for idx in self._selected_indices:
             if 0 <= idx < len(self._room.instances):
                 inst = self._room.instances[idx]
@@ -372,10 +422,11 @@ class RoomGridCanvas(QWidget):
             self._last_stamp_cell = (cx, cy)
             ok, _ = self._project.can_place_instance(self._room, self._active_object.id, cx, cy)
             if ok:
+                eff_amt = self._placement_amount if self._active_object.pickable else 0
                 self._undo_stack.push_and_execute(
                     AddInstancesCommand(
                         self._room,
-                        [ObjectInstance(self._active_object.id, cx, cy)],
+                        [ObjectInstance(self._active_object.id, cx, cy, amount=eff_amt)],
                         f"Stamp '{self._active_object.name}'",
                     )
                 )
@@ -387,9 +438,17 @@ class RoomGridCanvas(QWidget):
                     RemoveInstancesCommand(self._room, [idx], "Erase object")
                 )
                 self._selected_indices.clear()
+                self.selection_changed.emit()
                 self.model_changed.emit()
         elif self._tool == "fill" and self._active_object is not None:
-            items = compute_fill_placements(self._project, self._room, self._active_object, cx, cy)
+            items = compute_fill_placements(
+                self._project,
+                self._room,
+                self._active_object,
+                cx,
+                cy,
+                amount=self._placement_amount,
+            )
             if items:
                 self._undo_stack.push_and_execute(
                     AddInstancesCommand(
@@ -421,10 +480,11 @@ class RoomGridCanvas(QWidget):
                         self._room, self._active_object.id, cx, cy
                     )
                     if ok:
+                        eff_amt = self._placement_amount if self._active_object.pickable else 0
                         self._undo_stack.push_and_execute(
                             AddInstancesCommand(
                                 self._room,
-                                [ObjectInstance(self._active_object.id, cx, cy)],
+                                [ObjectInstance(self._active_object.id, cx, cy, amount=eff_amt)],
                                 f"Stamp '{self._active_object.name}'",
                             )
                         )
@@ -436,7 +496,19 @@ class RoomGridCanvas(QWidget):
                         RemoveInstancesCommand(self._room, [idx], "Erase object")
                     )
                     self._selected_indices.clear()
+                    self.selection_changed.emit()
                     self.model_changed.emit()
+
+        hover_idx = self._project.find_instance_at(self._room, cx, cy)
+        if hover_idx is not None:
+            h_inst = self._room.instances[hover_idx]
+            h_obj = self._project.get_object(h_inst.object_id)
+            if h_obj is not None and h_obj.pickable and h_inst.amount > 0:
+                self.setToolTip(f"{h_obj.name} — Amount: {h_inst.amount}")
+            else:
+                self.setToolTip("")
+        else:
+            self.setToolTip("")
 
         grid = self._project.compose_room(self._room)
         char_code = grid[cy][cx]
@@ -457,14 +529,32 @@ class RoomGridCanvas(QWidget):
         self._drag_current_cell = None
 
         if self._tool == "line" and self._active_object is not None:
-            items = compute_line_placements(self._project, self._room, self._active_object, x0, y0, x1, y1)
+            items = compute_line_placements(
+                self._project,
+                self._room,
+                self._active_object,
+                x0,
+                y0,
+                x1,
+                y1,
+                amount=self._placement_amount,
+            )
             if items:
                 self._undo_stack.push_and_execute(
                     AddInstancesCommand(self._room, items, f"Line '{self._active_object.name}'")
                 )
                 self.model_changed.emit()
         elif self._tool == "rect" and self._active_object is not None:
-            items = compute_rect_placements(self._project, self._room, self._active_object, x0, y0, x1, y1)
+            items = compute_rect_placements(
+                self._project,
+                self._room,
+                self._active_object,
+                x0,
+                y0,
+                x1,
+                y1,
+                amount=self._placement_amount,
+            )
             if items:
                 self._undo_stack.push_and_execute(
                     AddInstancesCommand(self._room, items, f"Rectangle '{self._active_object.name}'")
@@ -475,6 +565,7 @@ class RoomGridCanvas(QWidget):
                 top_idx = self._project.find_instance_at(self._room, x0, y0)
                 self._selected_indices = {top_idx} if top_idx is not None else set()
                 self.update()
+                self.selection_changed.emit()
                 return
             rx0, rx1 = min(x0, x1), max(x0, x1)
             ry0, ry1 = min(y0, y1), max(y0, y1)
@@ -493,6 +584,7 @@ class RoomGridCanvas(QWidget):
                     selected.add(idx)
             self._selected_indices = selected
             self.update()
+            self.selection_changed.emit()
 
     def _has_non_blockable(self, indices: set[int]) -> bool:
         if self._room is None:
@@ -543,11 +635,13 @@ class RoomGridCanvas(QWidget):
         elif chosen == act_select and top_idx is not None:
             self._selected_indices = {top_idx}
             self.update()
+            self.selection_changed.emit()
         elif chosen == act_erase and top_idx is not None:
             self._undo_stack.push_and_execute(
                 RemoveInstancesCommand(self._room, [top_idx], "Erase object")
             )
             self._selected_indices.clear()
+            self.selection_changed.emit()
             self.model_changed.emit()
 
     def reorder_selection(
@@ -564,6 +658,7 @@ class RoomGridCanvas(QWidget):
         if cmd.has_change:
             self._undo_stack.push_and_execute(cmd)
             self._selected_indices = set(cmd.result_indices)
+            self.selection_changed.emit()
             self.model_changed.emit()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -582,7 +677,7 @@ class RoomGridCanvas(QWidget):
             return
         min_x = min(i.x for i in chosen)
         min_y = min(i.y for i in chosen)
-        self._clipboard = [(i.object_id, i.x - min_x, i.y - min_y) for i in chosen]
+        self._clipboard = [(i.object_id, i.x - min_x, i.y - min_y, i.amount) for i in chosen]
 
     def cut_selection(self) -> None:
         if self._room is None or not self._selected_indices:
@@ -603,11 +698,13 @@ class RoomGridCanvas(QWidget):
             row_groups=list(self._room.row_groups),
             instances=list(self._room.instances),
         )
-        for obj_id, dx, dy in self._clipboard:
+        for obj_id, dx, dy, amt in self._clipboard:
             px, py = ax + dx, ay + dy
             ok, _ = self._project.can_place_instance(temp_room, obj_id, px, py)
             if ok:
-                inst = ObjectInstance(obj_id, px, py)
+                obj = self._project.get_object(obj_id)
+                eff_amt = amt if (obj is not None and obj.pickable) else 0
+                inst = ObjectInstance(obj_id, px, py, amount=eff_amt)
                 to_add.append(inst)
                 temp_room.instances.append(inst)
         if to_add:
@@ -616,6 +713,7 @@ class RoomGridCanvas(QWidget):
                 AddInstancesCommand(self._room, to_add, f"Paste {len(to_add)} instance(s)")
             )
             self._selected_indices = set(range(start_idx, start_idx + len(to_add)))
+            self.selection_changed.emit()
             self.model_changed.emit()
 
     def delete_selection(self) -> None:
@@ -625,6 +723,7 @@ class RoomGridCanvas(QWidget):
             RemoveInstancesCommand(self._room, sorted(self._selected_indices), "Delete selection")
         )
         self._selected_indices.clear()
+        self.selection_changed.emit()
         self.model_changed.emit()
 
 
@@ -642,6 +741,8 @@ class RoomEditorView(QWidget):
         self._current_room_id: int | None = None
         self._last_clicked_row: int | None = None
         self._preview_palette_by_group: dict[str, str] = {}
+        self._placement_amount_by_obj: dict[int, int] = {}
+        self._syncing_amount: bool = False
         self._anim_counters: dict[int, int] = {}
         self._anim_frames: dict[int, int] = {}
         self._anim_passes: dict[int, int] = {}
@@ -703,6 +804,20 @@ class RoomEditorView(QWidget):
         self._object_list.currentRowChanged.connect(self._on_object_selected)
         left_layout.addWidget(self._object_list, 1)
 
+        amount_row = QHBoxLayout()
+        self._lbl_amount = QLabel("Amount:")
+        self._amount_spin = QSpinBox()
+        self._amount_spin.setRange(0, MAX_INSTANCE_AMOUNT)
+        self._amount_spin.setValue(0)
+        self._amount_spin.setEnabled(False)
+        self._amount_spin.setToolTip(
+            "Per-instance amount (0..255) for pickable objects: sets initial amount when placing, or edits selected pickable instance(s)."
+        )
+        self._amount_spin.valueChanged.connect(self._on_amount_spin_changed)
+        amount_row.addWidget(self._lbl_amount)
+        amount_row.addWidget(self._amount_spin, 1)
+        left_layout.addLayout(amount_row)
+
         root.addWidget(left, 1)
 
         # Center Panel: Tools bar + Gutter + 40x24 Canvas
@@ -760,6 +875,7 @@ class RoomEditorView(QWidget):
         self._canvas.cursor_moved.connect(self.cursor_status)
         self._canvas.zoom_changed.connect(self._on_canvas_zoom_changed)
         self._canvas.model_changed.connect(self.model_changed)
+        self._canvas.selection_changed.connect(self._sync_amount_control)
 
         editor_container = QWidget()
         container_layout = QHBoxLayout(editor_container)
@@ -970,6 +1086,8 @@ class RoomEditorView(QWidget):
             flags = []
             if obj.non_blockable:
                 flags.append("non-block")
+            if obj.pickable:
+                flags.append("pick")
             if obj.colpf3:
                 flags.append("COLPF3")
             if self._project.object_placement_error(obj):
@@ -1001,16 +1119,80 @@ class RoomEditorView(QWidget):
         self._canvas.set_context(self._project, self._undo_stack, room)
         self._reset_anim_preview_state()
         self._sync_animate_timer()
+        self._sync_amount_control()
 
     def _on_object_selected(self, row: int) -> None:
         if row < 0:
             self._canvas.set_active_object(None)
+            self._sync_amount_control()
             return
         item = self._object_list.item(row)
         obj_id = int(item.data(Qt.ItemDataRole.UserRole))
         self._canvas.set_active_object(self._project.get_object(obj_id))
         if not (self._filter_group.currentData() or ""):
             self._sync_preview_pal_combo()
+        self._sync_amount_control()
+
+    def _active_room(self) -> Room | None:
+        if self._current_room_id is None:
+            return None
+        return self._project.get_room(self._current_room_id)
+
+    def _sync_amount_control(self) -> None:
+        self._syncing_amount = True
+        try:
+            room = self._active_room()
+            sel = (
+                sorted(i for i in self._canvas.selected_indices() if 0 <= i < len(room.instances))
+                if room is not None
+                else []
+            )
+            if sel and room is not None:
+                objs = [self._project.get_object(room.instances[i].object_id) for i in sel]
+                if all(o is not None and o.pickable for o in objs):
+                    self._amount_spin.setEnabled(True)
+                    self._amount_spin.setValue(room.instances[sel[0]].amount)
+                else:
+                    self._amount_spin.setEnabled(False)
+                    self._amount_spin.setValue(0)
+                return
+
+            active = self._canvas._active_object
+            if active is not None and active.pickable:
+                amt = self._placement_amount_by_obj.get(active.id, 0)
+                self._amount_spin.setEnabled(True)
+                self._amount_spin.setValue(amt)
+                self._canvas.set_placement_amount(amt)
+            else:
+                self._amount_spin.setEnabled(False)
+                self._amount_spin.setValue(0)
+                self._canvas.set_placement_amount(0)
+        finally:
+            self._syncing_amount = False
+
+    def _on_amount_spin_changed(self, value: int) -> None:
+        if self._syncing_amount:
+            return
+        room = self._active_room()
+        sel = (
+            sorted(i for i in self._canvas.selected_indices() if 0 <= i < len(room.instances))
+            if room is not None
+            else []
+        )
+        if sel and room is not None:
+            objs = [self._project.get_object(room.instances[i].object_id) for i in sel]
+            if not all(o is not None and o.pickable for o in objs):
+                return
+            cmd = SetInstancesAmountCommand(self._project, room, sel, value)
+            if cmd.has_change:
+                self._undo_stack.push_and_execute(cmd)
+                self.model_changed.emit()
+            return
+
+        active = self._canvas._active_object
+        if active is not None and active.pickable:
+            self._placement_amount_by_obj[active.id] = int(value)
+            self._canvas.set_placement_amount(int(value))
 
     def _on_gutter_row_clicked(self, row: int, shift_held: bool) -> None:
         room = (

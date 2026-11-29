@@ -422,3 +422,61 @@ def test_non_blockable_z_order_compression_and_yaml_round_trip(tmp_path: Path) -
     comp = compress_room_instances(tiled_room, {o.id: o for o in proj.objects})
     assert comp == [CompressedPlacement(object_id=2, x=0, y=0, repeat_x=2, repeat_y=2)]
     assert decompress_placements(comp, {o.id: o for o in proj.objects}) == tiled_room.instances
+
+
+def test_pickable_amount_yaml_round_trip_and_compression(tmp_path: Path) -> None:
+    """YAML serialization omits amount==0, round-trips >0, and groups only matching amounts."""
+    proj = _build_full_project(tmp_path)
+    # Add a 1x1 blockable pickable object (id=5) and use existing non-blockable pickable (id=1, 1x2)
+    proj.objects.append(
+        GameObject(
+            id=5,
+            name="coin",
+            group="walls",
+            non_blockable=False,
+            pickable=True,
+            region=StampRegion(3, 0, 1, 1),
+        )
+    )
+    proj.rebuild_glyph_tables()
+    room = Room(
+        id=1,
+        name="K1",
+        pos=(0, 0),
+        row_groups=["walls"] * ROOM_HEIGHT,
+        instances=[
+            # Two adjacent blockable pickables with equal amount=25 -> merge into repeat-x: 2
+            ObjectInstance(object_id=5, x=0, y=0, amount=25),
+            ObjectInstance(object_id=5, x=1, y=0, amount=25),
+            # Adjacent blockable pickable with different amount=50 -> must NOT merge
+            ObjectInstance(object_id=5, x=2, y=0, amount=50),
+            # Amount=0 -> omitted from YAML
+            ObjectInstance(object_id=5, x=3, y=0, amount=0),
+            # Non-blockable pickable repeat-x: 2 with amount=255
+            ObjectInstance(object_id=1, x=10, y=10, amount=255),
+            ObjectInstance(object_id=1, x=11, y=10, amount=255),
+        ],
+    )
+    proj.rooms = [room]
+
+    yaml_path = tmp_path / "amounts.yaml"
+    save_project(proj, yaml_path)
+    yaml_text = yaml_path.read_text(encoding="utf-8")
+    rooms_sec = yaml_text[yaml_text.index("rooms:") :]
+    assert "amount: 25" in rooms_sec
+    assert "amount: 50" in rooms_sec
+    assert "amount: 255" in rooms_sec
+    assert "amount: 0" not in rooms_sec
+    assert "repeat-x: 2" in rooms_sec
+
+    reloaded = load_project(yaml_path)
+    assert reloaded.project == proj
+    assert serialize_project_to_yaml(reloaded.project) == yaml_text
+
+    # Reject out-of-range amounts during load
+    bad_text = yaml_text.replace("amount: 255", "amount: 256")
+    with pytest.raises(ProjectIOError):
+        deserialize_project_from_yaml(bad_text, base_dir=tmp_path)
+    bad_neg = yaml_text.replace("amount: 255", "amount: -1")
+    with pytest.raises(ProjectIOError):
+        deserialize_project_from_yaml(bad_neg, base_dir=tmp_path)

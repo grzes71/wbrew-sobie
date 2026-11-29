@@ -29,6 +29,7 @@ class CompressedPlacement:
     y: int
     repeat_x: int = 1
     repeat_y: int = 1
+    amount: int = 0
 
 
 def _compress_blockable(
@@ -36,14 +37,14 @@ def _compress_blockable(
     objects_by_id: dict[int, GameObject],
 ) -> list[CompressedPlacement]:
     """Compress blockable instances using greedy largest-rectangle tiling."""
-    by_object: dict[int, set[tuple[int, int]]] = {}
+    by_key: dict[tuple[int, int], set[tuple[int, int]]] = {}
     for inst in instances:
-        by_object.setdefault(inst.object_id, set()).add((inst.x, inst.y))
+        by_key.setdefault((inst.object_id, inst.amount), set()).add((inst.x, inst.y))
 
     entries: list[CompressedPlacement] = []
 
-    for obj_id in sorted(by_object.keys()):
-        remaining = set(by_object[obj_id])
+    for obj_id, amt in sorted(by_key.keys()):
+        remaining = set(by_key[(obj_id, amt)])
         obj = objects_by_id.get(obj_id)
         step_x = obj.w if obj and obj.w > 0 else 1
         step_y = obj.h if obj and obj.h > 0 else 1
@@ -86,10 +87,11 @@ def _compress_blockable(
                     y=by,
                     repeat_x=brw,
                     repeat_y=brh,
+                    amount=amt,
                 )
             )
 
-    entries.sort(key=lambda e: (e.y, e.x, e.object_id))
+    entries.sort(key=lambda e: (e.y, e.x, e.object_id, e.amount))
     return entries
 
 
@@ -101,7 +103,8 @@ def _compress_non_blockable_ordered(
 
     A slice `instances[idx : idx + rw * rh]` is merged into a single entry only
     if every element matches row-major expansion from `instances[idx]` with step
-    `(obj.w, obj.h)`. Expanding the output reproduces the exact input sequence.
+    `(obj.w, obj.h)` and identical `amount`. Expanding the output reproduces the
+    exact input sequence.
     """
     entries: list[CompressedPlacement] = []
     n = len(instances)
@@ -110,6 +113,7 @@ def _compress_non_blockable_ordered(
     while idx < n:
         first = instances[idx]
         obj_id = first.object_id
+        first_amt = first.amount
         obj = objects_by_id.get(obj_id)
         step_x = obj.w if obj and obj.w > 0 else 1
         step_y = obj.h if obj and obj.h > 0 else 1
@@ -118,6 +122,7 @@ def _compress_non_blockable_ordered(
         while (
             idx + max_rw < n
             and instances[idx + max_rw].object_id == obj_id
+            and instances[idx + max_rw].amount == first_amt
             and instances[idx + max_rw].x == first.x + max_rw * step_x
             and instances[idx + max_rw].y == first.y
         ):
@@ -137,6 +142,7 @@ def _compress_non_blockable_ordered(
                     cand = instances[next_row_start + ix]
                     if (
                         cand.object_id != obj_id
+                        or cand.amount != first_amt
                         or cand.x != first.x + ix * step_x
                         or cand.y != target_y
                     ):
@@ -159,6 +165,7 @@ def _compress_non_blockable_ordered(
                 y=first.y,
                 repeat_x=best_rw,
                 repeat_y=best_rh,
+                amount=first_amt,
             )
         )
         idx += best_rw * best_rh
@@ -202,6 +209,7 @@ def decompress_placements(
                         object_id=entry.object_id,
                         x=entry.x + ix * step_x,
                         y=entry.y + iy * step_y,
+                        amount=entry.amount,
                     )
                 )
     return instances

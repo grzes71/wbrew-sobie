@@ -103,7 +103,7 @@ Because `room_left` points 1 byte before `room_left_base`:
 | `ANIM_FLAG_FORM2`, `ANIM_FLAG_VAR_DUR`, `ANIM_FLAG_GROUPS`, `ANIM_BANK_MASK` | equate | `anim_flags` bit 7 (`$80` = Form 2 cyclic delta), bit 6 (`$40` = per-frame duration table), bit 5 (`$20` = effective frame groups), and bits 4..0 (`$1F` = pool bank index) |
 | `OBJ_FLAG_NON_BLOCKABLE`, `OBJ_FLAG_COLPF3`, `OBJ_FLAG_PICKABLE` | equate | Bit masks `$01`, `$02`, and `$04` for `obj_flags` |
 | `ROOM_FLAG_UNIFORM_STYLE` | equate | Bit mask `$01` for `room_flags` |
-| `INST_Y_REPEAT_MASK`, `INST_Y_COORD_MASK` | equate | Bit masks `$80` and `$1F` for instance `y_flag` byte |
+| `INST_Y_REPEAT_MASK`, `INST_FLAG_AMOUNT`, `INST_Y_COORD_MASK` | equate | Bit masks `$80` (repeat), `$40` (non-zero `amount`), and `$1F` (`y` `0..23`) for instance `y_flag` byte |
 | `START_ROOM`, `START_X`, `START_Y` | equate | Hero starting room ID and cell `(x, y)` (`0..39`, `0..23`) |
 | `GROUP_<NAME>` | equate | `0..GROUP_COUNT-1` (sanitized ASCII uppercase) |
 | `STYLE_<GROUP>_<PALETTE>` | equate | `0..STYLE_COUNT-1` style ID |
@@ -162,7 +162,7 @@ All `room_*` tables are 1-based ID-indexed via `base - 1` (`1 <= X <= ROOM_MAX_I
 | `room_anim_lo`, `room_anim_hi` | `ROOM_MAX_ID B` each | `[room_id]` | 16-bit pointer to deduplicated `room_anim_list_<K>` (`$0000` when `A == 0`) |
 | `room_anim_list_<K>` | `A B` | `[0..A-1]` | Sorted unique 0-based `anim_idx` bytes present in the room (shared instances animate in sync) |
 | `room_rowstyle_tbl_<K>` | `24 B` each | `[row 0..23]` | Deduplicated 24-byte table of `style_id`s for mixed-style rooms |
-| `room_inst_block_<K>` | `3*N + 2*R B` | Plane-based SoA | See Section 5 below |
+| `room_inst_block_<K>` | `3*N + 2*R + A B` | Plane-based SoA | See Section 5 below (`R` = repeats, `A` = non-zero `amount` entries) |
 
 ### `gen/animations.asm` (PAL 50 Hz Only)
 
@@ -212,17 +212,21 @@ Each teleport entry is **bidirectional**: when standing at `(curr_room, px, py)`
 In ANTIC Mode 4, glyph shape bytes in `charsets.asm` only encode codes `0..127` (`1024` bytes). When screen RAM contains a byte with bit 7 set (`128..255`), ANTIC still fetches glyph `(code & $7F)` from the charset, **but substitutes `COLPF3` (`$D019`) instead of `COLPF2` (`$D018`) for pixel value `%11`**. Because the compiler already adds `+$80` to every non-zero cell in `obj_cells_*` for objects with `colpf3: true` (keeping empty `0` cells as `$00`), runtime draw code copies each non-zero cell byte directly to VRAM with zero runtime masking or branching.
 
 ### Compact Instance Layout vs 5-Plane Baseline
-For a room with `N` entries where `R` entries have repeats (`rw > 1` or `rh > 1`), `room_inst_block_<K>` lays out up to 5 contiguous SoA byte planes:
+For a room with `N` entries where `R` entries have repeats (`rw > 1` or `rh > 1`) and `A` entries have a non-zero pickable `amount` (`1..255`), `room_inst_block_<K>` lays out up to 6 contiguous SoA byte planes:
 
 | Offset from block start | Length | Contents |
 |---|---|---|
 | `0` | `N` bytes | `inst_obj[0..N-1]` (`obj_id`) |
 | `N` | `N` bytes | `inst_x[0..N-1]` (`0..39`) |
-| `2 * N` | `N` bytes | `inst_y_flag[0..N-1]`: bits `0..4` = `y` (`0..23`), bit 7 (`$80`) = `1` if entry has repeat counts |
+| `2 * N` | `N` bytes | `inst_y_flag[0..N-1]`: bits `0..4` = `y` (`0..23`), bit 6 (`$40`, `INST_FLAG_AMOUNT`) = `1` if entry has `amount > 0`, bit 7 (`$80`, `INST_Y_REPEAT_MASK`) = `1` if entry has repeat counts |
 | `3 * N` (present iff `R > 0`) | `R` bytes | `rep_w[0..R-1]` (`1..40`), one entry per entry whose bit 7 is set |
 | `3 * N + R` (present iff `R > 0`) | `R` bytes | `rep_h[0..R-1]` (`1..24`), in the same repeat order |
+| `3 * N + 2 * R` (present iff `A > 0`) | `A` bytes | `inst_amount[0..A-1]` (`1..255`), in order of entries whose bit 6 (`$40`) is set |
 
-Compared to the 5-plane baseline (`5 * N` bytes, storing `rep_w = 1, rep_h = 1` for every single instance), this saves `2 * (N - R)` bytes per room while keeping every array 8-bit indexed (`bpl` tests repeat bit in 2 cycles) and preserving exact z-order. On `rooms.yaml` (`K1`–`K4`), total instance payload drops from **550 B** (baseline) to **386 B** (`-164 B`, **29.8% reduction**, or `~11.3%` of a `960 B` uncompressed screen including rowstyles).
+Runtime draw order (`non-blockable` in z-order, then `blockable`) is preserved unchanged (no reordering by `amount`). Every entry with bit 6 (`INST_FLAG_AMOUNT = $40`) set emits one byte in `inst_amount[0..A-1]` in that exact `0..N-1` entry order:
+- Rooms without non-zero amounts (`A == 0`) pay **zero bytes** overhead (`inst_amount` is omitted).
+- Runtime lookup (`room_get_pickable_amount`) walks `0..N-1` while tracking both repeat (`zp_room_rep_idx`) and amount (`zp_room_inst_idx`) cursors independently, skipping entries without bit 6 and indexing `inst_amount` directly by `zp_room_inst_idx`.
+- On `rooms.yaml` (`K1`–`K4`), total instance payload drops from **550 B** (baseline) to **386 B** (`-164 B`, **29.8% reduction**, or `~11.3%` of a `960 B` uncompressed screen including rowstyles; `A = 0`, `+0 B`).
 
 ---
 
@@ -418,7 +422,8 @@ Compared to the 5-plane baseline (`5 * N` bytes, storing `rep_w = 1, rep_h = 1` 
 ### Blocking & Ladder Maps (`engine/room.asm`, `room_block_map`, `room_ladder_map`)
 - During `room_draw`, `clear_room_block_map` and `clear_room_ladder_map` zero both `120`-byte bitmaps (`40 × 24` bits, `5` bytes/row, MSB-first: cell `(col, row)` is at `map[row * 5 + (col >> 3)]`, mask `$80 >> (col & 7)`).
 - Blockable instances (`obj_flags & OBJ_FLAG_NON_BLOCKABLE == 0`) with non-zero cell codes set bits in `room_block_map`; non-blockable instances tagged `"ladder"` (`obj_tags<P> & TAG_LADDER != 0`) with non-zero cell codes set bits in `room_ladder_map`. [`scripts/rooms_compile.py`](../scripts/rooms_compile.py) enforces at build time that the `"ladder"` tag is only allowed on non-blockable objects.
-- Helpers: `cell_blocked`, `row_range_blocked`, `col_range_blocked`, `cell_ladder`, `row_range_ladder`, `row_range_support` (`blocked | ladder`), and `col_range_ladder`; rows `>= 24` and cols `>= 40` always return `C=0`.
+- Helpers: `cell_blocked`, `row_range_blocked`, `col_range_blocked`, `cell_ladder`, `row_range_ladder`, `row_range_support` (`blocked | ladder`), `col_range_ladder`, and `room_get_pickable_amount`; rows `>= 24` and cols `>= 40` always return `C=0` (or `A=0, Z=1, C=0` for `room_get_pickable_amount`).
+- `room_get_pickable_amount` (`X = room_id 1..ROOM_MAX_ID`, `A = anchor_x 0..39`, `Y = anchor_y 0..23`): scans entries `0..N-1` in `room_inst_block_<K>` (checking entries where `INST_FLAG_AMOUNT` (`$40`) is set while tracking `rep_idx` and `amt_idx` independently), checks whether `(anchor_x, anchor_y)` matches any copy anchor `(x + rx*w, y + ry*h)` (for both single-copy and `repeat-*` entries), and returns `A = inst_amount[amt_idx]` (`1..255`, `Z=0, C=1`) or `A = 0` (`Z=1, C=0`) when absent or `0`. Non-amount overlays at the same cell do not shadow an entry with `amount > 0`.
 
 ### Generated Hero Sprite Data ([`scripts/compile_hero_sprites.py`](../scripts/compile_hero_sprites.py))
 - Validates [`sprites/project.sprite.json`](../sprites/project.sprite.json) (8 required `description` names matching canonical engine sets `1..8`, `color_mode = 4`, consistent `color` / `color2`, uniform height `8×24` pixel grids `0..3`, `frame_duration` `1..255` with fallback `HERO_DEFAULT_FRAME_TICKS = 4`) and deterministically emits [`gen/hero_defs.asm`](../gen/hero_defs.asm) (`0 B`: `HERO_WALK_RIGHT=1`..`HERO_FALL=8`, `HERO_NUM_SETS=8`, `HERO_SPRITE_HEIGHT=24`, `HERO_SPRITE_WIDTH_CC=8`, `HERO_COLOR0=$F4`, `HERO_COLOR1=$F8`) and [`gen/hero_sprites.asm`](../gen/hero_sprites.asm) (SoA 1-based metadata `hero_set_count`, `hero_set_dur`, `hero_set_base`, flat dual-plane pointer tables `hero_frame_p0_lo`/`p0_hi` & `hero_frame_p1_lo`/`p1_hi` + `hero_set_1..8_p0/p1_lo/hi`, and deduplicated 24-byte planes `hero_plane_0..`; currently `8` sets, `27` frames -> `54` unique planes, `1428 B` total).
@@ -466,12 +471,12 @@ Compared to the 5-plane baseline (`5 * N` bytes, storing `rep_w = 1, rep_h = 1` 
 | `room_ladder_map` | `$3778..$37EF` | `120 B` | `40×24` cell ladder bitmap (5 B/row, built by `room_draw` for `"ladder"`-tagged objects) |
 | `PMG_BASE` (`PMG_P0`, `PMG_P1`) | `$3800..$3FFF` (`$3C00..$3DFF`) | `2048 B` (`512 B`) | 2 KB-aligned single-line PMG buffer (`PMG_P0` + `PMG_P1` hold 4-color Hero sprite) |
 | Title & Music | `$4000..$4BFF`, `$5000..$5D3F` | `3072 B`, `3392 B` | Title charsets and isolated POKEY audio player/song segment |
-| Room Data, Status Font & Gameplay Engine | `$6000..$870F`, `$8720..$8B72` | `11107 B` | `gen/charsets.asm` (`1 KB` aligned at `$6000`), `status_font` (`1 KB` aligned `fonts/font.fnt` at `$6400`), `gen/styles.asm`, `objects.asm`, `rooms.asm`, `teleports.asm`, `animations.asm`, `intro_text.asm`, `hero_sprites.asm`, plus `engine/room.asm`, `engine/anim.asm`, `engine/hero.asm`, `engine/status.asm`, `scenes/intro.asm`, `scenes/game.asm`, `scenes/gameover.asm` |
+| Room Data, Status Font & Gameplay Engine | `$6000..$87C8`, `$87E0..$8C32` | `11292 B` | `gen/charsets.asm` (`1 KB` aligned at `$6000`), `status_font` (`1 KB` aligned `fonts/font.fnt` at `$6400`), `gen/styles.asm`, `objects.asm`, `rooms.asm`, `teleports.asm`, `animations.asm`, `intro_text.asm`, `hero_sprites.asm`, plus `engine/room.asm`, `engine/anim.asm`, `engine/hero.asm`, `engine/status.asm`, `scenes/intro.asm`, `scenes/game.asm`, `scenes/gameover.asm` |
 | `zp_hero_*` | `$98..$9F`, `$AA..$AF`, `$CF`, `$DA..$DF` | `21 B` | Hero coordinates, draw tracking, 4-state machine, facing, animation timer, fall/jump step indices, jump direction, decoded command, walk sub-step countdown, collision scratch, and frame pointer in [`zeropage.asm`](../zeropage.asm) |
 | `zp_room_*` | `$B0..$CE` | `31 B` | Plane pointers, stamp cursor, repeat counters, and blocking-map scratch bytes in [`zeropage.asm`](../zeropage.asm) (`zp_dli_idx = $82` reused for DLI indexing) |
 | `zp_anim_*` | `$E0..$FD` | `30 B` | VBI-safe animation state flags, budget, cursor, source/scode/dest/bank pointers, and Form 1/2/group scratch bytes in [`zeropage.asm`](../zeropage.asm) |
 
 ### Known Limitations
 - PAL-only timing (`50` Hz VBLANK ticks; NTSC timing is uncalibrated).
-- Shooting/projectiles, enemies, pickups, and teleports are not yet implemented — currently room-to-room transitions (left/right/up/down via ladder), grounded walking, committed ballistic jumping, squatting, ladder climbing (`HERO_UP_DOWN`), gravity falling, wall/ceiling/screen-edge collision, and falling out the bottom into `STATE_GAME_OVER_FAILURE` are active.
+- Shooting/projectiles, enemies, pickup consumption (engine lookup `room_get_pickable_amount` is implemented, gameplay wiring pending), and teleports are not yet implemented — currently room-to-room transitions (left/right/up/down via ladder), grounded walking, committed ballistic jumping, squatting, ladder climbing (`HERO_UP_DOWN`), gravity falling, wall/ceiling/screen-edge collision, and falling out the bottom into `STATE_GAME_OVER_FAILURE` are active.
 - Each DLI transition writes `CHBASE`, `COLBK`, `COLPF1`, `COLPF2`, `COLPF0`, `COLPF3` after `STA WSYNC` (preloading `CHBASE` and `COLBK` before `WSYNC`). For DLI #0 (status bar ANTIC 2 → `DL_BLANK1` → row 0 ANTIC 4), `STA WSYNC` releases into the `DL_BLANK1` separator scanline (no playfield/badline DMA), so all 6 register writes complete cleanly before Mode 4 row 0 starts.

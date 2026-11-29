@@ -2003,3 +2003,255 @@ def test_hero_start_warnings(tmp_path: Path) -> None:
     res_bot = compile_rooms(yf_bot, out_dir=tmp_path / "bot_out")
     assert "START_AT_BOTTOM_ROW" in {w.code for w in res_bot.report.warnings}
 
+
+def test_pickable_amount_compiler_and_py65_lookup(tmp_path: Path) -> None:
+    """Verify synthetic per-instance amount compilation, reordering, 0-byte zero cost, room_draw invariance, and py65 lookup."""
+    from py65.devices.mpu6502 import MPU
+
+    proj_dir = tmp_path / "pick_amt"
+    proj_dir.mkdir()
+    _write_png(
+        proj_dir / "g.png",
+        5,
+        2,
+        lambda gx, gy: [[0, 0, 0, 0] for _ in range(8)] if (gx == 0 and gy == 0) else _unique_tile(gy * 5 + gx),
+    )
+
+    doc: dict[str, Any] = {
+        "version": 5,
+        "tags": ["energy", "ammo"],
+        "object_groups": [
+            {
+                "name": "g",
+                "image": "g.png",
+                "pixel_mapping": [0, 1, 2, 3],
+                "palettes": [{"name": "default", "colbk": 0, "colpf0": 1, "colpf1": 2, "colpf2": 3, "colpf3": 4}],
+            }
+        ],
+        "objects": [
+            {"id": 1, "name": "brick", "group": "g", "tags": [], "non-blockable": False, "pickable": False, "colpf3": False, "animation_speed": 0, "frames": [{"x": 1, "y": 0, "w": 1, "h": 1}]},
+            {"id": 2, "name": "health", "group": "g", "tags": ["energy"], "non-blockable": False, "pickable": True, "colpf3": False, "animation_speed": 0, "frames": [{"x": 2, "y": 0, "w": 2, "h": 1}]},
+            {"id": 3, "name": "gem", "group": "g", "tags": ["ammo"], "non-blockable": True, "pickable": True, "colpf3": False, "animation_speed": 0, "frames": [{"x": 3, "y": 0, "w": 1, "h": 2}]},
+            {"id": 4, "name": "decor", "group": "g", "tags": [], "non-blockable": True, "pickable": False, "colpf3": False, "animation_speed": 0, "frames": [{"x": 4, "y": 0, "w": 1, "h": 1}]},
+        ],
+        "rooms": [
+            {
+                "id": 1,
+                "name": "R_AMT",
+                "pos": [0, 0],
+                "row_groups": ["g"],
+                # Placed out of runtime order intentionally: blockable first, NB second
+                "placed": [
+                    {"object": 2, "x": 2, "y": 4, "amount": 25},              # BL #1 (single, amt=25)
+                    {"object": 2, "x": 10, "y": 4, "repeat-xy": [2, 2], "amount": 255},  # BL #2 (rep + amt=255)
+                    {"object": 2, "x": 20, "y": 4, "amount": 0},              # BL #3 (amt=0 -> no bit 6)
+                    {"object": 1, "x": 0, "y": 23, "repeat-x": 5},            # BL #4 (non-pick rep)
+                    {"object": 4, "x": 5, "y": 10},                           # NB #1 (same anchor as gem below, no amt)
+                    {"object": 3, "x": 5, "y": 10, "amount": 1},              # NB #2 (amt=1 -> reordered BEFORE BL!)
+                ],
+            },
+            {
+                "id": 2,
+                "name": "R_NOAMT",
+                "pos": [1, 0],
+                "row_groups": ["g"],
+                "placed": [
+                    {"object": 2, "x": 2, "y": 4},
+                    {"object": 2, "x": 10, "y": 4, "repeat-xy": [2, 2]},
+                    {"object": 2, "x": 20, "y": 4},
+                    {"object": 1, "x": 0, "y": 23, "repeat-x": 5},
+                    {"object": 4, "x": 5, "y": 10},
+                    {"object": 3, "x": 5, "y": 10},
+                ],
+            },
+            {
+                "id": 3,
+                "name": "R_EMPTY",
+                "pos": [2, 0],
+                "row_groups": ["g"],
+                "placed": [],
+            },
+        ],
+        "teleports": [],
+        "start": {"room": 1, "x": 0, "y": 0},
+    }
+
+    yf = proj_dir / "rooms.yaml"
+    yf.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    gen_dir = tmp_path / "gen_out"
+    res = compile_rooms(yf, out_dir=gen_dir)
+
+    # 1. Verify byte-cost invariance: R_NOAMT has 0 amount bytes, R_AMT adds exact 3 amount bytes
+    st1 = next(rs for rs in res.report.room_stats if rs.room_id == 1)
+    st2 = next(rs for rs in res.report.room_stats if rs.room_id == 2)
+    assert st2.amount_entries == 0 and st2.amount_bytes == 0
+    assert st1.amount_entries == 3 and st1.amount_bytes == 3
+    assert st1.instance_bytes == st2.instance_bytes + 3
+    assert res.report.total_amount_bytes == 3
+
+    # 2. Verify inst_amount plane order follows NB-first runtime reordering:
+    #    [NB gem(5,10,amt=1), BL health(2,4,amt=25), BL health(10,4,rep=2x2,amt=255)]
+    asm_img = parse_generated_asm(gen_dir)
+    n = asm_img.read_id_byte("room_inst_count", 1)
+    r = asm_img.read_id_byte("room_rep_count", 1)
+    base = asm_img.read_id_ptr("room_inst_lo", "room_inst_hi", 1)
+    yf_bytes = [asm_img.memory[base + 2 * n + i] for i in range(n)]
+    amt_flags = [bool(b & asm_img.equates["INST_FLAG_AMOUNT"]) for b in yf_bytes]
+    assert amt_flags == [False, True, True, True, False, False]  # decor(F), gem(T), health25(T), health255(T), health0(F), brick(F)
+    amt_plane = list(asm_img.memory[base + 3 * n + 2 * r : base + 3 * n + 2 * r + 3])
+    assert amt_plane == [1, 25, 255]
+
+    # 3. Compiler validation errors on invalid amount / non-pickable amount
+    for mut in (
+        lambda d: d["rooms"][0]["placed"][3].__setitem__("amount", 10),   # non-pickable object 1
+        lambda d: d["rooms"][0]["placed"][0].__setitem__("amount", -1),
+        lambda d: d["rooms"][0]["placed"][0].__setitem__("amount", 256),
+    ):
+        bd = yaml.safe_load(yf.read_text(encoding="utf-8"))
+        mut(bd)
+        by = proj_dir / "bad_amt.yaml"
+        by.write_text(yaml.safe_dump(bd, sort_keys=False), encoding="utf-8")
+        with pytest.raises(RoomCompileError):
+            compile_rooms(by, out_dir=tmp_path / "bad_amt_out")
+
+    # 4. py65 verification: room_draw invariance + room_get_pickable_amount vs Python model
+    mads = Path(os.environ.get("MADS", str(DEFAULT_MADS)))
+    if not mads.exists() and shutil.which("mads"):
+        mads = Path(shutil.which("mads") or "mads")
+    if not mads.exists():
+        pytest.skip("MADS assembler not found")
+
+    harness = tmp_path / "harness.asm"
+    harness.write_text(
+        "\n".join(
+            [
+                f"    icl '{(REPO_ROOT / 'hardware.asm').as_posix()}'",
+                f"    icl '{(REPO_ROOT / 'colors.asm').as_posix()}'",
+                f"    icl '{(REPO_ROOT / 'zeropage.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'rooms_defs.asm').as_posix()}'",
+                "SCREEN_VRAM     = $3000",
+                "STATUS_LINE_VRAM = $33C0",
+                "ROOM_DLIST_LEN  = 36",
+                "room_dlist      = $3440",
+                "cur_row_style   = $3468",
+                "room_dli_style  = $3480",
+                "room_dli_count  = $3498",
+                "cur_room_id     = $3499",
+                "room_block_map  = $3700",
+                "room_ladder_map = $3778",
+                "status_font     = $6400",
+                "    org $2000",
+                "main_stub rts",
+                f"    icl '{(REPO_ROOT / 'engine/room.asm').as_posix()}'",
+                "ROOMS_ALIGN_CHARSETS = 1",
+                "    org $6000",
+                f"    icl '{(gen_dir / 'charsets.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'styles.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'objects.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'rooms.asm').as_posix()}'",
+                "    org $02E0",
+                "    .word main_stub",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    xex_out = tmp_path / "harness.xex"
+    lab_out = tmp_path / "harness.lab"
+    proc = subprocess.run([str(mads), str(harness), f"-o:{xex_out}", f"-t:{lab_out}"], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"MADS failed:\n{proc.stdout}\n{proc.stderr}"
+
+    mem = bytearray(65536)
+    data = xex_out.read_bytes()
+    assert data[:2] == b"\xff\xff"
+    idx = 2
+    while idx < len(data):
+        if idx + 2 <= len(data) and data[idx : idx + 2] == b"\xff\xff":
+            idx += 2
+            if idx == len(data):
+                break
+        s = data[idx] | (data[idx + 1] << 8)
+        e = data[idx + 2] | (data[idx + 3] << 8)
+        idx += 4
+        sz = e - s + 1
+        mem[s : e + 1] = data[idx : idx + sz]
+        idx += sz
+
+    labels: dict[str, int] = {}
+    pat = re.compile(r"^[0-9a-fA-F]{2}\t([0-9a-fA-F]{4})\t([A-Za-z0-9_.\@?]+)")
+    for line in lab_out.read_text(encoding="utf-8").splitlines():
+        m = pat.match(line.strip())
+        if m:
+            labels[m.group(2).upper()] = int(m.group(1), 16)
+
+    mpu = MPU(memory=mem)
+    mpu.reset()
+
+    def _call(addr: int, *, x: int = 0, a: int = 0, y: int = 0) -> None:
+        trap = 0x0500
+        mpu.memory[trap] = 0x00
+        ret = trap - 1
+        mpu.memory[0x01FF] = (ret >> 8) & 0xFF
+        mpu.memory[0x01FE] = ret & 0xFF
+        mpu.sp = 0xFD
+        mpu.x = x
+        mpu.a = a
+        mpu.y = y
+        mpu.pc = addr
+        for _ in range(100_000):
+            if mpu.pc == trap:
+                return
+            mpu.step()
+        raise AssertionError(f"Timeout calling ${addr:04X}")
+
+    # room_draw produces identical VRAM/block/ladder maps for Room 1 (with amounts) and Room 2 (no amounts)
+    vram_addr = labels["SCREEN_VRAM"]
+    blk_addr = labels["ROOM_BLOCK_MAP"]
+    lad_addr = labels["ROOM_LADDER_MAP"]
+    _call(labels["ROOM_DRAW"], x=1)
+    snap_r1 = (
+        bytes(mem[vram_addr : vram_addr + 960]),
+        bytes(mem[blk_addr : blk_addr + 120]),
+        bytes(mem[lad_addr : lad_addr + 120]),
+    )
+    _call(labels["ROOM_DRAW"], x=2)
+    snap_r2 = (
+        bytes(mem[vram_addr : vram_addr + 960]),
+        bytes(mem[blk_addr : blk_addr + 120]),
+        bytes(mem[lad_addr : lad_addr + 120]),
+    )
+    assert snap_r1 == snap_r2
+
+    # Build Python reference anchor->amount lookup model from doc
+    obj_wh = {o["id"]: (o["frames"][0]["w"], o["frames"][0]["h"]) for o in doc["objects"]}
+    expected_amounts: dict[tuple[int, int, int], int] = {}
+    for rm in doc["rooms"]:
+        for inst in rm["placed"]:
+            amt = inst.get("amount", 0)
+            if amt > 0:
+                ow, oh = obj_wh[inst["object"]]
+                rw, rh = 1, 1
+                if "repeat-xy" in inst:
+                    rw, rh = inst["repeat-xy"]
+                elif "repeat-x" in inst:
+                    rw = inst["repeat-x"]
+                elif "repeat-y" in inst:
+                    rh = inst["repeat-y"]
+                for ry_i in range(rh):
+                    for rx_i in range(rw):
+                        expected_amounts[(rm["id"], inst["x"] + rx_i * ow, inst["y"] + ry_i * oh)] = amt
+
+    # Probe every cell in Room 1, Room 2, Room 3, plus room_id=0
+    lookup_addr = labels["ROOM_GET_PICKABLE_AMOUNT"]
+    for rid in (1, 2, 3):
+        for y_cell in range(ROOM_HEIGHT):
+            for x_cell in range(ROOM_WIDTH):
+                _call(lookup_addr, x=rid, a=x_cell, y=y_cell)
+                exp = expected_amounts.get((rid, x_cell, y_cell), 0)
+                assert mpu.a == exp, f"Mismatch at room={rid}, ({x_cell},{y_cell}): got {mpu.a}, expected {exp}"
+                assert ((mpu.p & 0x02) != 0) == (exp == 0)
+                assert ((mpu.p & 0x01) != 0) == (exp > 0)
+
+    _call(lookup_addr, x=0, a=5, y=10)
+    assert mpu.a == 0 and (mpu.p & 0x02) != 0 and (mpu.p & 0x01) == 0
+
