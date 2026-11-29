@@ -953,6 +953,12 @@ def compile_project(
                 "ANIM_FRAMES_SPEED_ZERO",
                 f"Object '{oname}' (ID {oid}) has {len(parsed_frames)} frames with animation_speed=0 (unused).",
             )
+        if pick and len(parsed_frames) >= 2 and anim_speed > 0:
+            raise RoomCompileError(
+                f"Object '{oname}' (ID {oid}) is both pickable and animated "
+                f"({len(parsed_frames)} frames @ speed={anim_speed}); animated pickables are rejected "
+                "because anim_* tracks per-object charset slots rather than per-instance state."
+            )
         if anim_speed == 0 and any(f.duration > 0 for f in parsed_frames):
             warn(
                 "ANIM_FRAME_DURATION_SPEED_ZERO",
@@ -2162,6 +2168,8 @@ def compile_project(
     source_label = yaml_path.as_posix()
     obj_max_id = max((o.id for o in objects), default=0)
     room_max_id = max((r.id for r in rooms), default=0)
+    max_obj_cells = max((o.w * o.h for o in objects), default=1)
+    max_pickable_cells = max((o.w * o.h for o in objects if o.pickable), default=1)
     tag_plane_count = (len(tags) + 7) // 8
 
     section_bytes: dict[str, int] = {}
@@ -2186,6 +2194,8 @@ def compile_project(
             f"ROOM_MAX_ID             = {room_max_id}",
             f"OBJ_COUNT               = {len(objects)}",
             f"OBJ_MAX_ID              = {obj_max_id}",
+            f"MAX_OBJ_CELLS           = {max_obj_cells}",
+            f"MAX_PICKABLE_CELLS      = {max_pickable_cells}",
             f"GROUP_COUNT             = {len(groups)}",
             f"STYLE_COUNT             = {len(styles)}",
             f"TAG_COUNT               = {len(tags)}",

@@ -30,6 +30,30 @@ room_cur_pick_idx       = $33EE     ; Fallback for standalone test harnesses
     .ifndef pickup_collected_bits
 pickup_collected_bits   = $349A     ; Fallback for standalone test harnesses
     .endif
+    .ifndef RECT_REPAIR_BUF_CAP
+        .ifdef MAX_OBJ_CELLS
+            .if MAX_OBJ_CELLS > 0
+RECT_REPAIR_BUF_CAP     = MAX_OBJ_CELLS
+            .else
+RECT_REPAIR_BUF_CAP     = 1
+            .endif
+        .else
+RECT_REPAIR_BUF_CAP     = 255       ; Fallback for standalone test harnesses
+        .endif
+    .endif
+    .ifndef rect_x
+rect_x                  = $3580     ; Fallback for standalone test harnesses
+rect_y                  = $3581
+rect_w                  = $3582
+rect_h                  = $3583
+rect_x2                 = $3584
+rect_y2                 = $3585
+rect_mode               = $3586
+rect_col_lo             = $3587
+rect_col_hi             = $3588
+rect_buf_row            = $3589
+rect_repair_buf         = $358A
+    .endif
 
 ROOM_BLOCK_ROW_BYTES    = 5         ; 40 cells = 5 bytes/row (MSB = leftmost cell in group of 8)
 ROOM_BLOCK_MAP_SIZE     = ROOM_HEIGHT * ROOM_BLOCK_ROW_BYTES ; 120 bytes
@@ -732,12 +756,12 @@ col_bit_mask
 ; Input:
 ;   X = room ID (1..ROOM_MAX_ID)
 ; Uses:
-;   Zero page $B0..$CE (see zeropage.asm)
+;   Zero page $B0..$CE (see zeropage.asm), rect_mode = $00
 ; Notes:
 ;   - Clears SCREEN_VRAM, room_block_map, and room_ladder_map to 0.
-;   - Draws instances in stored order (non-blockable first, then blockable).
-;   - Expands repeat-x / repeat-y / repeat-xy in steps of (obj_w, obj_h).
-;   - Cell code 0 is transparent and never overwrites VRAM or sets blocking bits.
+;   - Shares _room_render_core with room_redraw_rect (factoring avoids
+;     duplicating instance decoding, z-order, repeats, and pickable skipping,
+;     while rect_mode=$00 keeps the unclipped full-draw inner loop fast).
 ; ------------------------------------------------------------------------------
 .proc room_draw
     txa
@@ -745,9 +769,316 @@ col_bit_mask
     jsr clear_screen_vram
     jsr clear_room_block_map
     jsr clear_room_ladder_map
+    lda #0
+    sta rect_mode               ; Full-screen unclipped mode ($00)
     pla
     tax                         ; X = room_id
+    jmp _room_render_core       ; Shared instance iteration core
+.endp
 
+; ------------------------------------------------------------------------------
+; room_redraw_rect — Repairs a single cell rectangle [rect_x..rect_x+rect_w-1] x
+;                    [rect_y..rect_y+rect_h-1] in place WITHOUT display blanking
+;                    or touching DLIST/DLI/VBI/DMACTL/NMIEN/zp_anim_active.
+; Inputs:
+;   X = room ID (1..ROOM_MAX_ID)
+;   rect_x (0..39), rect_y (0..23), rect_w (1..40), rect_h (1..24)
+;   (rect_w * rect_h <= RECT_REPAIR_BUF_CAP <= 255)
+; Outputs:
+;   - Composes exact final cell codes in rect_repair_buf (zero intermediate
+;     VRAM states), updates room_block_map & room_ladder_map inside the rect
+;     only, then copies rect_repair_buf into SCREEN_VRAM in one tight pass.
+;   - Cells & map bits outside the rectangle are never written.
+; Clobbers: A, X, Y, zp_room_* ($B0..$CE), rect_x2, rect_y2, rect_mode,
+;           rect_col_lo, rect_col_hi, rect_buf_row, rect_repair_buf
+; ------------------------------------------------------------------------------
+.proc room_redraw_rect
+    txa                         ; 2  (2)
+    pha                         ; 3  (5)  Save room_id on stack
+
+    ; 1. Compute exclusive clip bounds: rect_x2 = rect_x + rect_w, rect_y2 = rect_y + rect_h
+    lda rect_x                  ; 4  (9)
+    clc                         ; 2  (11)
+    adc rect_w                  ; 4  (15)
+    sta rect_x2                 ; 4  (19)
+    lda rect_y                  ; 4  (23)
+    clc                         ; 2  (25)
+    adc rect_h                  ; 4  (29)
+    sta rect_y2                 ; 4  (33)
+
+    ; 2. Compute buf_len = rect_w * rect_h (<= 255) and zero rect_repair_buf[0..buf_len-1]
+    lda #0                      ; 2  (35)
+    ldy rect_h                  ; 4  (39)
+@mul_len
+    clc                         ; 2
+    adc rect_w                  ; 4
+    dey                         ; 2
+    bne @mul_len                ; 2/3 (11 cyc/row)
+    sta rect_buf_row            ; 4  Total cells in rect (1..255)
+    lda #0                      ; 2
+    tax                         ; 2
+@clr_buf
+    sta rect_repair_buf,x       ; 5
+    inx                         ; 2
+    cpx rect_buf_row            ; 4
+    bne @clr_buf                ; 2/3 (14 cyc/cell)
+
+    ; 3. Clear ONLY the rectangle's bits in room_block_map & room_ladder_map
+    lda rect_y                  ; 4
+    sta zp_room_draw_y          ; 3
+@clr_map_row
+    ldx zp_room_draw_y          ; 3
+    lda block_row_off,x         ; 4
+    sta zp_room_blk_row         ; 3
+    ldx rect_x                  ; 4  X = col (rect_x .. rect_x2 - 1)
+@clr_map_col
+    lda zp_room_blk_row         ; 3
+    clc                         ; 2
+    adc col_byte_off,x          ; 4
+    tay                         ; 2  Y = map byte index
+    lda col_bit_mask,x          ; 4
+    eor #$FF                    ; 2  Invert mask to clear single cell bit
+    sta zp_room_col_save        ; 3
+    and room_block_map,y        ; 4
+    sta room_block_map,y        ; 5
+    lda zp_room_col_save        ; 3
+    and room_ladder_map,y       ; 4
+    sta room_ladder_map,y       ; 5
+    inx                         ; 2
+    cpx rect_x2                 ; 4
+    bcc @clr_map_col            ; 2/3 (~48 cyc/cell)
+    inc zp_room_draw_y          ; 5
+    lda zp_room_draw_y          ; 3
+    cmp rect_y2                 ; 4
+    bcc @clr_map_row            ; 2/3
+
+    ; 4. Run shared instance core in clipped scratch-buffer mode ($80)
+    lda #$80                    ; 2
+    sta rect_mode               ; 4
+    pla                         ; 4  Restore room_id
+    tax                         ; 2
+    jsr _room_render_core       ; 6+ Compose rect_repair_buf & rebuild rect map bits
+
+    ; 5. Copy finished rect_repair_buf into SCREEN_VRAM in one tight pass (no flicker)
+    lda rect_y                  ; 4
+    sta zp_room_draw_y          ; 3
+    ldx #0                      ; 2  X = linear buffer index (0..rect_w*rect_h-1)
+@blit_row
+    ldy zp_room_draw_y          ; 3
+    clc                         ; 2
+    lda screen_row_lo,y         ; 4
+    adc rect_x                  ; 4
+    sta zp_room_scr_ptr         ; 3
+    lda screen_row_hi,y         ; 4
+    adc #0                      ; 2
+    sta zp_room_scr_ptr+1       ; 3
+    ldy #0                      ; 2  Y = col offset within rect (0..rect_w-1)
+@blit_col
+    lda rect_repair_buf,x       ; 4
+    sta (zp_room_scr_ptr),y     ; 6
+    inx                         ; 2
+    iny                         ; 2
+    cpy rect_w                  ; 4
+    bcc @blit_col               ; 2/3 (21 cyc/cell)
+    inc zp_room_draw_y          ; 5
+    lda zp_room_draw_y          ; 3
+    cmp rect_y2                 ; 4
+    bcc @blit_row               ; 2/3
+    rts                         ; 6
+.endp
+
+; ------------------------------------------------------------------------------
+; _room_stamp_clipped — Clips current copy (zp_room_cur_x/y, zp_room_obj_w/h)
+;                       against [rect_x,rect_x2) x [rect_y,rect_y2) and stamps
+;                       non-zero cells into rect_repair_buf + block/ladder maps.
+; Fast-rejects non-overlapping copies in 10..42 cycles.
+; Preserves: zp_room_inst_*, zp_room_rep_*, zp_room_obj_id/w/h/nb,
+;            zp_room_base_x, zp_room_cur_x, zp_room_cur_y, pickup_*
+; ------------------------------------------------------------------------------
+.proc _room_stamp_clipped
+    ; Fast horizontal reject: cur_x >= rect_x2 OR cur_x + obj_w <= rect_x
+    lda zp_room_cur_x           ; 3  (3)
+    cmp rect_x2                 ; 4  (7)
+    bcs @early_ret              ; 2/3(10) Right of clip window -> skip
+    clc                         ; 2  (11)
+    adc zp_room_obj_w           ; 3  (14) A = copy_x2
+    cmp rect_x                  ; 4  (18)
+    beq @early_ret              ; 2/3(21) Touching left edge only -> skip
+    bcc @early_ret              ; 2/3(23) Left of clip window -> skip
+    cmp rect_x2                 ; 4  (26)
+    bcc @x2_min_ok              ; 2/3(29)
+    lda rect_x2                 ; 4  (32) A = min(copy_x2, rect_x2)
+@x2_min_ok
+    sec                         ; 2  (34)
+    sbc zp_room_cur_x           ; 3  (37)
+    sec                         ; 2  (39)
+    sbc #1                      ; 2  (41)
+    sta rect_col_hi             ; 4  (45) Inclusive object-local end col (0..obj_w-1)
+
+    ; Fast vertical reject: cur_y >= rect_y2 OR cur_y + obj_h <= rect_y
+    lda zp_room_cur_y           ; 3
+    cmp rect_y2                 ; 4
+    bcs @early_ret              ; 2/3 Below clip window -> skip
+    clc                         ; 2
+    adc zp_room_obj_h           ; 3  A = copy_y2
+    cmp rect_y                  ; 4
+    beq @early_ret              ; 2/3 Above clip window -> skip
+    bcc @early_ret              ; 2/3
+    cmp rect_y2                 ; 4
+    bcc @y2_min_ok              ; 2/3
+    lda rect_y2                 ; 4  A = min(copy_y2, rect_y2)
+    jmp @y2_min_ok              ; 3
+@early_ret
+    rts                         ; 6  Early reject return
+@y2_min_ok
+    pha                         ; 3  Stack: [min_y2]
+
+    ; Compute dx_lo = max(0, rect_x - cur_x)
+    lda rect_x                  ; 4
+    sec                         ; 2
+    sbc zp_room_cur_x           ; 3
+    bcs @dx_lo_ok               ; 2/3
+    lda #0                      ; 2
+@dx_lo_ok
+    sta rect_col_lo             ; 4  Inclusive object-local start col (0..rect_col_hi)
+
+    ; Compute dy_lo = max(0, rect_y - cur_y), draw_y = cur_y + dy_lo, row_cnt = min_y2 - draw_y
+    lda rect_y                  ; 4
+    sec                         ; 2
+    sbc zp_room_cur_y           ; 3
+    bcs @dy_lo_ok               ; 2/3
+    lda #0                      ; 2
+@dy_lo_ok
+    tay                         ; 2  Y = dy_lo (0..obj_h-1)
+    clc                         ; 2
+    adc zp_room_cur_y           ; 3
+    sta zp_room_draw_y          ; 3  First clipped screen row (rect_y..rect_y2-1)
+    pla                         ; 4  A = min_y2
+    sec                         ; 2
+    sbc zp_room_draw_y          ; 3
+    sta zp_room_row_cnt         ; 3  Clipped row count (>= 1)
+
+    ; Advance zp_room_obj_ptr to obj_data[obj_id] + dy_lo * obj_w
+    ldx zp_room_obj_id          ; 3
+    lda obj_data_lo,x           ; 4
+    sta zp_room_obj_ptr         ; 3
+    lda obj_data_hi,x           ; 4
+    sta zp_room_obj_ptr+1       ; 3
+    cpy #0                      ; 2
+    beq @obj_ptr_ready          ; 2/3
+@adv_obj_ptr
+    clc                         ; 2
+    lda zp_room_obj_ptr         ; 3
+    adc zp_room_obj_w           ; 3
+    sta zp_room_obj_ptr         ; 3
+    lda zp_room_obj_ptr+1       ; 3
+    adc #0                      ; 2
+    sta zp_room_obj_ptr+1       ; 3
+    dey                         ; 2
+    bne @adv_obj_ptr            ; 2/3
+@obj_ptr_ready
+
+    ; Compute rect_buf_row = (zp_room_draw_y - rect_y) * rect_w
+    lda zp_room_draw_y          ; 3
+    sec                         ; 2
+    sbc rect_y                  ; 4
+    tay                         ; 2
+    lda #0                      ; 2
+    cpy #0                      ; 2
+    beq @buf_row_ready          ; 2/3
+@mul_buf_row
+    clc                         ; 2
+    adc rect_w                  ; 4
+    dey                         ; 2
+    bne @mul_buf_row            ; 2/3
+@buf_row_ready
+    sta rect_buf_row            ; 4
+
+@clip_row_loop
+    ldx zp_room_draw_y          ; 3
+    lda block_row_off,x         ; 4
+    sta zp_room_blk_row         ; 3
+    ldy rect_col_hi             ; 4  Y = object-local col dx (rect_col_hi down to rect_col_lo)
+@clip_col_loop
+    lda (zp_room_obj_ptr),y     ; 5
+    beq @clip_skip              ; 2/3 Code 0 is transparent
+    pha                         ; 3  Stack: [cell_code]
+    sty zp_room_col_save        ; 3  Save object-local col Y
+    tya                         ; 2
+    clc                         ; 2
+    adc zp_room_cur_x           ; 3
+    tay                         ; 2  Y = screen_col (rect_x..rect_x2-1)
+    sec                         ; 2
+    sbc rect_x                  ; 4  A = screen_col - rect_x (0..rect_w-1)
+    clc                         ; 2
+    adc rect_buf_row            ; 4  A = linear offset in rect_repair_buf
+    tax                         ; 2
+    pla                         ; 4  A = cell_code
+    sta rect_repair_buf,x       ; 5  Store composed cell code into scratch buffer
+
+    lda zp_room_obj_nb          ; 3
+    bmi @clip_mark_lad          ; 2/3 Bit 7 set -> ladder
+    and #OBJ_FLAG_NON_BLOCKABLE ; 2
+    bne @clip_after_map         ; 2/3 Non-blockable non-ladder -> no map bit
+
+    ; Mark room_block_map for (col=Y, row=zp_room_draw_y)
+    tya                         ; 2
+    tax                         ; 2  X = screen_col
+    lda zp_room_blk_row         ; 3
+    clc                         ; 2
+    adc col_byte_off,x          ; 4
+    tay                         ; 2
+    lda room_block_map,y        ; 4
+    ora col_bit_mask,x          ; 4
+    sta room_block_map,y        ; 5
+    jmp @clip_after_map         ; 3
+
+@clip_mark_lad
+    tya                         ; 2
+    tax                         ; 2  X = screen_col
+    lda zp_room_blk_row         ; 3
+    clc                         ; 2
+    adc col_byte_off,x          ; 4
+    tay                         ; 2
+    lda room_ladder_map,y       ; 4
+    ora col_bit_mask,x          ; 4
+    sta room_ladder_map,y       ; 5
+
+@clip_after_map
+    ldy zp_room_col_save        ; 3  Restore object-local col Y
+@clip_skip
+    cpy rect_col_lo             ; 4  Finished lowest clipped col?
+    beq @clip_row_next          ; 2/3
+    dey                         ; 2
+    jmp @clip_col_loop          ; 3
+
+@clip_row_next
+    dec zp_room_row_cnt         ; 5
+    beq @ret                    ; 2/3
+    clc                         ; 2
+    lda zp_room_obj_ptr         ; 3
+    adc zp_room_obj_w           ; 3
+    sta zp_room_obj_ptr         ; 3
+    lda zp_room_obj_ptr+1       ; 3
+    adc #0                      ; 2
+    sta zp_room_obj_ptr+1       ; 3
+    lda rect_buf_row            ; 4
+    clc                         ; 2
+    adc rect_w                  ; 4
+    sta rect_buf_row            ; 4
+    inc zp_room_draw_y          ; 5
+    jmp @clip_row_loop          ; 3
+@ret
+    rts                         ; 6
+.endp
+
+; ------------------------------------------------------------------------------
+; _room_render_core — Shared room instance iteration core for room_draw
+;                     (rect_mode == $00) and room_redraw_rect (rect_mode == $80)
+; Input:
+;   X = room ID (1..ROOM_MAX_ID), rect_mode configured by caller
+; ------------------------------------------------------------------------------
+.proc _room_render_core
     jsr _room_init_inst_ptrs
     bne @inst_loop
     rts                         ; Empty room (N == 0)
@@ -812,6 +1143,30 @@ col_bit_mask
     sta zp_room_rep_h_cnt
 
 @rep_y_loop
+    ; Clipped-mode fast vertical instance/row rejection (non-pickables only, so
+    ; room_cur_pick_idx is never skipped for pickables)
+    bit rect_mode               ; 4  Bit 7 set -> clipped rect repair
+    bpl @rep_y_enter            ; 2/3
+    bit zp_room_obj_nb          ; 3  V = ROOM_OBJ_FLAG_PICKABLE
+    bvs @rep_y_enter            ; 2/3 Pickable must visit every copy to advance cursor
+    lda zp_room_base_x          ; 3
+    cmp rect_x2                 ; 4  Entire repeat-x span right of rect?
+    bcs @skip_inst              ; 2/3 Yes -> skip whole instance
+    lda zp_room_cur_y           ; 3
+    cmp rect_y2                 ; 4  This row and all lower repeat-y rows below rect?
+    bcs @skip_inst              ; 2/3 Yes -> exit repeat-y loop early
+    clc                         ; 2
+    adc zp_room_obj_h           ; 3
+    cmp rect_y                  ; 4  Whole repeat-x row above rect?
+    beq @skip_row               ; 2/3 Yes -> skip entire horizontal repeat row
+    bcc @skip_row               ; 2/3
+    bcs @rep_y_enter            ; 3  Unconditional (C=1)
+@skip_inst
+    jmp @rep_y_done             ; 3
+@skip_row
+    jmp @rep_x_done             ; 3
+
+@rep_y_enter
     lda zp_room_base_x
     sta zp_room_cur_x
     lda zp_room_rep_w_tot
@@ -819,11 +1174,16 @@ col_bit_mask
 
 @rep_x_loop
     bit zp_room_obj_nb
-    bvc @do_stamp_draw
+    bvc @chk_clip_mode
     ldx room_cur_pick_idx
     inc room_cur_pick_idx
     jsr pickup_is_collected
-    bcc @do_stamp_draw
+    bcc @chk_clip_mode
+    jmp @stamp_done
+@chk_clip_mode
+    bit rect_mode               ; Bit 7 set -> clipped repair into rect_repair_buf
+    bpl @do_stamp_draw
+    jsr _room_stamp_clipped
     jmp @stamp_done
 @do_stamp_draw
     ldx zp_room_obj_id

@@ -103,10 +103,33 @@ ANIM_RAM_END            = anim_copy_count + 1
     .else
 ANIM_RAM_END            = anim_slot_cur + ANIM_SLOT_CAP
     .endif
+
+; --- Local Rectangle Repair Scratch & Buffer (ANIM_RAM_END+, below room_block_map=$3700) ---
+    .if MAX_OBJ_CELLS > 0
+RECT_REPAIR_BUF_CAP     = MAX_OBJ_CELLS
+    .else
+RECT_REPAIR_BUF_CAP     = 1
+    .endif
+    .if RECT_REPAIR_BUF_CAP > 255
+        .error "RECT_REPAIR_BUF_CAP exceeds 255 bytes!"
+    .endif
+rect_x                  = ANIM_RAM_END + 0  ; 1 B: clip window left col (0..39)
+rect_y                  = ANIM_RAM_END + 1  ; 1 B: clip window top row (0..23)
+rect_w                  = ANIM_RAM_END + 2  ; 1 B: clip window width in cells (1..40)
+rect_h                  = ANIM_RAM_END + 3  ; 1 B: clip window height in cells (1..24)
+rect_x2                 = ANIM_RAM_END + 4  ; 1 B: clip window exclusive right col (1..40)
+rect_y2                 = ANIM_RAM_END + 5  ; 1 B: clip window exclusive bottom row (1..24)
+rect_mode               = ANIM_RAM_END + 6  ; 1 B: $00=full room_draw, $80=clipped rect_repair_buf
+rect_col_lo             = ANIM_RAM_END + 7  ; 1 B: clipped object-local start col (0..obj_w-1)
+rect_col_hi             = ANIM_RAM_END + 8  ; 1 B: clipped object-local end col (0..obj_w-1)
+rect_buf_row            = ANIM_RAM_END + 9  ; 1 B: current row offset inside rect_repair_buf
+rect_repair_buf         = ANIM_RAM_END + 10 ; RECT_REPAIR_BUF_CAP B: composed cell values
+RECT_REPAIR_RAM_END     = rect_repair_buf + RECT_REPAIR_BUF_CAP
+
 room_block_map          = $3700                             ; 120 B ($3700..$3777): 40x24 cell blocking bitmap
 room_ladder_map         = $3778                             ; 120 B ($3778..$37EF): 40x24 cell ladder bitmap
-    .if ANIM_RAM_END > room_block_map
-        .error "Animation state RAM overflows into room_block_map ($3700)!"
+    .if RECT_REPAIR_RAM_END > room_block_map
+        .error "Animation + rect repair RAM overflows into room_block_map ($3700)!"
     .endif
 
 PMG_BASE                = $3800     ; 2 KB PMG single-line buffer ($3800..$3FFF)

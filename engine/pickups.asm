@@ -157,13 +157,51 @@ HAZARD_TICK_FRAMES      = 4         ; Continuous COLPF3 collision frames per dam
 .endp
 
 ; ------------------------------------------------------------------------------
+; pickup_repair_rect — Derives cell rectangle (col, row, w, h) for global
+;                      pickable X and repairs it in place via room_redraw_rect
+; Input:
+;   X = global pickable index (0..PICKUP_COUNT-1), cur_room_id = active room
+; Clobbers: A, X, Y, zp_room_* ($B0..$CE), rect_*
+; Preserves: pickup_hx1..pickup_tmp
+; ------------------------------------------------------------------------------
+.proc pickup_repair_rect
+    lda pickup_x1,x                 ; 4  (4)
+    lsr                             ; 2  (6)
+    lsr                             ; 2  (8)  col = x1 / 4
+    sta rect_x                      ; 4  (12)
+    lda pickup_x2,x                 ; 4  (16)
+    lsr                             ; 2  (18)
+    lsr                             ; 2  (20) col_end = x2 / 4
+    sec                             ; 2  (22) Explicit SEC before SBC
+    sbc rect_x                      ; 4  (26) w = col_end - col
+    sta rect_w                      ; 4  (30)
+
+    lda pickup_y1,x                 ; 4  (34)
+    lsr                             ; 2  (36)
+    lsr                             ; 2  (38)
+    lsr                             ; 2  (40) row = y1 / 8
+    sta rect_y                      ; 4  (44)
+    lda pickup_y2,x                 ; 4  (48)
+    lsr                             ; 2  (50)
+    lsr                             ; 2  (52)
+    lsr                             ; 2  (54) row_end = y2 / 8
+    sec                             ; 2  (56) Explicit SEC before SBC
+    sbc rect_y                      ; 4  (60) h = row_end - row
+    sta rect_h                      ; 4  (64)
+
+    ldx cur_room_id                 ; 4  (68)
+    jmp room_redraw_rect            ; 3+ (71) Tail call: local flicker-free repair
+.endp
+
+; ------------------------------------------------------------------------------
 ; pickups_update — Checks all uncollected pickables in cur_room_id against hero
-; Marks touched pickables permanently collected and applies energy/ammo rewards.
-; Caller (game_update) redraws current room and clears HITCLR when pickup_took_flag != 0.
+; Marks touched pickables permanently collected, applies energy/ammo rewards,
+; and repairs each collected copy's cell rectangle in place (zero display blank).
+; Caller (game_update) resets hazard_timer and writes HITCLR when pickup_took_flag != 0.
 ; Outputs:
 ;   pickup_took_flag = 1 if >= 1 item collected this frame, else 0
 ;   A = pickup_took_flag (Z = 0 iff any collected)
-; Clobbers: A, X, Y, pickup_*, status_tmp, status_tmp2
+; Clobbers: A, X, Y, pickup_*, status_tmp, status_tmp2, zp_room_*, rect_*
 ; ------------------------------------------------------------------------------
 .proc pickups_update
     lda #0                          ; 2  (2)
@@ -195,7 +233,7 @@ HAZARD_TICK_FRAMES      = 4         ; Continuous COLPF3 collision frames per dam
     jsr pickup_mark_collected       ; 6+      Preserves X
     lda #1                          ; 2
     sta pickup_took_flag            ; 4
-    stx pickup_tmp                  ; 4       Save global pickable index across status calls
+    stx pickup_tmp                  ; 4       Save global pickable index across status/repair calls
 
     lda pickup_kind,x               ; 4
     and #PICKUP_KIND_ENERGY         ; 2
@@ -214,6 +252,8 @@ HAZARD_TICK_FRAMES      = 4         ; Continuous COLPF3 collision frames per dam
     jsr status_ammo_add             ; 6+      Clamps to HERO_AMMO_MAX (999) & redraws digits
 
 @after_apply
+    ldx pickup_tmp                  ; 4       Restore global pickable index
+    jsr pickup_repair_rect          ; 6+      Repair single collected copy in place (no DMA blank)
     ldx pickup_tmp                  ; 4       Restore X for next pickable in room
 
 @next

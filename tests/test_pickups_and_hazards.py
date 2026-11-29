@@ -838,3 +838,418 @@ def test_py65_colpf3_hazard_cadence_hitclr_pickup_priority_and_game_over(tmp_pat
     step_frame(p0=0, p1=PF_COL_PF3)
     assert omem[labels["HERO_ENERGY"]] == 0
     assert omem[labels["ZP_NEXT_STATE"]] == labels["STATE_GAME_OVER_FAILURE"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Animated-pickable compiler guard & local rectangle repair tests
+# ---------------------------------------------------------------------------
+
+
+def test_compiler_rejects_animated_pickable(tmp_path: Path) -> None:
+    """Build-time guard rejects pickable objects that are also animated."""
+    proj_dir = tmp_path / "anim_pick"
+    proj_dir.mkdir()
+    _write_synthetic_png(proj_dir / "t.png", 4, 1)
+    doc = {
+        "version": 5,
+        "tags": ["ammo"],
+        "object_groups": [
+            {
+                "name": "g",
+                "image": "t.png",
+                "pixel_mapping": [0, 1, 2, 3],
+                "palettes": [{"name": "default", "colbk": 0, "colpf0": 1, "colpf1": 2, "colpf2": 3, "colpf3": 4}],
+            }
+        ],
+        "objects": [
+            {
+                "id": 1,
+                "name": "spin_coin",
+                "group": "g",
+                "tags": ["ammo"],
+                "non-blockable": True,
+                "pickable": True,
+                "colpf3": False,
+                "animation_speed": 10,
+                "frames": [{"x": 1, "y": 0, "w": 1, "h": 1}, {"x": 2, "y": 0, "w": 1, "h": 1}],
+            }
+        ],
+        "rooms": [
+            {"id": 1, "name": "R1", "pos": [0, 0], "row_groups": ["g"], "placed": [{"object": 1, "x": 2, "y": 2, "amount": 5}]}
+        ],
+        "teleports": [],
+        "start": {"room": 1, "x": 0, "y": 0},
+    }
+    yf = proj_dir / "anim_pick.yaml"
+    yf.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    with pytest.raises(RoomCompileError, match="pickable and animated"):
+        compile_rooms(yf)
+
+
+def test_py65_rect_repair_equivalence_all_live_rooms_and_cycle_budget() -> None:
+    """For every room & pickable copy in funky_koval.xex (derived dynamically), room_redraw_rect == full room_draw."""
+    live_xex = ROOT_DIR / "funky_koval.xex"
+    live_lab = ROOT_DIR / "gen" / "main.lab"
+    assert live_xex.exists() and live_lab.exists(), "Run 'make xex' first."
+    labels = _parse_labels(live_lab)
+
+    def fresh_emu() -> tuple[MPU, bytearray]:
+        m = bytearray(65536)
+        _load_xex(live_xex, m)
+        cpu = MPU(memory=m)
+        cpu.reset()
+        return cpu, m
+
+    mpu_rect, mem_rect = fresh_emu()
+    mpu_ref, mem_ref = fresh_emu()
+
+    vram = labels["SCREEN_VRAM"]
+    bmap = labels["ROOM_BLOCK_MAP"]
+    lmap = labels["ROOM_LADDER_MAP"]
+    bits_addr = labels["PICKUP_COLLECTED_BITS"]
+    bits_cap = labels["PICKUP_BITMAP_CAP"]
+    room_max_id = labels["ROOM_MAX_ID"]
+    worst_cycles = 0
+    tested_pickables = 0
+
+    for rid in range(1, room_max_id + 1):
+        p_start = mem_rect[labels["ROOM_PICKUP_START"] + rid]
+        p_cnt = mem_rect[labels["ROOM_PICKUP_COUNT"] + rid]
+        if p_cnt == 0:
+            continue
+
+        # Reset bitmap and draw full room in mem_rect
+        for b in range(bits_cap):
+            mem_rect[bits_addr + b] = 0
+            mem_ref[bits_addr + b] = 0
+        mpu_rect.x = rid
+        run_subroutine(mpu_rect, labels["ROOM_DRAW"])
+
+        # Collect every pickable in this room sequentially via room_redraw_rect and verify byte-exact parity!
+        for p_idx in range(p_start, p_start + p_cnt):
+            tested_pickables += 1
+            col = mem_rect[labels["PICKUP_X1"] + p_idx] >> 2
+            col2 = mem_rect[labels["PICKUP_X2"] + p_idx] >> 2
+            row = mem_rect[labels["PICKUP_Y1"] + p_idx] >> 3
+            row2 = mem_rect[labels["PICKUP_Y2"] + p_idx] >> 3
+            w = col2 - col
+            h = row2 - row
+
+            # Mark collected in both emulators
+            mpu_rect.x = p_idx
+            run_subroutine(mpu_rect, labels["PICKUP_MARK_COLLECTED"])
+            mpu_ref.x = p_idx
+            run_subroutine(mpu_ref, labels["PICKUP_MARK_COLLECTED"])
+
+            # Repair ONLY [col..col2-1] x [row..row2-1] in mem_rect
+            mem_rect[labels["RECT_X"]] = col
+            mem_rect[labels["RECT_Y"]] = row
+            mem_rect[labels["RECT_W"]] = w
+            mem_rect[labels["RECT_H"]] = h
+            mpu_rect.x = rid
+            cyc = run_subroutine(mpu_rect, labels["ROOM_REDRAW_RECT"])
+            worst_cycles = max(worst_cycles, cyc)
+
+            # Fresh full room_draw in mem_ref
+            mpu_ref.x = rid
+            run_subroutine(mpu_ref, labels["ROOM_DRAW"])
+
+            assert mem_rect[vram : vram + 960] == mem_ref[vram : vram + 960], (
+                f"SCREEN_VRAM mismatch on room {rid}, pickable {p_idx} rect ({col},{row},{w},{h})"
+            )
+            assert mem_rect[bmap : bmap + 120] == mem_ref[bmap : bmap + 120], (
+                f"room_block_map mismatch on room {rid}, pickable {p_idx}"
+            )
+            assert mem_rect[lmap : lmap + 120] == mem_ref[lmap : lmap + 120], (
+                f"room_ladder_map mismatch on room {rid}, pickable {p_idx}"
+            )
+
+    assert tested_pickables == labels["PICKUP_COUNT"]
+    # Worst-case repair must fit comfortably in a single PAL frame together with hero_update (~2100 cyc)
+    assert worst_cycles < 12_000, f"room_redraw_rect worst-case cycle cost too high: {worst_cycles}"
+
+
+def test_py65_rect_repair_synthetic_edge_cases_and_no_out_of_bounds_writes(tmp_path: Path) -> None:
+    """Verify overlapping/ladder/repeat/edge-of-screen pickables, sequential collection, and zero out-of-rect writes."""
+    mads = _find_mads()
+    assert mads is not None
+
+    proj_dir = tmp_path / "rect_edges"
+    proj_dir.mkdir()
+    _write_synthetic_png(proj_dir / "t.png", 8, 2)
+
+    # Objects:
+    #  1: big_bg (NB, non-pickable) 4x4 — extends OUTSIDE pickable rect on all 4 sides
+    #  2: ladder (NB, tag=ladder) 2x4 — sits UNDER pickable to test ladder VRAM & map restoration
+    #  3: floor (blockable) 1x1
+    #  4: pick_blk (blockable, pickable, tag=energy) 2x2
+    #  5: pick_nb_a (NB, pickable, tag=ammo) 2x2 — overlaps pick_nb_b and ladder!
+    #  6: pick_nb_b (NB, pickable, tag=ammo) 1x1 — overlaps pick_nb_a, also placed at all 4 screen corners + repeat-xy
+    doc: dict[str, Any] = {
+        "version": 5,
+        "tags": ["ladder", "energy", "ammo"],
+        "object_groups": [
+            {
+                "name": "g",
+                "image": "t.png",
+                "pixel_mapping": [0, 1, 2, 3],
+                "palettes": [{"name": "default", "colbk": 0, "colpf0": 10, "colpf1": 20, "colpf2": 30, "colpf3": 40}],
+            }
+        ],
+        "objects": [
+            {"id": 1, "name": "big_bg", "group": "g", "tags": [], "non-blockable": True, "pickable": False, "colpf3": False, "animation_speed": 0, "frames": [{"x": 1, "y": 0, "w": 3, "h": 2}]},
+            {"id": 2, "name": "lad", "group": "g", "tags": ["ladder"], "non-blockable": True, "pickable": False, "colpf3": False, "animation_speed": 0, "frames": [{"x": 4, "y": 0, "w": 2, "h": 2}]},
+            {"id": 3, "name": "wall", "group": "g", "tags": [], "non-blockable": False, "pickable": False, "colpf3": False, "animation_speed": 0, "frames": [{"x": 6, "y": 0, "w": 1, "h": 1}]},
+            {"id": 4, "name": "pick_blk", "group": "g", "tags": ["energy"], "non-blockable": False, "pickable": True, "colpf3": True, "animation_speed": 0, "frames": [{"x": 1, "y": 1, "w": 2, "h": 1}]},
+            {"id": 5, "name": "pick_nb_a", "group": "g", "tags": ["ammo"], "non-blockable": True, "pickable": True, "colpf3": False, "animation_speed": 0, "frames": [{"x": 3, "y": 1, "w": 2, "h": 1}]},
+            {"id": 6, "name": "pick_nb_b", "group": "g", "tags": ["ammo"], "non-blockable": True, "pickable": True, "colpf3": True, "animation_speed": 0, "frames": [{"x": 7, "y": 0, "w": 1, "h": 1}]},
+        ],
+        "rooms": [
+            {
+                "id": 1,
+                "name": "R_EDGE",
+                "pos": [0, 0],
+                "row_groups": ["g"],
+                "placed": [
+                    # Background spanning (9..11, 9..10) — partially outside pick_blk at (10..11, 10)
+                    {"object": 1, "x": 9, "y": 9},
+                    # Ladder spanning (10..11, 10..11) — directly under pick_blk!
+                    {"object": 2, "x": 10, "y": 10},
+                    # Adjacent solid wall at (12, 10) right next to pick_blk (same map byte!)
+                    {"object": 3, "x": 12, "y": 10},
+                    # Blockable pickable at (10, 10) over big_bg + ladder, adjacent to wall
+                    {"object": 4, "x": 10, "y": 10, "amount": 20},
+                    # Overlapping NB pickables at (18, 8) and (19, 8) over ladder
+                    {"object": 2, "x": 18, "y": 8},
+                    {"object": 5, "x": 18, "y": 8, "amount": 5},
+                    {"object": 6, "x": 19, "y": 8, "amount": 7},
+                    # Repeated 2x2 NB pickables at (25, 14)
+                    {"object": 6, "x": 25, "y": 14, "repeat-xy": [2, 2], "amount": 3},
+                    # All 4 screen corners!
+                    {"object": 6, "x": 0, "y": 0, "amount": 1},
+                    {"object": 6, "x": 39, "y": 0, "amount": 1},
+                    {"object": 6, "x": 0, "y": 23, "amount": 1},
+                    {"object": 6, "x": 39, "y": 23, "amount": 1},
+                ],
+            }
+        ],
+        "teleports": [],
+        "start": {"room": 1, "x": 2, "y": 2},
+    }
+
+    yf = proj_dir / "rooms.yaml"
+    yf.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    gen_dir = proj_dir / "gen"
+    gen_dir.mkdir(exist_ok=True)
+    compile_rooms(yf, out_dir=gen_dir)
+
+    harness = proj_dir / "h.asm"
+    harness.write_text(
+        "\n".join(
+            [
+                f"    icl '{(ROOT_DIR / 'hardware.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'colors.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'zeropage.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'rooms_defs.asm').as_posix()}'",
+                "SCREEN_VRAM = $3000",
+                "STATUS_LINE_VRAM = $33C0",
+                "room_dlist = $3440",
+                "cur_row_style = $3468",
+                "room_dli_style = $3480",
+                "room_dli_count = $3498",
+                "cur_room_id = $3499",
+                "pickup_collected_bits = $349A",
+                "rect_x = $3580",
+                "rect_y = $3581",
+                "rect_w = $3582",
+                "rect_h = $3583",
+                "rect_x2 = $3584",
+                "rect_y2 = $3585",
+                "rect_mode = $3586",
+                "rect_col_lo = $3587",
+                "rect_col_hi = $3588",
+                "rect_buf_row = $3589",
+                "rect_repair_buf = $358A",
+                "status_font = $6400",
+                "room_block_map = $3700",
+                "room_ladder_map = $3778",
+                "    org $6000",
+                f"    icl '{(gen_dir / 'charsets.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'styles.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'objects.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'rooms.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'engine/room.asm').as_posix()}'",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    xex = proj_dir / "h.xex"
+    lab = proj_dir / "h.lab"
+    proc = subprocess.run([str(mads), str(harness), f"-o:{xex}", f"-t:{lab}"], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"MADS failed:\n{proc.stdout}\n{proc.stderr}"
+    labels = _parse_labels(lab)
+
+    # Observable memory for out-of-bounds VRAM write tracking
+    omem = ObservableMemory(subject=bytearray(65536))
+    _load_xex(xex, omem)
+    mpu = MPU(memory=omem)
+    mpu.reset()
+
+    ref_mem = bytearray(65536)
+    _load_xex(xex, ref_mem)
+    mpu_ref = MPU(memory=ref_mem)
+    mpu_ref.reset()
+
+    vram = labels["SCREEN_VRAM"]
+    bmap = labels["ROOM_BLOCK_MAP"]
+    lmap = labels["ROOM_LADDER_MAP"]
+
+    vram_writes: list[int] = []
+    tracking = {"on": False}
+
+    def on_vram_write(addr: int, _val: int) -> None:
+        if tracking["on"]:
+            vram_writes.append(addr - vram)
+
+    omem.subscribe_to_write(range(vram, vram + 960), on_vram_write)
+
+    mpu.x = 1
+    run_subroutine(mpu, labels["ROOM_DRAW"])
+
+    p_cnt = omem[labels["ROOM_PICKUP_COUNT"] + 1]
+    assert p_cnt == labels["PICKUP_COUNT"]
+
+    # Collect EVERY pickable one by one in order; assert exact equivalence AND zero out-of-rect writes!
+    for p_idx in range(p_cnt):
+        col = omem[labels["PICKUP_X1"] + p_idx] >> 2
+        col2 = omem[labels["PICKUP_X2"] + p_idx] >> 2
+        row = omem[labels["PICKUP_Y1"] + p_idx] >> 3
+        row2 = omem[labels["PICKUP_Y2"] + p_idx] >> 3
+        w = col2 - col
+        h = row2 - row
+        allowed_offsets = {r * 40 + c for r in range(row, row2) for c in range(col, col2)}
+
+        before_vram = bytes(omem[vram + i] for i in range(960))
+        before_bmap = bytes(omem[bmap + i] for i in range(120))
+        before_lmap = bytes(omem[lmap + i] for i in range(120))
+
+        mpu.x = p_idx
+        run_subroutine(mpu, labels["PICKUP_MARK_COLLECTED"])
+        mpu_ref.x = p_idx
+        run_subroutine(mpu_ref, labels["PICKUP_MARK_COLLECTED"])
+
+        vram_writes.clear()
+        omem[labels["RECT_X"]] = col
+        omem[labels["RECT_Y"]] = row
+        omem[labels["RECT_W"]] = w
+        omem[labels["RECT_H"]] = h
+        tracking["on"] = True
+        mpu.x = 1
+        run_subroutine(mpu, labels["ROOM_REDRAW_RECT"])
+        tracking["on"] = False
+
+        # 1. Zero VRAM writes outside the rectangle!
+        bad_writes = [off for off in vram_writes if off not in allowed_offsets]
+        assert bad_writes == [], f"Out-of-rect VRAM writes for pickable {p_idx}: {bad_writes}"
+        for off in range(960):
+            if off not in allowed_offsets:
+                assert omem[vram + off] == before_vram[off]
+
+        # 2. Zero block/ladder map bit changes outside the rectangle!
+        for r in range(24):
+            for c in range(40):
+                if (r * 40 + c) not in allowed_offsets:
+                    bi = r * 5 + (c >> 3)
+                    mask = 0x80 >> (c & 7)
+                    assert (omem[bmap + bi] & mask) == (before_bmap[bi] & mask), (
+                        f"Out-of-rect block map bit changed at ({c},{r}) for pickable {p_idx}"
+                    )
+                    assert (omem[lmap + bi] & mask) == (before_lmap[bi] & mask), (
+                        f"Out-of-rect ladder map bit changed at ({c},{r}) for pickable {p_idx}"
+                    )
+
+        # 3. Byte-exact equivalence with fresh full room_draw!
+        mpu_ref.x = 1
+        run_subroutine(mpu_ref, labels["ROOM_DRAW"])
+        assert bytes(omem[vram + i] for i in range(960)) == bytes(ref_mem[vram : vram + 960])
+        assert bytes(omem[bmap + i] for i in range(120)) == bytes(ref_mem[bmap : bmap + 120])
+        assert bytes(omem[lmap + i] for i in range(120)) == bytes(ref_mem[lmap : lmap + 120])
+
+    # Confirm ladder under (10..11, 10) and adjacent wall at (12, 10) survived all pickups!
+    assert _is_cell_blocked(omem, labels, 12, 10)
+    assert not _is_cell_blocked(omem, labels, 10, 10)
+    lad_byte = omem[lmap + 10 * 5 + (10 >> 3)]
+    assert (lad_byte & (0x80 >> (10 & 7))) != 0
+
+
+def test_py65_pickup_path_never_touches_display_registers_or_anim_state(tmp_path: Path) -> None:
+    """Verify pickup frame in game_update never writes SDMCTL/DMACTL/NMIEN/DLIST/VDSLST/VVBLKD/zp_anim_active."""
+    xex, lab, _doc, _expected = _build_synthetic_pickup_xex(tmp_path)
+    omem = ObservableMemory(subject=bytearray(65536))
+    _load_xex(xex, omem)
+    labels = _parse_labels(lab)
+    mpu = MPU(memory=omem)
+    mpu.reset()
+
+    watched_addrs = {
+        0x022F: "SDMCTL",
+        0xD400: "DMACTL",
+        0xD40E: "NMIEN",
+        0xD402: "DLISTL",
+        0xD403: "DLISTH",
+        0x0230: "SDLSTL",
+        0x0231: "SDLSTH",
+        0x0200: "VDSLST_LO",
+        0x0201: "VDSLST_HI",
+        0x0224: "VVBLKD_LO",
+        0x0225: "VVBLKD_HI",
+        labels["ZP_ANIM_ACTIVE"]: "zp_anim_active",
+        labels["ZP_ANIM_PENDING"]: "zp_anim_pending",
+    }
+    forbidden_writes: list[tuple[str, int]] = []
+    armed = {"on": False}
+
+    def on_forbidden(addr: int, val: int) -> None:
+        if armed["on"]:
+            forbidden_writes.append((watched_addrs[addr], val))
+
+    omem.subscribe_to_write(list(watched_addrs.keys()), on_forbidden)
+
+    run_subroutine(mpu, labels["GAME_ENTER"])
+
+    # Simulate an active animation in the room so we confirm zp_anim_active stays 1 untouched
+    omem[labels["ZP_ANIM_ACTIVE"]] = 1
+    omem[labels["ZP_ANIM_PENDING"]] = 0
+
+    pf_top = labels["PLAYFIELD_TOP_PMG_Y"]
+    hero_w = labels["HERO_SPRITE_WIDTH_CC"]
+    hero_x = 10 * 4 - hero_w
+    hero_y = pf_top + 12 * 8 - labels["HERO_SPRITE_HEIGHT"]
+    omem[labels["ZP_HERO_X"]] = hero_x
+    omem[labels["ZP_HERO_Y"]] = hero_y
+    omem[labels["ZP_HERO_STATE"]] = 0  # STANDING
+    omem[labels["ZP_JOY_CURR"]] = JOY_CENTRE
+    omem[labels["ZP_FIRE_PRESSED"]] = 0
+    omem[labels["ZP_TRIG_CURR"]] = 1
+    omem[P0PF] = 0
+    omem[P1PF] = 0
+
+    # Reduce energy so pickup changes energy too
+    mpu.a = 30
+    run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])
+    e_before = omem[labels["HERO_ENERGY"]]
+
+    armed["on"] = True
+    cyc = run_subroutine(mpu, labels["GAME_UPDATE"])
+    armed["on"] = False
+
+    assert omem[labels["PICKUP_TOOK_FLAG"]] == 1, "Expected pickup to trigger"
+    assert omem[labels["HERO_ENERGY"]] == e_before + 25
+    assert forbidden_writes == [], f"Pickup path touched forbidden display/anim registers: {forbidden_writes}"
+    assert omem[labels["ZP_ANIM_ACTIVE"]] == 1
+    assert omem[labels["ZP_HERO_X"]] == hero_x
+    assert omem[labels["ZP_HERO_Y"]] == hero_y
+    assert omem[labels["ZP_HERO_STATE"]] == 0
+    assert cyc < 15_000, f"Full pickup frame (hero_update + pickups_update + rect repair) too slow: {cyc} cyc"
+

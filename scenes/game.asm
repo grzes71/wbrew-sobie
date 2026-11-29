@@ -72,22 +72,6 @@
     rts
 .endp
 
-; ------------------------------------------------------------------------------
-; game_redraw_current_room — Rebuilds SCREEN_VRAM & block/ladder maps for
-;                            cur_room_id while blanking DMA and preserving
-;                            active room animations (called on pickup only)
-; ------------------------------------------------------------------------------
-.proc game_redraw_current_room
-    lda zp_anim_active
-    pha                         ; Preserve active-animation flag across blank
-    jsr game_begin_display_blank
-    ldx cur_room_id
-    jsr room_draw
-    pla
-    sta zp_anim_active
-    jmp game_commit_display     ; Atomically restore DLIST/DLI/VBI/DMA/NMIEN
-.endp
-
 .proc game_enter
     ; 1. Disable DLI, display DMA, and VBI animations while building room display
     jsr game_begin_display_blank
@@ -313,11 +297,10 @@
     lda zp_hero_fell_out
     bne @failure
 
-    ; 2. Pickup test: collect touched pickables, update ammo/energy, redraw room if taken
+    ; 2. Pickup test: collect touched pickables, update ammo/energy, repair rect in place
     jsr pickups_update
     lda pickup_took_flag
     beq @check_hazard
-    jsr game_redraw_current_room
     lda #0
     sta hazard_timer            ; Pickup takes priority: clear stale COLPF3 latch & skip hazard
     sta HITCLR

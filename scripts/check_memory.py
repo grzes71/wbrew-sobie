@@ -143,6 +143,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"  Pickables bitmap (fixed RAM): ${base:04X}..${end:04X} "
                 f"({used} byte(s) used / {cap} byte(s) reserved for {count} pickable(s))"
             )
+        if "RECT_REPAIR_BUF" in labels and "RECT_REPAIR_BUF_CAP" in labels:
+            rbase = labels["RECT_REPAIR_BUF"]
+            rcap = labels["RECT_REPAIR_BUF_CAP"]
+            rend = rbase + max(1, rcap) - 1
+            print(
+                f"  Rect repair scratch (fixed RAM): ${rbase:04X}..${rend:04X} "
+                f"({rcap} byte(s), MAX_OBJ_CELLS={labels.get('MAX_OBJ_CELLS', rcap)})"
+            )
     return 0
 
 
