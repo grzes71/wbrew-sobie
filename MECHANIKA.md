@@ -322,11 +322,11 @@ prostokątnych obszarów zajmowanych przez postać, pocisk i przeciwnika.
 -   **Karencja po przejściu komnatowym (i przy wejściu w grę):** pierwsza
     klatka po `game_enter` lub zaakceptowanym przejściu między komnatami
     nigdy nie zadaje obrażeń — `game_update` konsumuje `hazard_grace` i czyści
-    zatrzaski kolizji GTIA (`HITCLR`), ponieważ commit przełączenia włącza DMA
-    w środku ramki i ANTIC odtwarza Display Listę od początku (klatka
-    częściowa z pionowo przesuniętą treścią pokoju), co może wytworzyć
-    fantomowe zatrzaski `COLPF3` przeciwko sprajtowi Kovala, niebędące
-    rzeczywistym kontaktem.
+    zatrzaski kolizji GTIA (`HITCLR`), jako zabezpieczenie
+    (defense-in-depth). Commit przełączenia jest zsynchronizowany z VBLANK
+    (`wait_frame`; ekran pozostaje wygaszony podczas przebudowy pokoju), więc
+    nie powstaje klatka częściowa z przesuniętą treścią ani fantomowe
+    zatrzaski `COLPF3`.
 
 Należy ograniczyć liczbę obiektów aktywnych jednocześnie w
 pomieszczeniu. Dokładny limit powinien wynikać z pomiarów wydajności i

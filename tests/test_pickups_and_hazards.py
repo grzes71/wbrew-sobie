@@ -338,6 +338,7 @@ def _build_synthetic_pickup_xex(tmp_path: Path) -> tuple[Path, Path, dict[str, A
                 "PMG_P3                  = PMG_BASE + $700",
                 "    org $2000",
                 "main_stub rts",
+                "wait_frame rts",
                 "room_dli_handler",
                 "    rti",
                 "game_vbi_deferred",

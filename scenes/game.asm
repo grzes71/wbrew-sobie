@@ -117,7 +117,9 @@
     lda #1
     sta hazard_grace
 
-    ; 5. Atomically install Display List, DLI, deferred VBI, DMA, and NMIEN
+    ; 5. Hold the blank until the next VBLANK so DMA restarts at the frame top
+    ;    (no partial/misaligned frame), then atomically install the display
+    jsr wait_frame
     jmp game_commit_display
 .endp
 
@@ -285,6 +287,7 @@
     sta HITCLR
     lda #1
     sta hazard_grace            ; Next game_update flushes partial-frame phantom latches once (game_update step 0)
+    jsr wait_frame              ; Hold blank until VBLANK top: commit never yields a partial/misaligned frame
     jsr game_commit_display
 
     lda #ROOM_EDGE_NONE

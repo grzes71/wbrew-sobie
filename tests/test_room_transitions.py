@@ -326,6 +326,7 @@ def _build_synthetic_multiroom_xex(tmp_path: Path) -> tuple[Path, Path]:
                 "PMG_P3          = PMG_BASE + $700",
                 "    org $2000",
                 "main_stub rts",
+                "wait_frame rts",
                 "room_dli_handler",
                 "    rti",
                 "game_vbi_deferred",
