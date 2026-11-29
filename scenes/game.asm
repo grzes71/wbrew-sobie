@@ -72,11 +72,27 @@
     rts
 .endp
 
+; ------------------------------------------------------------------------------
+; game_redraw_current_room — Rebuilds SCREEN_VRAM & block/ladder maps for
+;                            cur_room_id while blanking DMA and preserving
+;                            active room animations (called on pickup only)
+; ------------------------------------------------------------------------------
+.proc game_redraw_current_room
+    lda zp_anim_active
+    pha                         ; Preserve active-animation flag across blank
+    jsr game_begin_display_blank
+    ldx cur_room_id
+    jsr room_draw
+    pla
+    sta zp_anim_active
+    jmp game_commit_display     ; Atomically restore DLIST/DLI/VBI/DMA/NMIEN
+.endp
+
 .proc game_enter
     ; 1. Disable DLI, display DMA, and VBI animations while building room display
     jsr game_begin_display_blank
 
-    ; 2. Silence / disable PMG inherited from Title Screen
+    ; 2. Silence / disable PMG inherited from Title Screen & reset run state
     lda #0
     sta GRACTL
     sta GPRIOR
@@ -94,6 +110,7 @@
     sta GRAFP2
     sta GRAFP3
     sta GRAFM
+    jsr pickups_reset           ; Clear persistent collected-pickables bitmap & hazard_timer
 
     ; 3. Render START_ROOM into SCREEN_VRAM ($3000), build Display List,
     ;    init animations, place Hero at (START_X, START_Y), and init status bar
@@ -108,7 +125,11 @@
     jsr hero_init
     jsr status_init
 
-    ; 4. Atomically install Display List, DLI, deferred VBI, DMA, and NMIEN
+    ; 4. Clear stale GTIA collision latches before enabling display
+    lda #0
+    sta HITCLR
+
+    ; 5. Atomically install Display List, DLI, deferred VBI, DMA, and NMIEN
     jmp game_commit_display
 .endp
 
@@ -271,6 +292,9 @@
     lda #1
     sta zp_hero_dirty
     jsr hero_pmg_draw
+    lda #0
+    sta hazard_timer            ; Clear hazard cadence & stale GTIA collision latches on room entry
+    sta HITCLR
     jsr game_commit_display
 
     lda #ROOM_EDGE_NONE
@@ -284,14 +308,31 @@
     lda #0
     sta zp_dli_idx
 
-    ; Advance hero physics, animation, and bottom-edge / room-edge check
+    ; 1. Movement: hero physics, animation, PMG draw, bottom-edge & room-edge check
     jsr hero_update
     lda zp_hero_fell_out
     bne @failure
+
+    ; 2. Pickup test: collect touched pickables, update ammo/energy, redraw room if taken
+    jsr pickups_update
+    lda pickup_took_flag
+    beq @check_hazard
+    jsr game_redraw_current_room
+    lda #0
+    sta hazard_timer            ; Pickup takes priority: clear stale COLPF3 latch & skip hazard
+    sta HITCLR
+    beq @check_energy           ; Unconditional (A == 0)
+
+@check_hazard
+    ; 3. Hazard test: GTIA P0PF/P1PF bit 3 (COLPF3) + HITCLR, drain energy on cadence
+    jsr hazard_update
+
+@check_energy
+    ; 4. Energy check: hero_energy == 0 -> STATE_GAME_OVER_FAILURE
     lda hero_energy
     beq @failure
 
-    ; Handle pending room transition if requested by hero_check_room_edge
+    ; 5. Room transition: handle pending transition requested by hero_check_room_edge
     lda zp_room_change_req
     beq @no_room_change
     jsr game_try_room_transition

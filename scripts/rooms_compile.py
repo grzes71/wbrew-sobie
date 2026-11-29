@@ -47,6 +47,7 @@ MAX_INSTANCES_PER_ROOM = 255
 MAX_STYLES = 256
 MAX_TELEPORTS = 255
 MAX_INSTANCE_AMOUNT = 255
+MAX_PICKUPS = 255
 
 OBJ_FLAG_NON_BLOCKABLE = 0x01
 OBJ_FLAG_COLPF3 = 0x02
@@ -55,6 +56,10 @@ ROOM_FLAG_UNIFORM_STYLE = 0x01
 INST_Y_REPEAT_MASK = 0x80
 INST_FLAG_AMOUNT = 0x40
 INST_Y_COORD_MASK = 0x1F
+PICKUP_KIND_ENERGY = 0x01
+PICKUP_KIND_AMMO = 0x02
+PICKUP_KIND_BLOCKABLE = 0x04
+PICKUP_KIND_COLPF3 = 0x08
 
 _POLISH_TRANS = str.maketrans(
     {
@@ -280,6 +285,25 @@ class CompiledRoom:
     inst_block_name: str = ""
     repeat_count: int = 0
     amount_count: int = 0
+    pickup_start: int = 0
+    pickup_count: int = 0
+
+
+@dataclass(frozen=True)
+class CompiledPickup:
+    index: int
+    room_id: int
+    object_id: int
+    cell_x: int
+    cell_y: int
+    w: int
+    h: int
+    x1: int
+    x2: int
+    y1: int
+    y2: int
+    kind: int
+    amount: int
 
 
 @dataclass(frozen=True)
@@ -311,6 +335,7 @@ class RoomSizeStats:
     repeat_entries: int
     amount_entries: int
     amount_bytes: int
+    pickup_count: int
     rowstyle_bytes: int
     instance_bytes: int
     baseline_instance_bytes: int
@@ -379,6 +404,9 @@ class CompileReport:
     id_gap_wasted_bytes: int
     room_stats: list[RoomSizeStats]
     total_amount_bytes: int
+    pickup_count: int
+    pickup_bitmap_bytes: int
+    pickup_table_bytes: int
     section_bytes: dict[str, int]
     total_bytes: int
     warnings: list[Diagnostic]
@@ -402,6 +430,10 @@ class CompileReport:
                 f"({self.anim_pool_bytes} B)"
             ),
             f"  Rooms: {self.room_count} (max_id={self.room_max_id}, gaps={self.room_id_gaps}) | Teleports: {self.teleport_count}",
+            (
+                f"  Pickables: {self.pickup_count} copy/copies "
+                f"(persistent bitmap: {self.pickup_bitmap_bytes} B RAM, tables: {self.pickup_table_bytes} B ROM)"
+            ),
             f"  Object cell data: {self.object_cell_raw_bytes} B raw -> {self.object_cell_dedup_bytes} B dedup (saved {self.object_cell_raw_bytes - self.object_cell_dedup_bytes} B)",
             (
                 f"  Animation data: {self.anim_frame_raw_bytes} B naive (8*slots*frames) -> "
@@ -442,7 +474,7 @@ class CompileReport:
             pct_vs_960 = 100.0 * rs.total_bytes / ROOM_SCREEN_SIZE
             lines.append(
                 f"    Room {rs.room_id:3d} ({rs.name}): "
-                f"{rs.total_instances} inst (nb={rs.non_blockable_count}, bl={rs.blockable_count}, rep={rs.repeat_entries}, amt={rs.amount_entries}) -> "
+                f"{rs.total_instances} inst (nb={rs.non_blockable_count}, bl={rs.blockable_count}, rep={rs.repeat_entries}, amt={rs.amount_entries}, pick={rs.pickup_count}) -> "
                 f"inst={rs.instance_bytes} B (baseline {rs.baseline_instance_bytes} B, amount +{rs.amount_bytes} B), "
                 f"rowstyle={rs.rowstyle_bytes} B, total={rs.total_bytes} B ({pct_vs_960:.1f}% of 960 B)"
             )
@@ -1768,6 +1800,61 @@ def compile_project(
 
     rooms.sort(key=lambda r: r.id)
 
+    # --- Expand global pickables in exact room_draw / room_build_maps iteration order ---
+    pickups: list[CompiledPickup] = []
+    for room in rooms:
+        p_start = len(pickups)
+        for inst in room.ordered_placed:
+            obj = objects_by_id[inst.object_id]
+            if not obj.pickable:
+                continue
+            kind = 0
+            if "energy" in obj.tags:
+                kind |= PICKUP_KIND_ENERGY
+            if "ammo" in obj.tags:
+                kind |= PICKUP_KIND_AMMO
+            if not obj.non_blockable:
+                kind |= PICKUP_KIND_BLOCKABLE
+            if obj.colpf3:
+                kind |= PICKUP_KIND_COLPF3
+            for ry in range(inst.repeat_h):
+                for rx in range(inst.repeat_w):
+                    if len(pickups) >= MAX_PICKUPS:
+                        raise RoomCompileError(
+                            f"Total pickable copies exceed {MAX_PICKUPS} (reached in room '{room.name}' ID {room.id})."
+                        )
+                    cx = inst.x + rx * obj.w
+                    cy = inst.y + ry * obj.h
+                    x1 = cx * 4
+                    x2 = (cx + obj.w) * 4
+                    y1 = cy * 8
+                    y2 = (cy + obj.h) * 8
+                    if not (0 <= x1 < x2 <= ROOM_WIDTH * 4 and 0 <= y1 < y2 <= ROOM_HEIGHT * 8):
+                        raise RoomCompileError(
+                            f"Pickable copy of '{obj.name}' in room '{room.name}' at ({cx},{cy}) exceeds playfield bounds."
+                        )
+                    pickups.append(
+                        CompiledPickup(
+                            index=len(pickups),
+                            room_id=room.id,
+                            object_id=obj.id,
+                            cell_x=cx,
+                            cell_y=cy,
+                            w=obj.w,
+                            h=obj.h,
+                            x1=x1,
+                            x2=x2,
+                            y1=y1,
+                            y2=y2,
+                            kind=kind,
+                            amount=inst.amount,
+                        )
+                    )
+        p_cnt = len(pickups) - p_start
+        room.pickup_start = p_start if p_cnt > 0 else 0
+        room.pickup_count = p_cnt
+    pickup_bitmap_bytes = (len(pickups) + 7) // 8
+
     # --- Neighbours ---
     for room in rooms:
         gx, gy = room.pos
@@ -1924,6 +2011,7 @@ def compile_project(
                 repeat_entries=room.repeat_count,
                 amount_entries=room.amount_count,
                 amount_bytes=room.amount_count,
+                pickup_count=room.pickup_count,
                 rowstyle_bytes=rs_bytes,
                 instance_bytes=inst_bytes,
                 baseline_instance_bytes=base_bytes,
@@ -2103,6 +2191,8 @@ def compile_project(
             f"TAG_COUNT               = {len(tags)}",
             f"TAG_PLANE_COUNT         = {tag_plane_count}",
             f"TELEPORT_COUNT          = {len(teleports)}",
+            f"PICKUP_COUNT            = {len(pickups)}",
+            f"PICKUP_BITMAP_BYTES     = {pickup_bitmap_bytes}",
             f"ANIM_COUNT              = {len(animations)}",
             f"ANIM_POOL_COUNT         = {len(pool_banks)}",
             f"ANIM_PATTERN_COUNT      = {sum(len(b) for b in pool_banks)}",
@@ -2129,6 +2219,10 @@ def compile_project(
             f"INST_Y_REPEAT_MASK      = ${INST_Y_REPEAT_MASK:02X}",
             f"INST_FLAG_AMOUNT        = ${INST_FLAG_AMOUNT:02X}",
             f"INST_Y_COORD_MASK       = ${INST_Y_COORD_MASK:02X}",
+            f"PICKUP_KIND_ENERGY      = ${PICKUP_KIND_ENERGY:02X}",
+            f"PICKUP_KIND_AMMO        = ${PICKUP_KIND_AMMO:02X}",
+            f"PICKUP_KIND_BLOCKABLE   = ${PICKUP_KIND_BLOCKABLE:02X}",
+            f"PICKUP_KIND_COLPF3      = ${PICKUP_KIND_COLPF3:02X}",
             "",
             "; --- Hero Start Position ---",
             f"START_ROOM              = {start_room}",
@@ -2331,6 +2425,8 @@ def compile_project(
             "Instance draw blocks: non-blockable (in z-order) then blockable, up to 6 contiguous SoA planes:",
             "  [obj_id x N][x x N][y_flag x N][rep_w x R][rep_h x R][amount x A]",
             "where bit 7 ($80) of y_flag indicates repeat entry and bit 6 ($40) indicates amount entry.",
+            "Pickables SoA (0..PICKUP_COUNT-1, exact room_draw copy order): pickup_x1/x2/y1/y2/kind/amount,",
+            "indexed per room by room_pickup_start[room_id] and room_pickup_count[room_id].",
         ),
     )
     r_left = [0] * room_max_id
@@ -2347,6 +2443,8 @@ def compile_project(
     r_anim_cnt = [0] * room_max_id
     r_anim_lo: list[int | str] = [0] * room_max_id
     r_anim_hi: list[int | str] = [0] * room_max_id
+    r_pick_start = [0] * room_max_id
+    r_pick_cnt = [0] * room_max_id
 
     for room in rooms:
         slot = room.id - 1
@@ -2377,6 +2475,8 @@ def compile_project(
         else:
             r_anim_lo[slot] = 0
             r_anim_hi[slot] = 0
+        r_pick_start[slot] = room.pickup_start
+        r_pick_cnt[slot] = room.pickup_count
 
     rm_bytes = 0
     rm_bytes += _emit_id_table(rm_lines, "room_left", r_left, "Left neighbour room ID (0 = none)")
@@ -2406,6 +2506,35 @@ def compile_project(
     )
     rm_bytes += _emit_id_table(rm_lines, "room_anim_lo", r_anim_lo, "Room animated object index list lo pointer")
     rm_bytes += _emit_id_table(rm_lines, "room_anim_hi", r_anim_hi, "Room animated object index list hi pointer")
+    pickup_table_bytes = 0
+    pickup_table_bytes += _emit_id_table(
+        rm_lines, "room_pickup_start", r_pick_start, "First global pickable index in room (0..PICKUP_COUNT-1)"
+    )
+    pickup_table_bytes += _emit_id_table(
+        rm_lines, "room_pickup_count", r_pick_cnt, "Number of pickable copies in room (0..PICKUP_COUNT)"
+    )
+    rm_bytes += pickup_table_bytes
+
+    rm_lines.append(
+        "; --- Global Pickables SoA (0..PICKUP_COUNT-1, exact room_draw copy order; coords in playfield cc/scanlines) ---"
+    )
+    pickup_fields: list[tuple[str, list[int]]] = [
+        ("pickup_x1", [p.x1 for p in pickups]),
+        ("pickup_x2", [p.x2 for p in pickups]),
+        ("pickup_y1", [p.y1 for p in pickups]),
+        ("pickup_y2", [p.y2 for p in pickups]),
+        ("pickup_kind", [p.kind for p in pickups]),
+        ("pickup_amount", [p.amount for p in pickups]),
+    ]
+    for lbl, seq in pickup_fields:
+        rm_lines.append(lbl)
+        if seq:
+            rm_lines.append(_format_bytes(seq))
+            pickup_table_bytes += len(seq)
+            rm_bytes += len(seq)
+        else:
+            rm_lines.append("    ; (0 pickables)")
+    rm_lines.append("")
 
     if rowstyle_tables:
         rm_lines.append("; --- Deduplicated 24-byte per-row style tables ---")
@@ -2605,7 +2734,7 @@ def compile_project(
     obj_id_gaps = obj_max_id - len(objects)
     room_id_gaps = room_max_id - len(rooms)
     obj_id_table_count = 6 + tag_plane_count  # w, h, flags, anim, data_lo, data_hi + tag planes
-    room_id_table_count = 14  # left, right, up, down, flags, rowstyle_lo/hi, inst_cnt, rep_cnt, inst_lo/hi, anim_cnt, anim_lo/hi
+    room_id_table_count = 16  # left, right, up, down, flags, rowstyle_lo/hi, inst_cnt, rep_cnt, inst_lo/hi, anim_cnt, anim_lo/hi, pickup_start/cnt
     id_gap_wasted_bytes = (obj_id_gaps * obj_id_table_count) + (room_id_gaps * room_id_table_count)
 
     report = CompileReport(
@@ -2650,6 +2779,9 @@ def compile_project(
         id_gap_wasted_bytes=id_gap_wasted_bytes,
         room_stats=room_stats,
         total_amount_bytes=sum(inst_block_amount_bytes.values()),
+        pickup_count=len(pickups),
+        pickup_bitmap_bytes=pickup_bitmap_bytes,
+        pickup_table_bytes=pickup_table_bytes,
         section_bytes=section_bytes,
         total_bytes=sum(section_bytes.values()),
         warnings=warnings,

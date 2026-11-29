@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,10 +85,27 @@ def validate_memory_map(segments: Sequence[XexSegment]) -> None:
         prev_end = seg.end
 
 
+def parse_lab_symbols(lab_path: Path) -> dict[str, int]:
+    """Parse MADS .lab file into upper-case symbol -> address mapping."""
+    labels: dict[str, int] = {}
+    pat = re.compile(r"^[0-9a-fA-F]{2}\t([0-9a-fA-F]{4})\t([A-Za-z0-9_.\@?]+)")
+    for line in lab_path.read_text(encoding="utf-8").splitlines():
+        m = pat.match(line.strip())
+        if m:
+            labels[m.group(2).upper()] = int(m.group(1), 16)
+    return labels
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Main CLI entry point."""
     parser = argparse.ArgumentParser(description="Validate Atari XEX memory map.")
     parser.add_argument("xex", type=Path, help="Path to the .xex binary.")
+    parser.add_argument(
+        "--lab",
+        type=Path,
+        default=None,
+        help="Optional MADS .lab file for reporting fixed-RAM buffers (defaults to <xex_dir>/gen/main.lab if present).",
+    )
     args = parser.parse_args(argv)
 
     if not args.xex.exists():
@@ -111,6 +129,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     headroom = 0xBFFF - max_addr
     print(f"  Highest user address: ${max_addr:04X} (headroom below $C000: {headroom} bytes)")
+
+    lab_path = args.lab if args.lab is not None else (args.xex.parent / "gen" / "main.lab")
+    if lab_path.exists():
+        labels = parse_lab_symbols(lab_path)
+        if "PICKUP_COLLECTED_BITS" in labels and "PICKUP_BITMAP_CAP" in labels:
+            base = labels["PICKUP_COLLECTED_BITS"]
+            cap = labels["PICKUP_BITMAP_CAP"]
+            used = labels.get("PICKUP_BITMAP_BYTES", cap)
+            count = labels.get("PICKUP_COUNT", 0)
+            end = base + max(1, cap) - 1
+            print(
+                f"  Pickables bitmap (fixed RAM): ${base:04X}..${end:04X} "
+                f"({used} byte(s) used / {cap} byte(s) reserved for {count} pickable(s))"
+            )
     return 0
 
 

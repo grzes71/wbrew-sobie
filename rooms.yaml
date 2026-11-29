@@ -209,7 +209,7 @@ rooms:
   pos: [-1, 0]
   row_groups: [castle, castle, castle, castle, castle, castle, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle, castle, castle, castle, castle, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle, castle, castle, castle, castle, {group: castle, palette: brown}, {group: castle, palette: brown}]
   placed:
-  - {object: 21, x: 3, y: 4}
+  - {object: 21, x: 3, y: 4, amount: 10}
   - {object: 4, x: 0, y: 6, repeat-x: 10}
   - {object: 20, x: 24, y: 8, repeat-y: 3}
   - {object: 11, x: 30, y: 12}
@@ -242,14 +242,14 @@ rooms:
   placed:
   - {object: 20, x: 37, y: 0, repeat-y: 12}
   - {object: 12, x: 14, y: 2}
-  - {object: 21, x: 22, y: 4}
+  - {object: 21, x: 22, y: 4, amount: 10}
   - {object: 4, x: 0, y: 6, repeat-x: 8}
   - {object: 19, x: 35, y: 6, repeat-y: 2}
   - {object: 20, x: 7, y: 8, repeat-y: 3}
   - {object: 8, x: 13, y: 12}
   - {object: 4, x: 0, y: 14, repeat-x: 9}
   - {object: 18, x: 36, y: 14}
-  - {object: 21, x: 6, y: 20}
+  - {object: 21, x: 6, y: 20, amount: 10}
   - {object: 4, x: 0, y: 22, repeat-x: 9}
   - {object: 18, x: 36, y: 22}
   - {object: 10, x: 32, y: 1}
@@ -274,8 +274,8 @@ rooms:
   placed:
   - {object: 20, x: 0, y: 0, repeat-y: 12}
   - {object: 12, x: 27, y: 2}
-  - {object: 21, x: 6, y: 4}
-  - {object: 25, x: 33, y: 5}
+  - {object: 21, x: 6, y: 4, amount: 10}
+  - {object: 25, x: 34, y: 5, amount: 3}
   - {object: 18, x: 3, y: 6}
   - {object: 4, x: 4, y: 6, repeat-x: 2}
   - {object: 4, x: 15, y: 6, repeat-x: 6}
@@ -283,7 +283,7 @@ rooms:
   - {object: 18, x: 3, y: 14}
   - {object: 4, x: 4, y: 14, repeat-x: 9}
   - {object: 8, x: 17, y: 20}
-  - {object: 21, x: 23, y: 20}
+  - {object: 21, x: 23, y: 20, amount: 10}
   - {object: 18, x: 3, y: 22}
   - {object: 4, x: 4, y: 22, repeat-x: 9}
   - {object: 10, x: 29, y: 8}

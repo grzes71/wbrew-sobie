@@ -254,6 +254,44 @@ def test_status_energy_dec_multi_step_and_digits_only_update(
     assert list(mem[vram : vram + cols]) == model_status_line(0, 0, labels)
 
 
+def test_status_energy_add_clamping_and_digits_only_update(
+    emu: tuple[MPU, bytearray, dict[str, int]],
+) -> None:
+    """Verify status_energy_add increments, clamps at HERO_ENERGY_MAX (incl. 8-bit overflow), and preserves ammo/icon."""
+    mpu, mem, labels = emu
+    vram = labels["STATUS_LINE_VRAM"]
+    cols = labels["STATUS_LINE_COLS"]
+    e_max = labels["HERO_ENERGY_MAX"]
+    energy_addr = labels["HERO_ENERGY"]
+
+    run_subroutine(mpu, labels["STATUS_INIT"])
+    mpu.a = 77
+    mpu.x = 0
+    run_subroutine(mpu, labels["STATUS_AMMO_SET"])
+
+    # Drop energy to 0 first
+    mpu.a = e_max
+    run_subroutine(mpu, labels["STATUS_ENERGY_DEC"])
+    assert mem[energy_addr] == 0
+
+    expected = 0
+    for delta in (0, 1, 9, 25, 60, 10, 50):
+        mpu.a = delta
+        run_subroutine(mpu, labels["STATUS_ENERGY_ADD"])
+        expected = min(e_max, expected + delta)
+        assert mem[energy_addr] == expected
+        assert mpu.a == expected
+        assert list(mem[vram : vram + cols]) == model_status_line(expected, 77, labels)
+
+    # 8-bit carry overflow test: energy=50, delta=255 -> must clamp to HERO_ENERGY_MAX, not wrap!
+    mem[energy_addr] = 50
+    mpu.a = 255
+    run_subroutine(mpu, labels["STATUS_ENERGY_ADD"])
+    assert mem[energy_addr] == e_max
+    assert mpu.a == e_max
+    assert list(mem[vram : vram + cols]) == model_status_line(e_max, 77, labels)
+
+
 # ---------------------------------------------------------------------------
 # 3. Ammo rendering & arithmetic: status_ammo_set / status_ammo_add / status_draw_ammo
 # ---------------------------------------------------------------------------

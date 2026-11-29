@@ -310,6 +310,16 @@ pozostają do ustalenia.
 Kolizje powinny być sprawdzane prostymi metodami, np. na podstawie
 prostokątnych obszarów zajmowanych przez postać, pocisk i przeciwnika.
 
+-   **Zagrożenia `COLPF3` (piksele `%11` znaków z bitem 7):** ciągły
+    kontakt pikseli Kovala (`P0PF` / `P1PF` bit 3) z obiektem `colpf3: true`
+    niebędącym zbieranym przedmiotem zmniejsza energię Kovala o
+    `HAZARD_DAMAGE = 1` co `HAZARD_TICK_FRAMES = 4` klatki PAL (12,5 pkt/s,
+    czyli 8 s od 100 do 0). Gdy energia osiągnie `0`, gra przechodzi do
+    ekranu porażki (`STATE_GAME_OVER_FAILURE`).
+-   **Priorytet zbierania:** zebranie przedmiotu `pickable` (także z flagą
+    `colpf3: true`) ma priorytet przed zagrożeniem — w klatce zebrania
+    zatrzaski kolizji GTIA (`HITCLR`) są zerowane i obrażenia nie są zadawane.
+
 Należy ograniczyć liczbę obiektów aktywnych jednocześnie w
 pomieszczeniu. Dokładny limit powinien wynikać z pomiarów wydajności i
 pamięci w działającym silniku.
@@ -322,14 +332,17 @@ Szczegółowe konsekwencje kontaktu z przeciwnikiem (np. utrata energii,
 W pomieszczeniach mogą występować przedmioty istotne dla eksploracji, w
 szczególności:
 
--   amunicja,
--   klucze.
+-   energia (tag `energy`, uzupełnia energię o `Amount`, maks. `100`),
+-   amunicja (tag `ammo`, zwiększa zapas o `Amount`, maks. `999` na pasku),
+-   klucze i przedmioty bez tagów (znikają po zebraniu bez zmiany liczników).
 
-Przedmioty są umieszczane w konkretnych miejscach pomieszczeń. Nie są
-generowane dynamicznie.
-
-Zasady dotyczące pozostałych przedmiotów, ich liczby i wpływu na
-rozgrywkę wymagają osobnego ustalenia.
+Przedmioty są umieszczane w konkretnych miejscach pomieszczeń (z
+opcjonalną wartością `Amount` per instancja; przy `repeat-x`/`repeat-y`
+każda kopia jest niezależnym przedmiotem). Po zebraniu przedmiot znika na
+stałe na czas bieżącej rozgrywki (zarówno z ekranu z zachowaniem warstw
+tła, jak i z `room_block_map` dla obiektów `blockable`), nie pojawia się
+ponownie po powrocie do pomieszczenia i jest resetowany wyłącznie przy
+rozpoczęciu nowej gry (`game_enter`).
 
 ## 8. Założenia techniczne i ograniczenia Atari
 

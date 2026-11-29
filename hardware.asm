@@ -60,6 +60,12 @@ TRIG2       = $D012     ; Przycisk FIRE joysticka 2
 TRIG3       = $D013     ; Przycisk FIRE joysticka 3
 PAL         = $D014     ; Rejestr systemu TV (NTSC=$0F, PAL=$01; bit 3=0 dla PAL)
 
+; --- GTIA Playfield Collision Bit Masks (P0PF..P3PF, M0PF..M3PF) ---
+PF_COL_PF0  = $01       ; Bit 0: kolizja z COLPF0
+PF_COL_PF1  = $02       ; Bit 1: kolizja z COLPF1
+PF_COL_PF2  = $04       ; Bit 2: kolizja z COLPF2
+PF_COL_PF3  = $08       ; Bit 3: kolizja z COLPF3 (znaki bit 7=1, piksele %11)
+
 ; --- PIA Hardware Registers ---
 PORTA       = $D300     ; Port joysticków 0 i 1 (kierunki)
 PORTB       = $D301     ; Bankowanie pamięci i włączenie OS ROM

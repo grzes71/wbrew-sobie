@@ -132,7 +132,7 @@ STATUS_CH_AMMO          = 64        ; Ammo icon glyph
 ; ------------------------------------------------------------------------------
 ; status_energy_dec — Subtracts A energy units with saturation at 0 & redraws digits
 ; One unit equals 1 point of displayed energy (0..HERO_ENERGY_MAX).
-; TODO: Wire callers when P/M enemy/projectile and COLPF3 hazard collisions land.
+; Called by hazard_update (COLPF3 damage) and future enemy/projectile collisions.
 ; Input:
 ;   A = units to subtract (unsigned 0..255)
 ; Outputs:
@@ -151,6 +151,31 @@ STATUS_CH_AMMO          = 64        ; Ammo icon glyph
     sta hero_energy                 ; 4  (22)
     jsr status_draw_energy_digits   ; 6+ Redraw only the 3 energy digits
     lda hero_energy                 ; 4  Set Z=1 iff hero_energy == 0
+    rts                             ; 6
+.endp
+
+; ------------------------------------------------------------------------------
+; status_energy_add — Adds unsigned 8-bit A energy units (clamped at HERO_ENERGY_MAX)
+;                     and redraws only the 3 energy digits (cols 2..4)
+; Input:
+;   A = units to add (unsigned 0..255)
+; Outputs:
+;   hero_energy updated (clamped to HERO_ENERGY_MAX) and STATUS_LINE_VRAM[2..4] redrawn
+;   A = new hero_energy
+; Clobbers: A, X, Y
+; ------------------------------------------------------------------------------
+.proc status_energy_add
+    clc                             ; 2  (2)  Explicit CLC before ADC
+    adc hero_energy                 ; 4  (6)  A = hero_energy + delta
+    bcs @clamp                      ; 2/3(9)  8-bit overflow (> 255) -> clamp to MAX
+    cmp #HERO_ENERGY_MAX            ; 2  (11)
+    bcc @store                      ; 2/3(14) Result < HERO_ENERGY_MAX -> store
+@clamp
+    lda #HERO_ENERGY_MAX            ; 2  (15) Clamp to HERO_ENERGY_MAX
+@store
+    sta hero_energy                 ; 4  (19)
+    jsr status_draw_energy_digits   ; 6+ Redraw only the 3 energy digits
+    lda hero_energy                 ; 4  Return updated hero_energy in A
     rts                             ; 6
 .endp
 

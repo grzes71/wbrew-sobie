@@ -24,10 +24,70 @@ room_ladder_map         = $3778     ; Fallback for standalone test harnesses
     .ifndef INST_FLAG_AMOUNT
 INST_FLAG_AMOUNT        = $40       ; Fallback for standalone test harnesses (bit 6 = has amount)
     .endif
+    .ifndef room_cur_pick_idx
+room_cur_pick_idx       = $33EE     ; Fallback for standalone test harnesses
+    .endif
+    .ifndef pickup_collected_bits
+pickup_collected_bits   = $349A     ; Fallback for standalone test harnesses
+    .endif
 
 ROOM_BLOCK_ROW_BYTES    = 5         ; 40 cells = 5 bytes/row (MSB = leftmost cell in group of 8)
 ROOM_BLOCK_MAP_SIZE     = ROOM_HEIGHT * ROOM_BLOCK_ROW_BYTES ; 120 bytes
-ROOM_OBJ_FLAG_LADDER    = $80       ; Internal bit in zp_room_obj_nb during room_draw
+ROOM_OBJ_FLAG_LADDER    = $80       ; Internal bit 7 in zp_room_obj_nb during room_draw/maps
+ROOM_OBJ_FLAG_PICKABLE  = $40       ; Internal bit 6 in zp_room_obj_nb during room_draw/maps
+
+; --- Pickables Persistent Bitmap Bit Masks (LSB-first: bit 0 = global idx 0) ---
+pickup_bit_mask
+    dta $01, $02, $04, $08, $10, $20, $40, $80
+
+; ------------------------------------------------------------------------------
+; pickup_is_collected — Tests whether global pickable X is marked collected
+; Input:  X = global pickable index (0..PICKUP_COUNT-1)
+; Output: C = 1 if collected, C = 0 if still present
+; Preserves: X | Clobbers: A, Y
+; ------------------------------------------------------------------------------
+.proc pickup_is_collected
+    txa                         ; 2  (2)
+    and #$07                    ; 2  (4)
+    tay                         ; 2  (6)
+    lda pickup_bit_mask,y       ; 4  (10)
+    pha                         ; 3  (13)
+    txa                         ; 2  (15)
+    lsr                         ; 2  (17)
+    lsr                         ; 2  (19)
+    lsr                         ; 2  (21)
+    tay                         ; 2  (23) Y = byte index (X >> 3)
+    pla                         ; 4  (27) A = bit mask
+    and pickup_collected_bits,y ; 4  (31)
+    beq @not_collected          ; 2/3(34)
+    sec                         ; 2  (35) C = 1 (collected)
+    rts                         ; 6  (41)
+@not_collected
+    clc                         ; 2  (36) C = 0 (still present)
+    rts                         ; 6  (42)
+.endp
+
+; ------------------------------------------------------------------------------
+; pickup_mark_collected — Marks global pickable X permanently collected in RAM
+; Input:  X = global pickable index (0..PICKUP_COUNT-1)
+; Preserves: X | Clobbers: A, Y
+; ------------------------------------------------------------------------------
+.proc pickup_mark_collected
+    txa                         ; 2  (2)
+    and #$07                    ; 2  (4)
+    tay                         ; 2  (6)
+    lda pickup_bit_mask,y       ; 4  (10)
+    pha                         ; 3  (13)
+    txa                         ; 2  (15)
+    lsr                         ; 2  (17)
+    lsr                         ; 2  (19)
+    lsr                         ; 2  (21)
+    tay                         ; 2  (23) Y = byte index (X >> 3)
+    pla                         ; 4  (27) A = bit mask
+    ora pickup_collected_bits,y ; 4  (31)
+    sta pickup_collected_bits,y ; 5  (36)
+    rts                         ; 6  (42)
+.endp
 
 ; --- Precomputed Screen Row Start Addresses (24 entries, SoA) ---
 screen_row_lo
@@ -425,6 +485,8 @@ col_bit_mask
     lda #0
     sta zp_room_inst_idx
     sta zp_room_rep_idx
+    lda room_pickup_start,x
+    sta room_cur_pick_idx
     lda zp_room_inst_cnt        ; Return Z = 0 (non-empty)
     rts
 .endp
@@ -461,6 +523,13 @@ col_bit_mask
     lda obj_flags,x
     and #OBJ_FLAG_NON_BLOCKABLE
     sta zp_room_obj_nb
+    lda obj_flags,x
+    and #OBJ_FLAG_PICKABLE
+    beq @map_not_pick
+    lda zp_room_obj_nb
+    ora #ROOM_OBJ_FLAG_PICKABLE
+    sta zp_room_obj_nb
+@map_not_pick
     .ifdef TAG_LADDER
         .if TAG_LADDER_PLANE == 0
     lda obj_tags0,x
@@ -482,7 +551,8 @@ col_bit_mask
     ; Fast skip for non-blockable non-ladder objects (no effect on maps)
     lda zp_room_obj_nb
     bmi @needs_map              ; Bit 7 set -> ladder
-    bne @skip_non_ladder        ; Non-zero & bit 7 clear -> decorative non-blockable
+    and #OBJ_FLAG_NON_BLOCKABLE
+    bne @skip_non_ladder        ; Non-blockable & non-ladder -> skip maps
 
 @needs_map
     lda (zp_room_inst_x),y
@@ -502,8 +572,29 @@ col_bit_mask
 
 @skip_non_ladder
     lda (zp_room_inst_yf),y
-    bpl @skip_advance
+    bpl @skip_single
+    ; Repeated decorative NB: advance pickable cursor by rep_w * rep_h if pickable
+    bit zp_room_obj_nb
+    bvc @skip_rep_only
+    ldy zp_room_rep_idx
+    lda (zp_room_rep_w),y
+    sta zp_room_rep_w_tot
+    lda (zp_room_rep_h),y
+    tax
+    lda room_cur_pick_idx
+@skip_pick_mul
+    clc
+    adc zp_room_rep_w_tot
+    dex
+    bne @skip_pick_mul
+    sta room_cur_pick_idx
+@skip_rep_only
     inc zp_room_rep_idx
+    jmp @next_inst
+@skip_single
+    bit zp_room_obj_nb
+    bvc @skip_advance
+    inc room_cur_pick_idx
 @skip_advance
     jmp @next_inst
 
@@ -521,6 +612,14 @@ col_bit_mask
     sta zp_room_rep_w_cnt
 
 @rep_x_loop
+    bit zp_room_obj_nb
+    bvc @do_stamp_map
+    ldx room_cur_pick_idx
+    inc room_cur_pick_idx
+    jsr pickup_is_collected
+    bcc @do_stamp_map
+    jmp @stamp_done
+@do_stamp_map
     ldx zp_room_obj_id
     lda obj_data_lo,x
     sta zp_room_obj_ptr
@@ -665,6 +764,13 @@ col_bit_mask
     lda obj_flags,x
     and #OBJ_FLAG_NON_BLOCKABLE
     sta zp_room_obj_nb
+    lda obj_flags,x
+    and #OBJ_FLAG_PICKABLE
+    beq @draw_not_pick
+    lda zp_room_obj_nb
+    ora #ROOM_OBJ_FLAG_PICKABLE
+    sta zp_room_obj_nb
+@draw_not_pick
     .ifdef TAG_LADDER
         .if TAG_LADDER_PLANE == 0
     lda obj_tags0,x
@@ -712,6 +818,14 @@ col_bit_mask
     sta zp_room_rep_w_cnt
 
 @rep_x_loop
+    bit zp_room_obj_nb
+    bvc @do_stamp_draw
+    ldx room_cur_pick_idx
+    inc room_cur_pick_idx
+    jsr pickup_is_collected
+    bcc @do_stamp_draw
+    jmp @stamp_done
+@do_stamp_draw
     ldx zp_room_obj_id
     lda obj_data_lo,x
     sta zp_room_obj_ptr
@@ -737,6 +851,7 @@ col_bit_mask
     dey
     lda zp_room_obj_nb
     bmi @stamp_lad_row          ; Bit 7 set -> non-blockable ladder marks room_ladder_map
+    and #OBJ_FLAG_NON_BLOCKABLE
     bne @stamp_col_loop         ; Non-blockable non-ladder objects never mark bitmaps
 
     ldx zp_room_draw_y
