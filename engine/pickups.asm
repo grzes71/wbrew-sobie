@@ -6,8 +6,8 @@
 ; --- Tunable COLPF3 Hazard Constants ---
 ; 1 energy point every 4 PAL frames (12.5 pts/s -> 400 frames = 8.0 s from 100 to 0):
 ; drains energy steadily during continuous contact without instant unavoidable death.
-HAZARD_DAMAGE           = 1         ; Energy lost per hazard tick (1..HERO_ENERGY_MAX)
-HAZARD_TICK_FRAMES      = 4         ; Continuous COLPF3 collision frames per damage tick
+HAZARD_DAMAGE           = 2         ; Energy lost per hazard tick (1..HERO_ENERGY_MAX)
+HAZARD_TICK_FRAMES      = 1         ; Continuous COLPF3 collision frames per damage tick
 
 ; --- Assembly-Time Safety & Generous-Overlap Invariants ---
     .if (HAZARD_DAMAGE < 1) || (HAZARD_DAMAGE > HERO_ENERGY_MAX)
