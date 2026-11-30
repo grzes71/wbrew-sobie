@@ -111,6 +111,13 @@ hero_squat_set_tbl
 hero_shoot_set_tbl
     dta HERO_SHOOT_RIGHT, HERO_SHOOT_LEFT
 
+; --- Footstep Sound Frame Table (indexed by walk anim frame 0..4, 1=play, 0=silent) ---
+; Shared by HERO_WALK_RIGHT and HERO_WALK_LEFT (exact horizontal mirrors).
+; Frame 0: standing contact (both feet flat); Frame 3: front foot lands forward.
+hero_step_snd_tbl
+    dta 1, 0, 0, 1, 0
+HERO_STEP_SND_TBL_LEN   = * - hero_step_snd_tbl
+
 ; --- Assembly-Time Safety Invariants ---
     .if HERO_SPRITE_HEIGHT > PLAYFIELD_TOP_PMG_Y
         .error 'HERO_SPRITE_HEIGHT exceeds PLAYFIELD_TOP_PMG_Y (top cell Y=0 underflows PMG_P0)'
@@ -715,6 +722,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
 
 ; ------------------------------------------------------------------------------
 ; hero_tick_walk_anim — Advances walk animation at HERO_WALK_ANIM_TICKS PAL cadence
+;                       and triggers footstep SFX on entry into a foot-contact frame.
 ; ------------------------------------------------------------------------------
 .proc hero_tick_walk_anim
     dec zp_hero_anim_timer              ; 5
@@ -729,6 +737,11 @@ hero_pmg_clear_p0 = hero_pmg_clear
     lda #0                              ; 2
     sta zp_hero_anim_frame              ; 3
 @dirty
+    tay                                 ; 2     Y = new zp_hero_anim_frame (0..4)
+    lda hero_step_snd_tbl,y             ; 4     1 = footstep frame, 0 = silent
+    beq @no_step_sfx                    ; 2/3
+    sta sfx_step_idx                    ; 4     Start/restart step SFX (step 1)
+@no_step_sfx
     lda #1                              ; 2
     sta zp_hero_dirty                   ; 3
 @done
@@ -1340,10 +1353,13 @@ hero_pmg_clear_p0 = hero_pmg_clear
     jsr hero_try_step_x                 ; 6+
     bcc @blocked                        ; 2/3
 
-    jsr hero_tick_walk_anim             ; 6+
     jsr hero_check_support              ; 6+    Walked off a ledge?
-    bcs @draw                           ; 2/3
+    bcs @supported_walk                 ; 2/3
     jsr hero_enter_falling              ; 6+
+    jmp hero_pmg_draw                   ; 3+
+
+@supported_walk
+    jsr hero_tick_walk_anim             ; 6+
     jmp hero_pmg_draw                   ; 3+
 
 @blocked

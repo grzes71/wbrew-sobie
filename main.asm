@@ -44,7 +44,8 @@ hero_prev_up            = $33F7     ; 1 B: Previous frame UP bit (JOY_MASK_UP=1 
 game_consol_prev        = $33F8     ; 1 B: Previous frame CONSOL START/SELECT bits (1=released, 0=pressed)
 sfx_shot_idx            = $33F9     ; 1 B: Shot SFX envelope step (0=idle, 1..SFX_SHOT_LEN=active)
 sfx_pickup_idx          = $33FA     ; 1 B: Pickup SFX envelope step (0=idle, 1..SFX_PICKUP_LEN=active)
-STATUS_RAM_END          = $33FB
+sfx_step_idx            = $33FB     ; 1 B: Footstep SFX envelope step (0=idle, 1..SFX_STEP_LEN=active)
+STATUS_RAM_END          = $33FC
     .if STATUS_RAM_END > $3400
         .error "Status/pickup RAM overflows into title_dlist ($3400)!"
     .endif

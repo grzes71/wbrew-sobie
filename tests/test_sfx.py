@@ -1,4 +1,4 @@
-"""Comprehensive py65 tests for POKEY CH4 gunshot SFX (engine/sfx.asm)."""
+"""Comprehensive py65 tests for POKEY CH2/CH3/CH4 SFX (engine/sfx.asm)."""
 
 from __future__ import annotations
 
@@ -312,16 +312,20 @@ def test_sfx_init_and_all_game_exit_paths_silence_pokey() -> None:
     assert om[AUDC1] == 0 and om[AUDC2] == 0 and om[AUDC3] == 0 and om[AUDC4] == 0
     assert om[labels["SFX_SHOT_IDX"]] == 0
     assert om[labels["SFX_PICKUP_IDX"]] == 0
+    assert om[labels["SFX_STEP_IDX"]] == 0
 
     for exit_kind in ("start", "select", "energy0", "fell_out"):
         mpu_e, om_e, lab_e, _ = _fresh_game_emu()
-        # Start both a shot and a pickup SFX so AUDC4, AUDC3, and both indices are non-zero
+        # Start shot, pickup, and step SFX so AUDC2..4 and all indices are non-zero
         om_e[lab_e["SFX_PICKUP_IDX"]] = 1
+        om_e[lab_e["SFX_STEP_IDX"]] = 1
         _step_game(mpu_e, om_e, lab_e, joy=JOY_CENTRE, trig=0x00)
         assert om_e[lab_e["SFX_SHOT_IDX"]] == 2
         assert om_e[lab_e["SFX_PICKUP_IDX"]] == 2
+        assert om_e[lab_e["SFX_STEP_IDX"]] == 2
         assert om_e[AUDC4] != 0
         assert om_e[AUDC3] != 0
+        assert om_e[AUDC2] != 0
 
         if exit_kind == "start":
             _step_game(mpu_e, om_e, lab_e, consol=0x06)
@@ -340,8 +344,10 @@ def test_sfx_init_and_all_game_exit_paths_silence_pokey() -> None:
 
         assert om_e[AUDC4] == 0
         assert om_e[AUDC3] == 0
+        assert om_e[AUDC2] == 0
         assert om_e[lab_e["SFX_SHOT_IDX"]] == 0
         assert om_e[lab_e["SFX_PICKUP_IDX"]] == 0
+        assert om_e[lab_e["SFX_STEP_IDX"]] == 0
 
 
 def test_sfx_pickup_tables_invariants() -> None:
@@ -429,3 +435,300 @@ def test_sfx_pickup_and_shot_simultaneous_fall_and_room_transition() -> None:
     _step_game(mpu_t, om_t, lab_t, joy=JOY_CENTRE, trig=0x01)
     assert writes_t == [(AUDF3, exp_p_freq[1]), (AUDC3, exp_p_ctl[1])]
     assert om_t[lab_t["SFX_PICKUP_IDX"]] == 3
+
+
+def _clear_flat_floor(om: ObservableMemory, labels: dict[str, int], floor_row: int = 12) -> None:
+    """Sets up an unobstructed flat floor across all 40 columns at floor_row."""
+    bmap = labels["ROOM_BLOCK_MAP"]
+    lmap = labels["ROOM_LADDER_MAP"]
+    for i in range(120):
+        om[bmap + i] = 0
+        om[lmap + i] = 0
+    for c in range(40):
+        om[bmap + floor_row * 5 + (c >> 3)] |= 0x80 >> (c & 7)
+    om[labels["ZP_HERO_X"]] = 40
+    om[labels["ZP_HERO_Y"]] = labels["HERO_TOP_TO_PF_BOTTOM"] + floor_row * 8
+    _run_subroutine(MPU(memory=om), labels["HERO_ENTER_STANDING"]) if False else None
+
+
+def test_sfx_step_tables_invariants() -> None:
+    """Verify footstep SFX table lengths, volume bounds, final volume == 0, and peak < pickup & shot."""
+    raw_mem = bytearray(65536)
+    _load_xex(XEX_PATH, raw_mem)
+    labels = _parse_labels(LAB_PATH)
+
+    st_len = labels["SFX_STEP_LEN"]
+    assert 1 <= st_len <= 255
+    assert labels["SFX_STEP_CTL_LEN"] == st_len
+    st_ctl = list(raw_mem[labels["SFX_STEP_CTL"] : labels["SFX_STEP_CTL"] + st_len])
+    assert all((b & 0x0F) <= 15 for b in st_ctl)
+    assert (st_ctl[-1] & 0x0F) == 0
+    assert st_ctl[-1] == 0
+
+    st_peak = max(b & 0x0F for b in st_ctl)
+    p_peak = labels["SFX_PICKUP_PEAK_VOL"]
+    s_peak = labels["SFX_SHOT_PEAK_VOL"]
+    assert st_peak < p_peak < s_peak
+    assert labels["SFX_STEP_PEAK_VOL"] == st_peak
+
+    walk_r_count = raw_mem[labels["HERO_SET_COUNT"] + labels["HERO_WALK_RIGHT"]]
+    walk_l_count = raw_mem[labels["HERO_SET_COUNT"] + labels["HERO_WALK_LEFT"]]
+    assert labels["HERO_STEP_SND_TBL_LEN"] == walk_r_count == walk_l_count
+    snd_tbl = list(raw_mem[labels["HERO_STEP_SND_TBL"] : labels["HERO_STEP_SND_TBL"] + walk_r_count])
+    assert all(v in (0, 1) for v in snd_tbl)
+    assert sum(snd_tbl) >= 1
+
+
+def test_sfx_step_walk_left_and_right_matches_frame_entries() -> None:
+    """Walking right and left on flat ground plays exact CH2 envelope once per footstep-frame entry."""
+    raw_mem = bytearray(65536)
+    _load_xex(XEX_PATH, raw_mem)
+    labels = _parse_labels(LAB_PATH)
+    st_len = labels["SFX_STEP_LEN"]
+    exp_freq = list(raw_mem[labels["SFX_STEP_FREQ"] : labels["SFX_STEP_FREQ"] + st_len])
+    exp_ctl = list(raw_mem[labels["SFX_STEP_CTL"] : labels["SFX_STEP_CTL"] + st_len])
+    anim_ticks = labels["HERO_WALK_ANIM_TICKS"]
+    walk_r_count = raw_mem[labels["HERO_SET_COUNT"] + labels["HERO_WALK_RIGHT"]]
+    snd_tbl = list(raw_mem[labels["HERO_STEP_SND_TBL"] : labels["HERO_STEP_SND_TBL"] + walk_r_count])
+    cycle_frames = walk_r_count * anim_ticks
+    n_cycles = 2
+    total_frames = n_cycles * cycle_frames
+
+    for joy, start_x in ((JOY_RIGHT, 16), (JOY_LEFT, 128)):
+        mpu, om, lab, writes = _fresh_game_emu()
+        _clear_flat_floor(om, lab, floor_row=12)
+        om[lab["ZP_HERO_X"]] = start_x
+        _run_subroutine(mpu, lab["HERO_ENTER_STANDING"])
+        # Ensure no pending room change
+        om[lab["ZP_ROOM_CHANGE_REQ"]] = 0
+
+        writes.clear()
+        expected_entries = 0
+        active_step = 0
+        prev_frame = om[lab["ZP_HERO_ANIM_FRAME"]]
+
+        for _ in range(total_frames):
+            frame_writes_start = len(writes)
+            _step_game(mpu, om, lab, joy=joy)
+            frame_writes = writes[frame_writes_start:]
+
+            cur_frame = om[lab["ZP_HERO_ANIM_FRAME"]]
+            if cur_frame != prev_frame and snd_tbl[cur_frame]:
+                expected_entries += 1
+                active_step = 1
+            prev_frame = cur_frame
+
+            if active_step > 0:
+                assert frame_writes == [(AUDF2, exp_freq[active_step - 1]), (AUDC2, exp_ctl[active_step - 1])]
+                active_step += 1
+                if active_step > st_len:
+                    active_step = 0
+            else:
+                assert frame_writes == []
+
+        assert expected_entries == n_cycles * sum(snd_tbl)
+        # Drain any trailing step from the final frame
+        for _ in range(st_len):
+            _step_game(mpu, om, lab, joy=JOY_CENTRE)
+        assert om[AUDC2] == 0
+        assert om[lab["SFX_STEP_IDX"]] == 0
+
+
+def test_sfx_step_silent_in_non_walking_and_blocked_states() -> None:
+    """No footstep sound when idle, squatting, shooting, jumping, falling, climbing, or blocked."""
+    mpu, om, lab, writes = _fresh_game_emu()
+    _clear_flat_floor(om, lab, floor_row=12)
+    _run_subroutine(mpu, lab["HERO_ENTER_STANDING"])
+
+    # 1. Idle
+    writes.clear()
+    for _ in range(15):
+        _step_game(mpu, om, lab, joy=JOY_CENTRE)
+    assert writes == []
+
+    # 2. Squatting
+    writes.clear()
+    for _ in range(10):
+        _step_game(mpu, om, lab, joy=JOY_DOWN)
+    assert writes == []
+    _step_game(mpu, om, lab, joy=JOY_CENTRE)
+
+    # 3. Shooting (only CH4 writes, 0 CH2 writes)
+    writes.clear()
+    _step_game(mpu, om, lab, joy=JOY_CENTRE, trig=0x00)
+    for _ in range(lab["SFX_SHOT_LEN"] + 4):
+        _step_game(mpu, om, lab, joy=JOY_CENTRE, trig=0x01)
+    assert all(addr in (AUDF4, AUDC4) for addr, _ in writes)
+
+    # 4. Jumping & Falling
+    writes.clear()
+    _step_game(mpu, om, lab, joy=JOY_UP_RIGHT)
+    while om[lab["ZP_HERO_STATE"]] != lab["HERO_STATE_STANDING"]:
+        _step_game(mpu, om, lab, joy=JOY_CENTRE)
+    assert writes == []
+
+    # 5. Ladder climbing
+    col = om[lab["ZP_HERO_X"]] >> 2
+    row = (om[lab["ZP_HERO_Y"]] - lab["HERO_TOP_TO_PF_BOTTOM"]) >> 3
+    lmap = lab["ROOM_LADDER_MAP"]
+    for r in range(max(0, row - 4), row + 1):
+        om[lmap + r * 5 + (col >> 3)] |= 0x80 >> (col & 7)
+    writes.clear()
+    for _ in range(12):
+        _step_game(mpu, om, lab, joy=JOY_UP)
+    assert om[lab["ZP_HERO_STATE"]] == lab["HERO_STATE_ON_LADDER"]
+    assert writes == []
+
+    # 6. Blocked against wall
+    _clear_flat_floor(om, lab, floor_row=12)
+    bmap = lab["ROOM_BLOCK_MAP"]
+    # Wall at col 12, rows 9..11; hero at x=40 (cols 10..11, flush)
+    for r in range(9, 12):
+        om[bmap + r * 5 + (12 >> 3)] |= 0x80 >> (12 & 7)
+    _run_subroutine(mpu, lab["HERO_ENTER_STANDING"])
+    writes.clear()
+    for _ in range(30):
+        _step_game(mpu, om, lab, joy=JOY_RIGHT)
+    assert writes == []
+
+    # 7. Blocked at screen edge with refused room transition
+    _clear_flat_floor(om, lab, floor_row=12)
+    om[lab["ZP_HERO_X"]] = 0
+    cur_r = om[lab["CUR_ROOM_ID"]]
+    om[lab["ROOM_LEFT"] + cur_r] = 0  # Force no left neighbor -> refused transition
+    _run_subroutine(mpu, lab["HERO_ENTER_STANDING"])
+    writes.clear()
+    for _ in range(30):
+        _step_game(mpu, om, lab, joy=JOY_LEFT)
+    assert writes == []
+
+
+def test_sfx_step_edge_cases_reversal_ledge_shot_landing_room_transition() -> None:
+    """Reversal has no double sound; ledge fall is silent on fall frame; active step finishes across fall & room switch."""
+    raw_mem = bytearray(65536)
+    _load_xex(XEX_PATH, raw_mem)
+    labels = _parse_labels(LAB_PATH)
+    st_len = labels["SFX_STEP_LEN"]
+    exp_freq = list(raw_mem[labels["SFX_STEP_FREQ"] : labels["SFX_STEP_FREQ"] + st_len])
+    exp_ctl = list(raw_mem[labels["SFX_STEP_CTL"] : labels["SFX_STEP_CTL"] + st_len])
+    anim_ticks = labels["HERO_WALK_ANIM_TICKS"]
+    walk_r_count = raw_mem[labels["HERO_SET_COUNT"] + labels["HERO_WALK_RIGHT"]]
+
+    # 1. Reversal right after a wrap-to-0 footstep never causes a double sound
+    mpu, om, lab, writes = _fresh_game_emu()
+    _clear_flat_floor(om, lab, floor_row=12)
+    om[lab["ZP_HERO_X"]] = 16
+    _run_subroutine(mpu, lab["HERO_ENTER_STANDING"])
+    cycle_frames = walk_r_count * anim_ticks
+    for _ in range(cycle_frames - 1):
+        _step_game(mpu, om, lab, joy=JOY_RIGHT)
+    writes.clear()
+    # Frame cycle_frames-1: wraps 4 -> 0 and triggers step 0
+    _step_game(mpu, om, lab, joy=JOY_RIGHT)
+    assert writes == [(AUDF2, exp_freq[0]), (AUDC2, exp_ctl[0])]
+    # Immediately reverse to LEFT: must advance step 1 cleanly, NOT restart step 0
+    writes.clear()
+    _step_game(mpu, om, lab, joy=JOY_LEFT)
+    assert writes == [(AUDF2, exp_freq[1]), (AUDC2, exp_ctl[1])]
+
+    # 2. Walking off a ledge: no sound on the frame fall starts, even if anim_timer == 1
+    mpu2, om2, lab2, writes2 = _fresh_game_emu()
+    _clear_flat_floor(om2, lab2, floor_row=12)
+    # Clear floor cols 10..39 so hero at x=39 (cols 9..11) falls on next step right (x=40, cols 10..11)
+    bmap = lab2["ROOM_BLOCK_MAP"]
+    for c in range(10, 40):
+        om2[bmap + 12 * 5 + (c >> 3)] &= ~(0x80 >> (c & 7))
+    om2[lab2["ZP_HERO_X"]] = 39
+    _run_subroutine(mpu2, lab2["HERO_ENTER_STANDING"])
+    om2[lab2["ZP_HERO_ANIM_FRAME"]] = 2
+    om2[lab2["ZP_HERO_ANIM_TIMER"]] = 1
+    om2[lab2["ZP_HERO_WALK_SUB"]] = 0
+    writes2.clear()
+    _step_game(mpu2, om2, lab2, joy=JOY_RIGHT)
+    assert om2[lab2["ZP_HERO_STATE"]] == lab2["HERO_STATE_FALLING"]
+    assert writes2 == []
+
+    # 3. Active step envelope finishes cleanly after walking off a ledge
+    mpu3, om3, lab3, writes3 = _fresh_game_emu()
+    _clear_flat_floor(om3, lab3, floor_row=12)
+    om3[lab3["ZP_HERO_X"]] = 16
+    _run_subroutine(mpu3, lab3["HERO_ENTER_STANDING"])
+    # Trigger step 0 on a flat floor frame
+    om3[lab3["ZP_HERO_ANIM_FRAME"]] = 2
+    om3[lab3["ZP_HERO_ANIM_TIMER"]] = 1
+    om3[lab3["ZP_HERO_WALK_SUB"]] = 0
+    writes3.clear()
+    _step_game(mpu3, om3, lab3, joy=JOY_RIGHT)
+    assert writes3 == [(AUDF2, exp_freq[0]), (AUDC2, exp_ctl[0])]
+    # Remove floor so hero falls on next frame; remaining steps still complete
+    for i in range(120):
+        om3[lab3["ROOM_BLOCK_MAP"] + i] = 0
+    for step in range(1, st_len):
+        writes3.clear()
+        _step_game(mpu3, om3, lab3, joy=JOY_CENTRE)
+        assert writes3 == [(AUDF2, exp_freq[step]), (AUDC2, exp_ctl[step])]
+    assert om3[AUDC2] == 0
+    assert om3[lab3["SFX_STEP_IDX"]] == 0
+
+    # 4. Accepted room transition mid-step continues without cut or double-step
+    mpu_t, om_t, lab_t, writes_t = _fresh_game_emu()
+    cur_r = om_t[lab_t["CUR_ROOM_ID"]]
+    target_r = om_t[lab_t["ROOM_RIGHT"] + cur_r]
+    edge = lab_t["ROOM_EDGE_RIGHT"] if target_r != 0 else lab_t["ROOM_EDGE_LEFT"]
+    if target_r == 0:
+        target_r = om_t[lab_t["ROOM_LEFT"] + cur_r]
+    assert target_r != 0
+    writes_t.clear()
+    om_t[lab_t["SFX_STEP_IDX"]] = 1
+    _step_game(mpu_t, om_t, lab_t, joy=JOY_CENTRE)
+    assert writes_t == [(AUDF2, exp_freq[0]), (AUDC2, exp_ctl[0])]
+    assert om_t[lab_t["SFX_STEP_IDX"]] == 2
+    om_t[lab_t["ZP_ROOM_CHANGE_REQ"]] = edge
+    _run_subroutine(mpu_t, lab_t["GAME_TRY_ROOM_TRANSITION"])
+    writes_t.clear()
+    _step_game(mpu_t, om_t, lab_t, joy=JOY_CENTRE)
+    assert writes_t == [(AUDF2, exp_freq[1]), (AUDC2, exp_ctl[1])]
+    assert om_t[lab_t["SFX_STEP_IDX"]] == 3
+
+
+def test_sfx_step_pickup_shot_simultaneous_three_channels() -> None:
+    """Shot (CH4), pickup (CH3), and step (CH2) play simultaneously with 0 writes to CH1 or AUDCTL."""
+    raw_mem = bytearray(65536)
+    _load_xex(XEX_PATH, raw_mem)
+    labels = _parse_labels(LAB_PATH)
+    s_len = labels["SFX_SHOT_LEN"]
+    p_len = labels["SFX_PICKUP_LEN"]
+    st_len = labels["SFX_STEP_LEN"]
+    exp_s_freq = list(raw_mem[labels["SFX_SHOT_FREQ"] : labels["SFX_SHOT_FREQ"] + s_len])
+    exp_s_ctl = list(raw_mem[labels["SFX_SHOT_CTL"] : labels["SFX_SHOT_CTL"] + s_len])
+    exp_p_freq = list(raw_mem[labels["SFX_PICKUP_FREQ"] : labels["SFX_PICKUP_FREQ"] + p_len])
+    exp_p_ctl = list(raw_mem[labels["SFX_PICKUP_CTL"] : labels["SFX_PICKUP_CTL"] + p_len])
+    exp_st_freq = list(raw_mem[labels["SFX_STEP_FREQ"] : labels["SFX_STEP_FREQ"] + st_len])
+    exp_st_ctl = list(raw_mem[labels["SFX_STEP_CTL"] : labels["SFX_STEP_CTL"] + st_len])
+
+    mpu, om, lab, writes = _fresh_game_emu()
+    writes.clear()
+    om[lab["SFX_PICKUP_IDX"]] = 1
+    om[lab["SFX_STEP_IDX"]] = 1
+    _step_game(mpu, om, lab, joy=JOY_CENTRE, trig=0x00)
+    assert writes == [
+        (AUDF4, exp_s_freq[0]),
+        (AUDC4, exp_s_ctl[0]),
+        (AUDF3, exp_p_freq[0]),
+        (AUDC3, exp_p_ctl[0]),
+        (AUDF2, exp_st_freq[0]),
+        (AUDC2, exp_st_ctl[0]),
+    ]
+    for step in range(1, max(s_len, p_len, st_len)):
+        writes.clear()
+        _step_game(mpu, om, lab, joy=JOY_CENTRE, trig=0x01)
+        expected: list[tuple[int, int]] = []
+        if step < s_len:
+            expected.extend([(AUDF4, exp_s_freq[step]), (AUDC4, exp_s_ctl[step])])
+        if step < p_len:
+            expected.extend([(AUDF3, exp_p_freq[step]), (AUDC3, exp_p_ctl[step])])
+        if step < st_len:
+            expected.extend([(AUDF2, exp_st_freq[step]), (AUDC2, exp_st_ctl[step])])
+        assert writes == expected
+    assert om[AUDC2] == 0 and om[AUDC3] == 0 and om[AUDC4] == 0
+    assert om[lab["SFX_STEP_IDX"]] == 0 and om[lab["SFX_PICKUP_IDX"]] == 0 and om[lab["SFX_SHOT_IDX"]] == 0

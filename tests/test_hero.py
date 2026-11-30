@@ -310,6 +310,7 @@ def _build_synthetic_hero_env(
                 "hero_prev_up    = $33F7",
                 "sfx_shot_idx    = $33F9",
                 "sfx_pickup_idx  = $33FA",
+                "sfx_step_idx    = $33FB",
                 "ROOM_DLIST_LEN  = 36",
                 "room_dlist      = $3440",
                 "cur_row_style   = $3468",

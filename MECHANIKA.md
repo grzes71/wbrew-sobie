@@ -169,6 +169,10 @@ sterowania w silniku i powinno być aktualizowane razem z kodem.
     przez nie przechodzić.
 -   Gdy pod stopami Kovala nie ma podłoża (ani drabiny), Koval spada.
 -   Kucanie jest możliwe tylko na podłożu.
+-   Podczas chodzenia po podłożu na klatkach kontaktu stopy z ziemią
+    odtwarzany jest cichy dźwięk kroków (POKEY CH2); w pozostałych
+    stanach (stanie, kucanie, strzał, skok, spadanie, drabina,
+    zablokowanie o ścianę lub krawędź) dźwięk kroków nie gra.
 
 ### 3.3. Skok
 

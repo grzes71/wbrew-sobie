@@ -340,7 +340,7 @@
     jsr hazard_update
 
 @run_sfx
-    ; 3b. Sound effects: advance active shot (CH4) & pickup (CH3) SFX once per frame
+    ; 3b. Sound effects: advance active shot (CH4), pickup (CH3) & step (CH2) SFX once per frame
     jsr sfx_update
 
 @check_energy

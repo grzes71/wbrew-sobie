@@ -1,8 +1,9 @@
 ; ==============================================================================
-; ENGINE/SFX.ASM — Table-Driven POKEY CH3/CH4 Sound Effects (STATE_GAME)
+; ENGINE/SFX.ASM — Table-Driven POKEY CH2/CH3/CH4 Sound Effects (STATE_GAME)
 ; Target: MOS 6502 (official opcodes only)
 ;   - CH4 (AUDF4 = $D206, AUDC4 = $D207): Gunshot SFX
 ;   - CH3 (AUDF3 = $D204, AUDC3 = $D205): Pickup SFX
+;   - CH2 (AUDF2 = $D202, AUDC2 = $D203): Footstep SFX
 ; ==============================================================================
 
 ; --- Tunable Shot SFX Envelope Tables (SoA, 1 step per PAL 50 Hz frame) ---
@@ -36,6 +37,22 @@ sfx_pickup_ctl
 SFX_PICKUP_CTL_LEN      = * - sfx_pickup_ctl
 SFX_PICKUP_LAST_CTL     = $00       ; Final step must end in volume 0 (AUDC3 = 0)
 
+; --- Tunable Footstep SFX Envelope Tables (SoA, 1 step per PAL 50 Hz frame) ---
+; Character: Low-pitched 17-bit poly noise ($80) soft dull tap ($A0 -> $C0)
+;            with fast decay from volume 3 to 0 over 3 PAL frames (~60 ms).
+;            Quietest SFX in the game (peak 3 < pickup 8 < shot 10).
+SFX_STEP_DISTORTION     = $80       ; Poly noise ($80)
+SFX_STEP_PEAK_VOL       = 3         ; Peak volume nibble (must stay < SFX_PICKUP_PEAK_VOL & SFX_SHOT_PEAK_VOL)
+
+sfx_step_freq
+    dta $A0, $C0, $00
+SFX_STEP_LEN            = * - sfx_step_freq
+
+sfx_step_ctl
+    dta $83, $81, $00
+SFX_STEP_CTL_LEN        = * - sfx_step_ctl
+SFX_STEP_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC2 = 0)
+
 ; --- Assembly-Time Envelope Guards ---
     .if (SFX_SHOT_LEN < 1) || (SFX_SHOT_LEN > 255)
         .error "SFX_SHOT_LEN must be in 1..255!"
@@ -61,15 +78,34 @@ SFX_PICKUP_LAST_CTL     = $00       ; Final step must end in volume 0 (AUDC3 = 0
     .if SFX_PICKUP_PEAK_VOL >= SFX_SHOT_PEAK_VOL
         .error "SFX_PICKUP_PEAK_VOL must be < SFX_SHOT_PEAK_VOL!"
     .endif
+    .if (SFX_STEP_LEN < 1) || (SFX_STEP_LEN > 255)
+        .error "SFX_STEP_LEN must be in 1..255!"
+    .endif
+    .if SFX_STEP_CTL_LEN <> SFX_STEP_LEN
+        .error "sfx_step_ctl length must match sfx_step_freq length!"
+    .endif
+    .if (SFX_STEP_LAST_CTL & $0F) <> 0
+        .error "Final sfx_step_ctl step must have volume 0!"
+    .endif
+    .if SFX_STEP_PEAK_VOL > 15
+        .error "SFX_STEP_PEAK_VOL must be <= 15!"
+    .endif
+    .if SFX_STEP_PEAK_VOL >= SFX_PICKUP_PEAK_VOL
+        .error "SFX_STEP_PEAK_VOL must be < SFX_PICKUP_PEAK_VOL!"
+    .endif
+    .if SFX_STEP_PEAK_VOL >= SFX_SHOT_PEAK_VOL
+        .error "SFX_STEP_PEAK_VOL must be < SFX_SHOT_PEAK_VOL!"
+    .endif
 
 ; ------------------------------------------------------------------------------
 ; sfx_init — Silences all 4 POKEY channels, resets AUDCTL=0, ensures SKCTL=$03,
-;            and clears sfx_shot_idx / sfx_pickup_idx (called in game_enter)
+;            and clears sfx_shot_idx / sfx_pickup_idx / sfx_step_idx (game_enter)
 ; ------------------------------------------------------------------------------
 .proc sfx_init
     lda #0
     sta sfx_shot_idx
     sta sfx_pickup_idx
+    sta sfx_step_idx
     sta AUDCTL
     sta AUDF1
     sta AUDC1
@@ -85,23 +121,23 @@ SFX_PICKUP_LAST_CTL     = $00       ; Final step must end in volume 0 (AUDC3 = 0
 .endp
 
 ; ------------------------------------------------------------------------------
-; sfx_stop — Immediately silences CH3 & CH4 and clears SFX indices (game_leave)
+; sfx_stop — Immediately silences CH2, CH3 & CH4 and clears SFX indices (game_leave)
 ; ------------------------------------------------------------------------------
 .proc sfx_stop
     lda #0
     sta sfx_shot_idx
     sta sfx_pickup_idx
+    sta sfx_step_idx
+    sta AUDC2
     sta AUDC3
     sta AUDC4
     rts
 .endp
 
 ; ------------------------------------------------------------------------------
-; sfx_update — Advances active shot (CH4) and pickup (CH3) SFX once per frame
-;              Idle cost: 20 cyc (+ 6 JSR = 26 cyc), 0 POKEY writes.
-;              Active CH4 only: 54..56 cyc (incl. JSR/RTS).
-;              Active CH3 only: 54..55 cyc (incl. JSR/RTS).
-;              Both active: 94..96 cyc (incl. JSR/RTS).
+; sfx_update — Advances active shot (CH4), pickup (CH3) & step (CH2) SFX once/frame
+;              Idle cost: 27 cyc (+ 6 JSR = 33 cyc), 0 POKEY writes (+7 vs CH3/CH4).
+;              Active CH2 only: 55..56 cyc (+ 6 JSR = 61..62 cyc).
 ; ------------------------------------------------------------------------------
 .proc sfx_update
     lda sfx_shot_idx                    ; 4
@@ -120,7 +156,7 @@ SFX_PICKUP_LAST_CTL     = $00       ; Final step must end in volume 0 (AUDC3 = 0
 
 @chk_pickup
     lda sfx_pickup_idx                  ; 4
-    beq @idle                           ; 2/3   0 = idle -> 0 CH3 writes
+    beq @chk_step                       ; 2/3   0 = idle -> 0 CH3 writes
     tax                                 ; 2     X = 1..SFX_PICKUP_LEN
     lda sfx_pickup_freq - 1,x           ; 4
     sta AUDF3                           ; 4
@@ -132,6 +168,21 @@ SFX_PICKUP_LAST_CTL     = $00       ; Final step must end in volume 0 (AUDC3 = 0
     ldx #0                              ; 2     Final step (AUDC3=0) written -> go idle
 @pickup_store
     stx sfx_pickup_idx                  ; 4
+
+@chk_step
+    lda sfx_step_idx                    ; 4
+    beq @idle                           ; 2/3   0 = idle -> 0 CH2 writes
+    tax                                 ; 2     X = 1..SFX_STEP_LEN
+    lda sfx_step_freq - 1,x             ; 4
+    sta AUDF2                           ; 4
+    lda sfx_step_ctl - 1,x              ; 4
+    sta AUDC2                           ; 4
+    inx                                 ; 2
+    cpx #(SFX_STEP_LEN + 1)             ; 2
+    bcc @step_store                     ; 2/3
+    ldx #0                              ; 2     Final step (AUDC2=0) written -> go idle
+@step_store
+    stx sfx_step_idx                    ; 4
 @idle
     rts                                 ; 6
 .endp
