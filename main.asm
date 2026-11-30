@@ -45,7 +45,8 @@ game_consol_prev        = $33F8     ; 1 B: Previous frame CONSOL START/SELECT bi
 sfx_shot_idx            = $33F9     ; 1 B: Shot SFX envelope step (0=idle, 1..SFX_SHOT_LEN=active)
 sfx_pickup_idx          = $33FA     ; 1 B: Pickup SFX envelope step (0=idle, 1..SFX_PICKUP_LEN=active)
 sfx_step_idx            = $33FB     ; 1 B: Footstep SFX envelope step (0=idle, 1..SFX_STEP_LEN=active)
-STATUS_RAM_END          = $33FC
+sfx_jump_idx            = $33FC     ; 1 B: Jump SFX envelope step (0=idle, 1..SFX_JUMP_LEN=active)
+STATUS_RAM_END          = $33FD
     .if STATUS_RAM_END > $3400
         .error "Status/pickup RAM overflows into title_dlist ($3400)!"
     .endif

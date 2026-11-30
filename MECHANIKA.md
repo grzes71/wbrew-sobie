@@ -189,6 +189,11 @@ sterowania w silniku i powinno być aktualizowane razem z kodem.
     samoczynnego podskoku.
 -   Po skoku Koval wraca do normalnej fizyki i ląduje na podłożu
     blockable albo na drabinie (patrz 3.4).
+-   Każde faktyczne rozpoczęcie skoku (ukośnego, pionowego w miejscu lub z
+    drabiny przez `FIRE`) odtwarza krótki dźwięk skoku (POKEY CH1);
+    pozostałe stany (lądowanie, zwykłe spadanie, złapanie drabiny w
+    locie, zignorowana próba skoku) są bezgłośne. Pozostałe zasady
+    skoku bez zmian.
 -   *Znane ograniczenie:* przy jednoczesnym wychyleniu `Góra` i
     `Lewo`/`Prawo` z opóźnieniem o 1 klatkę pierwsza klatka z samym
     `Góra` może uruchomić skok pionowy zamiast ukośnego.

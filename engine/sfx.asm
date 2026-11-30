@@ -1,9 +1,10 @@
 ; ==============================================================================
-; ENGINE/SFX.ASM — Table-Driven POKEY CH2/CH3/CH4 Sound Effects (STATE_GAME)
+; ENGINE/SFX.ASM — Table-Driven POKEY CH1/CH2/CH3/CH4 Sound Effects (STATE_GAME)
 ; Target: MOS 6502 (official opcodes only)
 ;   - CH4 (AUDF4 = $D206, AUDC4 = $D207): Gunshot SFX
 ;   - CH3 (AUDF3 = $D204, AUDC3 = $D205): Pickup SFX
 ;   - CH2 (AUDF2 = $D202, AUDC2 = $D203): Footstep SFX
+;   - CH1 (AUDF1 = $D200, AUDC1 = $D201): Jump SFX
 ; ==============================================================================
 
 ; --- Tunable Shot SFX Envelope Tables (SoA, 1 step per PAL 50 Hz frame) ---
@@ -53,6 +54,22 @@ sfx_step_ctl
 SFX_STEP_CTL_LEN        = * - sfx_step_ctl
 SFX_STEP_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC2 = 0)
 
+; --- Tunable Jump SFX Envelope Tables (SoA, 1 step per PAL 50 Hz frame) ---
+; Character: Pure tone ($A0) light upward hop glide ($60 -> $38, lower register
+;            than pickup $2F -> $1F) with fast rise (4 -> 6) and decay to 0
+;            over 9 PAL frames (~180 ms). Peak 6 (> step 3, < pickup 8 < shot 10).
+SFX_JUMP_DISTORTION     = $A0       ; Pure square tone ($A0)
+SFX_JUMP_PEAK_VOL       = 6         ; Peak volume nibble (SFX_STEP_PEAK_VOL < peak < SFX_PICKUP_PEAK_VOL)
+
+sfx_jump_freq
+    dta $60, $59, $52, $4C, $46, $41, $3C, $38, $00
+SFX_JUMP_LEN            = * - sfx_jump_freq
+
+sfx_jump_ctl
+    dta $A4, $A6, $A6, $A5, $A4, $A3, $A2, $A1, $00
+SFX_JUMP_CTL_LEN        = * - sfx_jump_ctl
+SFX_JUMP_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC1 = 0)
+
 ; --- Assembly-Time Envelope Guards ---
     .if (SFX_SHOT_LEN < 1) || (SFX_SHOT_LEN > 255)
         .error "SFX_SHOT_LEN must be in 1..255!"
@@ -96,16 +113,38 @@ SFX_STEP_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC2 = 0
     .if SFX_STEP_PEAK_VOL >= SFX_SHOT_PEAK_VOL
         .error "SFX_STEP_PEAK_VOL must be < SFX_SHOT_PEAK_VOL!"
     .endif
+    .if (SFX_JUMP_LEN < 1) || (SFX_JUMP_LEN > 255)
+        .error "SFX_JUMP_LEN must be in 1..255!"
+    .endif
+    .if SFX_JUMP_CTL_LEN <> SFX_JUMP_LEN
+        .error "sfx_jump_ctl length must match sfx_jump_freq length!"
+    .endif
+    .if (SFX_JUMP_LAST_CTL & $0F) <> 0
+        .error "Final sfx_jump_ctl step must have volume 0!"
+    .endif
+    .if SFX_JUMP_PEAK_VOL > 15
+        .error "SFX_JUMP_PEAK_VOL must be <= 15!"
+    .endif
+    .if SFX_JUMP_PEAK_VOL <= SFX_STEP_PEAK_VOL
+        .error "SFX_JUMP_PEAK_VOL must be > SFX_STEP_PEAK_VOL!"
+    .endif
+    .if SFX_JUMP_PEAK_VOL >= SFX_PICKUP_PEAK_VOL
+        .error "SFX_JUMP_PEAK_VOL must be < SFX_PICKUP_PEAK_VOL!"
+    .endif
+    .if SFX_JUMP_PEAK_VOL >= SFX_SHOT_PEAK_VOL
+        .error "SFX_JUMP_PEAK_VOL must be < SFX_SHOT_PEAK_VOL!"
+    .endif
 
 ; ------------------------------------------------------------------------------
 ; sfx_init — Silences all 4 POKEY channels, resets AUDCTL=0, ensures SKCTL=$03,
-;            and clears sfx_shot_idx / sfx_pickup_idx / sfx_step_idx (game_enter)
+;            and clears all SFX indices (game_enter)
 ; ------------------------------------------------------------------------------
 .proc sfx_init
     lda #0
     sta sfx_shot_idx
     sta sfx_pickup_idx
     sta sfx_step_idx
+    sta sfx_jump_idx
     sta AUDCTL
     sta AUDF1
     sta AUDC1
@@ -121,13 +160,15 @@ SFX_STEP_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC2 = 0
 .endp
 
 ; ------------------------------------------------------------------------------
-; sfx_stop — Immediately silences CH2, CH3 & CH4 and clears SFX indices (game_leave)
+; sfx_stop — Immediately silences CH1..CH4 and clears all SFX indices (game_leave)
 ; ------------------------------------------------------------------------------
 .proc sfx_stop
     lda #0
     sta sfx_shot_idx
     sta sfx_pickup_idx
     sta sfx_step_idx
+    sta sfx_jump_idx
+    sta AUDC1
     sta AUDC2
     sta AUDC3
     sta AUDC4
@@ -135,9 +176,10 @@ SFX_STEP_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC2 = 0
 .endp
 
 ; ------------------------------------------------------------------------------
-; sfx_update — Advances active shot (CH4), pickup (CH3) & step (CH2) SFX once/frame
-;              Idle cost: 27 cyc (+ 6 JSR = 33 cyc), 0 POKEY writes (+7 vs CH3/CH4).
-;              Active CH2 only: 55..56 cyc (+ 6 JSR = 61..62 cyc).
+; sfx_update — Advances active shot (CH4), pickup (CH3), step (CH2) & jump (CH1) SFX
+;              Idle cost: 34 cyc (+ 6 JSR = 40 cyc), 0 POKEY writes.
+;              Active CH1 only: 62..63 cyc (+ 6 JSR = 68..69 cyc).
+;              All 4 active: 146..150 cyc (+ 6 JSR = 152..156 cyc).
 ; ------------------------------------------------------------------------------
 .proc sfx_update
     lda sfx_shot_idx                    ; 4
@@ -171,7 +213,7 @@ SFX_STEP_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC2 = 0
 
 @chk_step
     lda sfx_step_idx                    ; 4
-    beq @idle                           ; 2/3   0 = idle -> 0 CH2 writes
+    beq @chk_jump                       ; 2/3   0 = idle -> 0 CH2 writes
     tax                                 ; 2     X = 1..SFX_STEP_LEN
     lda sfx_step_freq - 1,x             ; 4
     sta AUDF2                           ; 4
@@ -183,6 +225,21 @@ SFX_STEP_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC2 = 0
     ldx #0                              ; 2     Final step (AUDC2=0) written -> go idle
 @step_store
     stx sfx_step_idx                    ; 4
+
+@chk_jump
+    lda sfx_jump_idx                    ; 4
+    beq @idle                           ; 2/3   0 = idle -> 0 CH1 writes
+    tax                                 ; 2     X = 1..SFX_JUMP_LEN
+    lda sfx_jump_freq - 1,x             ; 4
+    sta AUDF1                           ; 4
+    lda sfx_jump_ctl - 1,x              ; 4
+    sta AUDC1                           ; 4
+    inx                                 ; 2
+    cpx #(SFX_JUMP_LEN + 1)             ; 2
+    bcc @jump_store                     ; 2/3
+    ldx #0                              ; 2     Final step (AUDC1=0) written -> go idle
+@jump_store
+    stx sfx_jump_idx                    ; 4
 @idle
     rts                                 ; 6
 .endp

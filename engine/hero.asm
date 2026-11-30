@@ -857,6 +857,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta zp_hero_state                   ; 3
     lda #1                              ; 2
     sta zp_hero_dirty                   ; 3
+    sta sfx_jump_idx                    ; 4     Start/restart jump SFX (step 0)
     jmp hero_update_jump                ; 3+
 .endp
 
