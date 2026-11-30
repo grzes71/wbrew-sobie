@@ -311,13 +311,17 @@ def test_sfx_init_and_all_game_exit_paths_silence_pokey() -> None:
     assert om[SKCTL] == 0x03
     assert om[AUDC1] == 0 and om[AUDC2] == 0 and om[AUDC3] == 0 and om[AUDC4] == 0
     assert om[labels["SFX_SHOT_IDX"]] == 0
+    assert om[labels["SFX_PICKUP_IDX"]] == 0
 
     for exit_kind in ("start", "select", "energy0", "fell_out"):
         mpu_e, om_e, lab_e, _ = _fresh_game_emu()
-        # Start a shot so AUDC4 and sfx_shot_idx are non-zero
+        # Start both a shot and a pickup SFX so AUDC4, AUDC3, and both indices are non-zero
+        om_e[lab_e["SFX_PICKUP_IDX"]] = 1
         _step_game(mpu_e, om_e, lab_e, joy=JOY_CENTRE, trig=0x00)
         assert om_e[lab_e["SFX_SHOT_IDX"]] == 2
+        assert om_e[lab_e["SFX_PICKUP_IDX"]] == 2
         assert om_e[AUDC4] != 0
+        assert om_e[AUDC3] != 0
 
         if exit_kind == "start":
             _step_game(mpu_e, om_e, lab_e, consol=0x06)
@@ -335,4 +339,93 @@ def test_sfx_init_and_all_game_exit_paths_silence_pokey() -> None:
             assert om_e[lab_e["ZP_NEXT_STATE"]] == lab_e["STATE_GAME_OVER_FAILURE"]
 
         assert om_e[AUDC4] == 0
+        assert om_e[AUDC3] == 0
         assert om_e[lab_e["SFX_SHOT_IDX"]] == 0
+        assert om_e[lab_e["SFX_PICKUP_IDX"]] == 0
+
+
+def test_sfx_pickup_tables_invariants() -> None:
+    """Verify pickup SFX envelope lengths, volume bounds (<=15), final volume == 0, and peak < shot peak."""
+    raw_mem = bytearray(65536)
+    _load_xex(XEX_PATH, raw_mem)
+    labels = _parse_labels(LAB_PATH)
+
+    p_len = labels["SFX_PICKUP_LEN"]
+    assert 1 <= p_len <= 255
+    assert labels["SFX_PICKUP_CTL_LEN"] == p_len
+    p_ctl = list(raw_mem[labels["SFX_PICKUP_CTL"] : labels["SFX_PICKUP_CTL"] + p_len])
+    assert all((b & 0x0F) <= 15 for b in p_ctl)
+    assert (p_ctl[-1] & 0x0F) == 0
+    assert p_ctl[-1] == 0
+
+    s_len = labels["SFX_SHOT_LEN"]
+    s_ctl = list(raw_mem[labels["SFX_SHOT_CTL"] : labels["SFX_SHOT_CTL"] + s_len])
+    p_peak = max(b & 0x0F for b in p_ctl)
+    s_peak = max(b & 0x0F for b in s_ctl)
+    assert p_peak < s_peak
+    assert labels["SFX_PICKUP_PEAK_VOL"] == p_peak
+    assert labels["SFX_SHOT_PEAK_VOL"] == s_peak
+
+
+def test_sfx_pickup_and_shot_simultaneous_fall_and_room_transition() -> None:
+    """Pickup (CH3) and shot (CH4) play independently in same frame, across fall, and across room switch."""
+    raw_mem = bytearray(65536)
+    _load_xex(XEX_PATH, raw_mem)
+    labels = _parse_labels(LAB_PATH)
+    p_len = labels["SFX_PICKUP_LEN"]
+    s_len = labels["SFX_SHOT_LEN"]
+    exp_p_freq = list(raw_mem[labels["SFX_PICKUP_FREQ"] : labels["SFX_PICKUP_FREQ"] + p_len])
+    exp_p_ctl = list(raw_mem[labels["SFX_PICKUP_CTL"] : labels["SFX_PICKUP_CTL"] + p_len])
+    exp_s_freq = list(raw_mem[labels["SFX_SHOT_FREQ"] : labels["SFX_SHOT_FREQ"] + s_len])
+    exp_s_ctl = list(raw_mem[labels["SFX_SHOT_CTL"] : labels["SFX_SHOT_CTL"] + s_len])
+
+    # 1. Simultaneous shot + pickup in same frame (both channels write their own envelopes)
+    mpu, om, lab, writes = _fresh_game_emu()
+    writes.clear()
+    om[lab["SFX_PICKUP_IDX"]] = 1
+    _step_game(mpu, om, lab, joy=JOY_CENTRE, trig=0x00)
+    assert writes == [
+        (AUDF4, exp_s_freq[0]),
+        (AUDC4, exp_s_ctl[0]),
+        (AUDF3, exp_p_freq[0]),
+        (AUDC3, exp_p_ctl[0]),
+    ]
+
+    # Clear floor on step 1 so hero falls mid-envelope; both channels still finish cleanly
+    for i in range(120):
+        om[lab["ROOM_BLOCK_MAP"] + i] = 0
+    for step in range(1, max(p_len, s_len)):
+        writes.clear()
+        _step_game(mpu, om, lab, joy=JOY_CENTRE, trig=0x01)
+        expected: list[tuple[int, int]] = []
+        if step < s_len:
+            expected.extend([(AUDF4, exp_s_freq[step]), (AUDC4, exp_s_ctl[step])])
+        if step < p_len:
+            expected.extend([(AUDF3, exp_p_freq[step]), (AUDC3, exp_p_ctl[step])])
+        assert writes == expected
+    assert om[lab["ZP_HERO_STATE"]] == lab["HERO_STATE_FALLING"]
+    assert om[AUDC3] == 0 and om[AUDC4] == 0
+    assert om[lab["SFX_PICKUP_IDX"]] == 0 and om[lab["SFX_SHOT_IDX"]] == 0
+
+    # 2. Accepted room transition mid-pickup SFX: continues without cut or double-step
+    mpu_t, om_t, lab_t, writes_t = _fresh_game_emu()
+    cur_r = om_t[lab_t["CUR_ROOM_ID"]]
+    target_r = om_t[lab_t["ROOM_RIGHT"] + cur_r]
+    edge = lab_t["ROOM_EDGE_RIGHT"] if target_r != 0 else lab_t["ROOM_EDGE_LEFT"]
+    if target_r == 0:
+        target_r = om_t[lab_t["ROOM_LEFT"] + cur_r]
+    assert target_r != 0
+
+    writes_t.clear()
+    om_t[lab_t["SFX_PICKUP_IDX"]] = 1
+    _step_game(mpu_t, om_t, lab_t, joy=JOY_CENTRE, trig=0x01)
+    assert writes_t == [(AUDF3, exp_p_freq[0]), (AUDC3, exp_p_ctl[0])]
+    assert om_t[lab_t["SFX_PICKUP_IDX"]] == 2
+
+    om_t[lab_t["ZP_ROOM_CHANGE_REQ"]] = edge
+    _run_subroutine(mpu_t, lab_t["GAME_TRY_ROOM_TRANSITION"])
+
+    writes_t.clear()
+    _step_game(mpu_t, om_t, lab_t, joy=JOY_CENTRE, trig=0x01)
+    assert writes_t == [(AUDF3, exp_p_freq[1]), (AUDC3, exp_p_ctl[1])]
+    assert om_t[lab_t["SFX_PICKUP_IDX"]] == 3

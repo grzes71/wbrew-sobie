@@ -109,7 +109,7 @@
     ldy #START_Y
     jsr hero_init
     jsr status_init
-    jsr sfx_init                ; Reset AUDCTL=0, SKCTL=$03, silence CH1..4, sfx_shot_idx=0
+    jsr sfx_init                ; Reset AUDCTL=0, SKCTL=$03, silence CH1..4, sfx_*_idx=0
 
     ; 4. Clear stale GTIA collision latches, stale FIRE edge, and arm console-key
     ;    edge detection + post-switch hazard grace
@@ -324,21 +324,24 @@
     lda zp_hero_fell_out
     bne @failure
 
-    ; 1b. Sound effects: advance active shot SFX once per frame (independent of hero state)
-    jsr sfx_update
-
     ; 2. Pickup test: collect touched pickables, update ammo/energy, repair rect in place
     jsr pickups_update
     lda pickup_took_flag
     beq @check_hazard
+    lda #1
+    sta sfx_pickup_idx          ; Start pickup SFX from step 0 (restarts if already playing)
     lda #0
     sta hazard_timer            ; Pickup takes priority: clear stale COLPF3 latch & skip hazard
     sta HITCLR
-    beq @check_energy           ; Unconditional (A == 0)
+    beq @run_sfx                ; Unconditional (A == 0)
 
 @check_hazard
     ; 3. Hazard test: GTIA P0PF/P1PF bit 3 (COLPF3) + HITCLR, drain energy on cadence
     jsr hazard_update
+
+@run_sfx
+    ; 3b. Sound effects: advance active shot (CH4) & pickup (CH3) SFX once per frame
+    jsr sfx_update
 
 @check_energy
     ; 4. Energy check: hero_energy == 0 -> STATE_GAME_OVER_FAILURE

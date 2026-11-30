@@ -43,7 +43,8 @@ hazard_grace            = $33F6     ; 1 B: Post-switch hazard grace (1 = next ga
 hero_prev_up            = $33F7     ; 1 B: Previous frame UP bit (JOY_MASK_UP=1 released, 0 pressed)
 game_consol_prev        = $33F8     ; 1 B: Previous frame CONSOL START/SELECT bits (1=released, 0=pressed)
 sfx_shot_idx            = $33F9     ; 1 B: Shot SFX envelope step (0=idle, 1..SFX_SHOT_LEN=active)
-STATUS_RAM_END          = $33FA
+sfx_pickup_idx          = $33FA     ; 1 B: Pickup SFX envelope step (0=idle, 1..SFX_PICKUP_LEN=active)
+STATUS_RAM_END          = $33FB
     .if STATUS_RAM_END > $3400
         .error "Status/pickup RAM overflows into title_dlist ($3400)!"
     .endif

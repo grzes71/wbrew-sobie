@@ -306,6 +306,7 @@ def _build_synthetic_pickup_xex(tmp_path: Path) -> tuple[Path, Path, dict[str, A
                 "hero_prev_up            = $33F7",
                 "game_consol_prev        = $33F8",
                 "sfx_shot_idx            = $33F9",
+                "sfx_pickup_idx          = $33FA",
                 "ROOM_DLIST_LEN          = 36",
                 "room_dlist              = $3440",
                 "cur_row_style           = $3468",
@@ -1287,4 +1288,116 @@ def test_py65_pickup_path_never_touches_display_registers_or_anim_state(tmp_path
     assert omem[labels["ZP_HERO_Y"]] == hero_y
     assert omem[labels["ZP_HERO_STATE"]] == 0
     assert cyc < 15_000, f"Full pickup frame (hero_update + pickups_update + rect repair) too slow: {cyc} cyc"
+
+
+def test_py65_pickup_sfx_all_kinds_retrigger_max_cap_and_silence(tmp_path: Path) -> None:
+    """Verify CH3 pickup SFX on energy/ammo/both/tagless/repeat/max-capped pickups, multi-pickup, retrigger, hazard silence, and revisit silence."""
+    xex, lab, _doc, _expected = _build_synthetic_pickup_xex(tmp_path)
+    raw_mem = bytearray(65536)
+    _load_xex(xex, raw_mem)
+    labels = _parse_labels(lab)
+    om = ObservableMemory(subject=raw_mem)
+    mpu = MPU(memory=om)
+    mpu.reset()
+
+    audf1, audc1 = 0xD200, 0xD201
+    audf2, audc2 = 0xD202, 0xD203
+    audf3, audc3 = 0xD204, 0xD205
+    audf4, audc4 = 0xD206, 0xD207
+    audctl = 0xD208
+    pokey_addrs = [audf1, audc1, audf2, audc2, audf3, audc3, audf4, audc4, audctl]
+    pokey_writes: list[tuple[int, int]] = []
+    om.subscribe_to_write(pokey_addrs, lambda addr, val: pokey_writes.append((addr, val)))
+
+    p_len = labels["SFX_PICKUP_LEN"]
+    exp_freq = list(raw_mem[labels["SFX_PICKUP_FREQ"] : labels["SFX_PICKUP_FREQ"] + p_len])
+    exp_ctl = list(raw_mem[labels["SFX_PICKUP_CTL"] : labels["SFX_PICKUP_CTL"] + p_len])
+
+    pf_top = labels["PLAYFIELD_TOP_PMG_Y"]
+    hero_w = labels["HERO_SPRITE_WIDTH_CC"]
+    hero_y = pf_top + 12 * 8 - labels["HERO_SPRITE_HEIGHT"]
+
+    def step_frame(*, p0pf: int = 0) -> None:
+        om[labels["ZP_JOY_CURR"]] = JOY_CENTRE
+        om[labels["ZP_FIRE_PRESSED"]] = 0
+        om[labels["ZP_TRIG_CURR"]] = 1
+        om[P0PF] = p0pf
+        om[P1PF] = 0
+        _run_subroutine(mpu, labels["GAME_UPDATE"])
+
+    def assert_full_envelope_from_step0() -> None:
+        assert pokey_writes == [(audf3, exp_freq[0]), (audc3, exp_ctl[0])]
+        for step in range(1, p_len):
+            pokey_writes.clear()
+            step_frame()
+            assert pokey_writes == [(audf3, exp_freq[step]), (audc3, exp_ctl[step])]
+        assert om[audc3] == 0
+        assert om[labels["SFX_PICKUP_IDX"]] == 0
+        pokey_writes.clear()
+        step_frame()
+        assert pokey_writes == []
+
+    _run_subroutine(mpu, labels["GAME_ENTER"])
+    assert om[labels["HERO_ENERGY"]] == labels["HERO_ENERGY_MAX"]
+
+    # 1. Idle frame + COLPF3 non-pickable hazard touch -> 0 POKEY writes
+    pokey_writes.clear()
+    step_frame()
+    assert pokey_writes == []
+    step_frame(p0pf=PF_COL_PF3)
+    assert pokey_writes == []
+    # Restore energy to MAX=100 so next pickup tests "energy already 100"
+    om[labels["HERO_ENERGY"]] = labels["HERO_ENERGY_MAX"]
+
+    # 2. Blockable energy pickup at (10,10) when energy is ALREADY 100 -> sound still plays
+    pokey_writes.clear()
+    om[labels["ZP_HERO_X"]] = 10 * 4 - hero_w
+    om[labels["ZP_HERO_Y"]] = hero_y
+    om[labels["ZP_HERO_STATE"]] = 0
+    step_frame()
+    assert_full_envelope_from_step0()
+
+    # 3. Multiple repeat-xy ammo pickups at (20,10)..(21,11) collected in SAME frame -> starts once
+    pokey_writes.clear()
+    om[labels["ZP_HERO_X"]] = 20 * 4
+    step_frame()
+    assert _read_ammo(om, labels) == 60
+    assert_full_envelope_from_step0()
+
+    # 4. Non-blockable both-tags pickup at (26,11) while ammo is already at max (999) & energy=100,
+    #    then mid-envelope collect blockable tagless (key) pickup at (32,10) -> restarts from step 0!
+    om[labels["HERO_AMMO_LO"]] = 999 & 0xFF
+    om[labels["HERO_AMMO_HI"]] = 999 >> 8
+    pokey_writes.clear()
+    om[labels["ZP_HERO_X"]] = 26 * 4
+    step_frame()
+    assert pokey_writes == [(audf3, exp_freq[0]), (audc3, exp_ctl[0])]
+    pokey_writes.clear()
+    step_frame()
+    assert pokey_writes == [(audf3, exp_freq[1]), (audc3, exp_ctl[1])]
+
+    # Now collect tagless (key) pickup at (32,10) on step 2 -> restarts from step 0
+    pokey_writes.clear()
+    om[labels["ZP_HERO_X"]] = 32 * 4 - hero_w
+    step_frame()
+    assert_full_envelope_from_step0()
+
+    # 5. Revisit room 1 after switching to room 2 -> already-collected pickables produce 0 POKEY writes
+    om[labels["ZP_ROOM_CHANGE_REQ"]] = 2  # ROOM_EDGE_RIGHT -> room 2
+    _run_subroutine(mpu, labels["GAME_TRY_ROOM_TRANSITION"])
+    assert om[labels["CUR_ROOM_ID"]] == 2
+    om[labels["ZP_ROOM_CHANGE_REQ"]] = 1  # ROOM_EDGE_LEFT -> back to room 1
+    _run_subroutine(mpu, labels["GAME_TRY_ROOM_TRANSITION"])
+    assert om[labels["CUR_ROOM_ID"]] == 1
+    pokey_writes.clear()
+    om[labels["ZP_HERO_X"]] = 10 * 4 - hero_w
+    step_frame()
+    om[labels["ZP_HERO_X"]] = 20 * 4
+    step_frame()
+    om[labels["ZP_HERO_X"]] = 26 * 4
+    step_frame()
+    om[labels["ZP_HERO_X"]] = 32 * 4 - hero_w
+    step_frame()
+    assert pokey_writes == []
+
 

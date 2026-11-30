@@ -1,12 +1,15 @@
 ; ==============================================================================
-; ENGINE/SFX.ASM — Table-Driven POKEY Channel 4 Sound Effects (STATE_GAME)
-; Target: MOS 6502 (official opcodes only), POKEY CH4 (AUDF4 = $D206, AUDC4 = $D207)
+; ENGINE/SFX.ASM — Table-Driven POKEY CH3/CH4 Sound Effects (STATE_GAME)
+; Target: MOS 6502 (official opcodes only)
+;   - CH4 (AUDF4 = $D206, AUDC4 = $D207): Gunshot SFX
+;   - CH3 (AUDF3 = $D204, AUDC3 = $D205): Pickup SFX
 ; ==============================================================================
 
 ; --- Tunable Shot SFX Envelope Tables (SoA, 1 step per PAL 50 Hz frame) ---
 ; Character: 17-bit poly noise ($80) punchy burst with fast downward pitch sweep
 ;            and volume decay from 10 to 0 over 10 PAL frames (~200 ms).
 SFX_SHOT_DISTORTION     = $80       ; Poly noise ($80)
+SFX_SHOT_PEAK_VOL       = 10        ; Peak volume nibble (0..15)
 
 sfx_shot_freq
     dta $12, $18, $1E, $24, $2A, $30, $34, $38, $3C, $00
@@ -16,6 +19,22 @@ sfx_shot_ctl
     dta $8A, $8A, $88, $87, $85, $84, $83, $82, $81, $00
 SFX_SHOT_CTL_LEN        = * - sfx_shot_ctl
 SFX_SHOT_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC4 = 0)
+
+; --- Tunable Pickup SFX Envelope Tables (SoA, 1 step per PAL 50 Hz frame) ---
+; Character: Pure tone ($A0) two-note rising blip ($2F -> $1F, ~E5 -> ~B5)
+;            with volume decay from 8 to 0 over 9 PAL frames (~180 ms).
+;            Quieter than shot SFX (peak 8 < 10) so shots are never masked.
+SFX_PICKUP_DISTORTION   = $A0       ; Pure square tone ($A0)
+SFX_PICKUP_PEAK_VOL     = 8         ; Peak volume nibble (must stay < SFX_SHOT_PEAK_VOL)
+
+sfx_pickup_freq
+    dta $2F, $2F, $2F, $1F, $1F, $1F, $1F, $1F, $00
+SFX_PICKUP_LEN          = * - sfx_pickup_freq
+
+sfx_pickup_ctl
+    dta $A7, $A7, $A5, $A8, $A7, $A5, $A3, $A1, $00
+SFX_PICKUP_CTL_LEN      = * - sfx_pickup_ctl
+SFX_PICKUP_LAST_CTL     = $00       ; Final step must end in volume 0 (AUDC3 = 0)
 
 ; --- Assembly-Time Envelope Guards ---
     .if (SFX_SHOT_LEN < 1) || (SFX_SHOT_LEN > 255)
@@ -27,14 +46,30 @@ SFX_SHOT_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC4 = 0
     .if (SFX_SHOT_LAST_CTL & $0F) <> 0
         .error "Final sfx_shot_ctl step must have volume 0!"
     .endif
+    .if (SFX_PICKUP_LEN < 1) || (SFX_PICKUP_LEN > 255)
+        .error "SFX_PICKUP_LEN must be in 1..255!"
+    .endif
+    .if SFX_PICKUP_CTL_LEN <> SFX_PICKUP_LEN
+        .error "sfx_pickup_ctl length must match sfx_pickup_freq length!"
+    .endif
+    .if (SFX_PICKUP_LAST_CTL & $0F) <> 0
+        .error "Final sfx_pickup_ctl step must have volume 0!"
+    .endif
+    .if SFX_PICKUP_PEAK_VOL > 15
+        .error "SFX_PICKUP_PEAK_VOL must be <= 15!"
+    .endif
+    .if SFX_PICKUP_PEAK_VOL >= SFX_SHOT_PEAK_VOL
+        .error "SFX_PICKUP_PEAK_VOL must be < SFX_SHOT_PEAK_VOL!"
+    .endif
 
 ; ------------------------------------------------------------------------------
 ; sfx_init — Silences all 4 POKEY channels, resets AUDCTL=0, ensures SKCTL=$03,
-;            and clears sfx_shot_idx (called in game_enter)
+;            and clears sfx_shot_idx / sfx_pickup_idx (called in game_enter)
 ; ------------------------------------------------------------------------------
 .proc sfx_init
     lda #0
     sta sfx_shot_idx
+    sta sfx_pickup_idx
     sta AUDCTL
     sta AUDF1
     sta AUDC1
@@ -50,23 +85,27 @@ SFX_SHOT_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC4 = 0
 .endp
 
 ; ------------------------------------------------------------------------------
-; sfx_stop — Immediately silences CH4 and clears sfx_shot_idx (called in game_leave)
+; sfx_stop — Immediately silences CH3 & CH4 and clears SFX indices (game_leave)
 ; ------------------------------------------------------------------------------
 .proc sfx_stop
     lda #0
     sta sfx_shot_idx
+    sta sfx_pickup_idx
+    sta AUDC3
     sta AUDC4
     rts
 .endp
 
 ; ------------------------------------------------------------------------------
-; sfx_update — Advances active shot SFX on POKEY CH4 once per frame
-;              Idle cost: 13 cyc (+ 6 JSR = 19 cyc), 0 POKEY writes.
-;              Active cost: 48..50 cyc (incl. JSR/RTS), writes AUDF4 & AUDC4 only.
+; sfx_update — Advances active shot (CH4) and pickup (CH3) SFX once per frame
+;              Idle cost: 20 cyc (+ 6 JSR = 26 cyc), 0 POKEY writes.
+;              Active CH4 only: 54..56 cyc (incl. JSR/RTS).
+;              Active CH3 only: 54..55 cyc (incl. JSR/RTS).
+;              Both active: 94..96 cyc (incl. JSR/RTS).
 ; ------------------------------------------------------------------------------
 .proc sfx_update
     lda sfx_shot_idx                    ; 4
-    beq @idle                           ; 2/3   0 = idle -> 0 POKEY writes
+    beq @chk_pickup                     ; 2/3   0 = idle -> 0 CH4 writes
     tax                                 ; 2     X = 1..SFX_SHOT_LEN
     lda sfx_shot_freq - 1,x             ; 4
     sta AUDF4                           ; 4
@@ -74,10 +113,25 @@ SFX_SHOT_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC4 = 0
     sta AUDC4                           ; 4
     inx                                 ; 2
     cpx #(SFX_SHOT_LEN + 1)             ; 2
-    bcc @store                          ; 2/3
+    bcc @shot_store                     ; 2/3
     ldx #0                              ; 2     Final step (AUDC4=0) written -> go idle
-@store
+@shot_store
     stx sfx_shot_idx                    ; 4
+
+@chk_pickup
+    lda sfx_pickup_idx                  ; 4
+    beq @idle                           ; 2/3   0 = idle -> 0 CH3 writes
+    tax                                 ; 2     X = 1..SFX_PICKUP_LEN
+    lda sfx_pickup_freq - 1,x           ; 4
+    sta AUDF3                           ; 4
+    lda sfx_pickup_ctl - 1,x            ; 4
+    sta AUDC3                           ; 4
+    inx                                 ; 2
+    cpx #(SFX_PICKUP_LEN + 1)           ; 2
+    bcc @pickup_store                   ; 2/3
+    ldx #0                              ; 2     Final step (AUDC3=0) written -> go idle
+@pickup_store
+    stx sfx_pickup_idx                  ; 4
 @idle
     rts                                 ; 6
 .endp

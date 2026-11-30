@@ -379,11 +379,13 @@ szczególności:
 
 Przedmioty są umieszczane w konkretnych miejscach pomieszczeń (z
 opcjonalną wartością `Amount` per instancja; przy `repeat-x`/`repeat-y`
-każda kopia jest niezależnym przedmiotem). Po zebraniu przedmiot znika na
-stałe na czas bieżącej rozgrywki (zarówno z ekranu z zachowaniem warstw
-tła, jak i z `room_block_map` dla obiektów `blockable`), nie pojawia się
-ponownie po powrocie do pomieszczenia i jest resetowany wyłącznie przy
-rozpoczęciu nowej gry (`game_enter`).
+każda kopia jest niezależnym przedmiotem). Po zebraniu dowolnego
+przedmiotu (także gdy licznik energii lub amunicji jest już na maksimum)
+odtwarzany jest krótki, dwutonowy sygnał zebrania (POKEY CH3), a sam
+przedmiot znika na stałe na czas bieżącej rozgrywki (zarówno z ekranu z
+zachowaniem warstw tła, jak i z `room_block_map` dla obiektów
+`blockable`), nie pojawia się ponownie po powrocie do pomieszczenia i
+jest resetowany wyłącznie przy rozpoczęciu nowej gry (`game_enter`).
 
 ## 8. Założenia techniczne i ograniczenia Atari
 
