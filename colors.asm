@@ -62,4 +62,11 @@ STATUS_COLBK            = $00       ; Kolor tła / ramki na linii statusowej (CO
 STATUS_COLPF2           = $00       ; Kolor tła znaków paska statusowego (COLPF2 / COLOR2)
 STATUS_COLPF1           = $0E       ; Jasny kolor paska energii i amunicji (COLPF1 / COLOR1)
 
+; --- Hero Hurt Red-Blink Colors (OR-mixed P0|P1 under GAME_PRIOR = $21) ---
+; Normal hero pair is HERO_COLOR0=$F4 / HERO_COLOR1=$F8 (overlap $FC).
+; Hurt pair uses PAL red hue $3 with matching luminances so P0, P1, and P0|P1 ($3C)
+; all read as red.
+HERO_HURT_COLOR0        = $34       ; Player 0 hurt color (dark red)
+HERO_HURT_COLOR1        = $38       ; Player 1 hurt color (bright red)
+
 

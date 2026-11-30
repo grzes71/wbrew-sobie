@@ -358,6 +358,14 @@ prostokątnych obszarów zajmowanych przez postać, pocisk i przeciwnika.
     `HAZARD_DAMAGE = 2` co `HAZARD_TICK_FRAMES = 1` klatkę PAL (100 pkt/s,
     czyli 1 s od 100 do 0). Gdy energia osiągnie `0`, gra przechodzi do
     ekranu porażki (`STATE_GAME_OVER_FAILURE`).
+-   **Wizualna sygnalizacja obrażeń (czerwone migotanie, bez dźwięku):**
+    każde rzeczywiste zmniejszenie energii Kovala (`status_energy_dec`)
+    uruchamia/przedłuża migotanie duszka na czerwono (`HERO_HURT_COLOR0 = $34`,
+    `HERO_HURT_COLOR1 = $38`, OR-miks `$3C`) z półokresem
+    `HERO_HURT_BLINK_FRAMES = 4` klatki PAL oraz podtrzymaniem przez
+    `HERO_HURT_TAIL_FRAMES = 12` klatek po ostatnim trafieniu, po czym
+    przywracane są normalne kolory (`HERO_COLOR0` / `HERO_COLOR1`). Nie
+    zmienia to wartości ani tempa obrażeń.
 -   **Priorytet zbierania:** zebranie przedmiotu `pickable` (także z flagą
     `colpf3: true`) ma priorytet przed zagrożeniem — w klatce zebrania
     zatrzaski kolizji GTIA (`HITCLR`) są zerowane i obrażenia nie są zadawane.

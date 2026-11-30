@@ -344,7 +344,10 @@
     jsr sfx_update
 
 @check_energy
-    ; 4. Energy check: hero_energy == 0 -> STATE_GAME_OVER_FAILURE
+    ; 4. Hero hurt blink & energy check:
+    ;    Run hero_hurt_update before energy==0 exit so it executes exactly once
+    ;    per frame on both normal and pickup frames (starting on the damage frame).
+    jsr hero_hurt_update
     lda hero_energy
     beq @failure
 

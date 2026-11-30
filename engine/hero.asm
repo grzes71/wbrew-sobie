@@ -69,6 +69,10 @@ GAME_DMACTL             = $3A       ; Normal PF ($02) + Players DMA ($08) + 1-li
 GAME_GRACTL             = $02       ; Players display enabled (no missiles)
 GAME_PRIOR              = $21       ; P0..P3 in front of PF ($01) + P0|P1 OR-color mix ($20), bit 4 clear
 
+; --- Hero Hurt Red-Blink Constants (visual only, PAL 50 Hz frames) ---
+HERO_HURT_BLINK_FRAMES  = 4         ; Half-period in PAL frames (~6.25 Hz full cycle)
+HERO_HURT_TAIL_FRAMES   = 12        ; Tail duration in PAL frames after last damage
+
 ; --- Falling Vertical Step Table (PAL 1/50 s scanlines/frame, max <= 8 to prevent tunnelling) ---
 hero_fall_steps
     dta 1, 1, 2, 2, 3, 3, 4
@@ -161,6 +165,15 @@ HERO_STEP_SND_TBL_LEN   = * - hero_step_snd_tbl
     .if (PLAYFIELD_BOTTOM_PMG_Y - 1 + HERO_SPRITE_HEIGHT) > 256
         .error 'Hero max drawn bottom scanline exceeds 8-bit PMG page bounds'
     .endif
+    .if (HERO_HURT_BLINK_FRAMES < 1) || (HERO_HURT_BLINK_FRAMES > 255)
+        .error 'HERO_HURT_BLINK_FRAMES must be in 1..255'
+    .endif
+    .if (HERO_HURT_BLINK_FRAMES * 2) > 255
+        .error 'HERO_HURT_BLINK_FRAMES * 2 must fit in an unsigned 8-bit byte (<= 255)'
+    .endif
+    .if (HERO_HURT_TAIL_FRAMES < 1) || (HERO_HURT_TAIL_FRAMES > 255)
+        .error 'HERO_HURT_TAIL_FRAMES must be in 1..255'
+    .endif
 
 ; ------------------------------------------------------------------------------
 ; hero_pmg_clear — Clears all 256 bytes of PMG_P0 ($3C00..$3CFF) and PMG_P1 ($3D00..$3DFF)
@@ -203,6 +216,68 @@ hero_pmg_clear_p0 = hero_pmg_clear
 .endp
 
 ; ------------------------------------------------------------------------------
+; _hero_write_normal_colors — Writes HERO_COLOR0/1 to both shadow & hardware regs
+; Clobbers: A
+; ------------------------------------------------------------------------------
+.proc _hero_write_normal_colors
+    lda #HERO_COLOR0                    ; 2  (2)
+    sta PCOLR0                          ; 4  (6)
+    sta COLPM0                          ; 4  (10)
+    lda #HERO_COLOR1                    ; 2  (12)
+    sta PCOLR1                          ; 4  (16)
+    sta COLPM1                          ; 4  (20)
+    rts                                 ; 6  (26)
+.endp
+
+; ------------------------------------------------------------------------------
+; hero_hurt_update — Advances hero damage red-blink state once per frame
+; Idle fast path: load hero_hurt_timer + branch (no register writes).
+; Writes PCOLR0/1 & COLPM0/1 only when the displayed colour changes.
+; Clobbers: A, X
+; ------------------------------------------------------------------------------
+.proc hero_hurt_update
+    lda hero_hurt_timer                 ; 4  (4)  Idle check
+    beq @idle                           ; 2/3(6/7) 0 = idle -> fast exit
+    dec hero_hurt_timer                 ; 6  (12) Tick tail countdown
+    beq @end_hurt                       ; 2/3(14/15) Reached 0 -> force-restore normal if red
+
+    inc hero_hurt_phase                 ; 6  (20) Advance phase independently of re-arming
+    lda hero_hurt_phase                 ; 4  (24)
+    cmp #1                              ; 2  (26) Entering red half (from idle or wrap)?
+    beq @set_red                        ; 2/3(28/29)
+    cmp #(HERO_HURT_BLINK_FRAMES * 2)   ; 2  (30) End of full period?
+    bne @chk_normal                     ; 2/3(32/33)
+    ldx #0                              ; 2  (34)
+    stx hero_hurt_phase                 ; 4  (38) Wrap phase to 0 for next tick's 1 (red)
+@chk_normal
+    cmp #(HERO_HURT_BLINK_FRAMES + 1)   ; 2  (40) Entering normal half?
+    beq @set_normal                     ; 2/3(42/43)
+@idle
+    rts                                 ; 6  (13 idle / 46 no-write / 54 wrap)
+
+@set_red
+    lda #HERO_HURT_COLOR0               ; 2  (31)
+    sta PCOLR0                          ; 4  (35)
+    sta COLPM0                          ; 4  (39)
+    lda #HERO_HURT_COLOR1               ; 2  (41)
+    sta PCOLR1                          ; 4  (45)
+    sta COLPM1                          ; 4  (49)
+    rts                                 ; 6  (55)
+
+@set_normal
+    jmp _hero_write_normal_colors       ; 3+ (46 + 26 = 72) Tail call
+
+@end_hurt
+    ldx hero_hurt_phase                 ; 4  (19)
+    beq @idle                           ; 2/3(21/22) Already normal -> no register writes
+    lda #0                              ; 2  (23)
+    sta hero_hurt_phase                 ; 4  (27)
+    cpx #(HERO_HURT_BLINK_FRAMES + 1)   ; 2  (29)
+    bcs @idle                           ; 2/3(31/32) In normal half -> no register writes
+    jmp _hero_write_normal_colors       ; 3+ (34 + 26 = 60) Was red -> restore normal
+.endp
+
+; ------------------------------------------------------------------------------
 ; hero_pmg_disable — Cleanly disables PMG when leaving STATE_GAME
 ; ------------------------------------------------------------------------------
 .proc hero_pmg_disable
@@ -225,6 +300,9 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta GRAFM
     sta zp_hero_drawn
     sta zp_hero_dirty
+    sta hero_hurt_timer
+    sta hero_hurt_phase
+    jsr _hero_write_normal_colors
     lda #JOY_MASK_UP
     sta hero_prev_up
     jsr hero_pmg_clear
@@ -1047,12 +1125,10 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta GRAFP3
     sta GRAFM
 
-    lda #HERO_COLOR0
-    sta PCOLR0
-    sta COLPM0
-    lda #HERO_COLOR1
-    sta PCOLR1
-    sta COLPM1
+    lda #0
+    sta hero_hurt_timer
+    sta hero_hurt_phase
+    jsr _hero_write_normal_colors
 
     lda #GAME_PRIOR
     sta GPRIOR

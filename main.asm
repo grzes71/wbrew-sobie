@@ -46,7 +46,9 @@ sfx_shot_idx            = $33F9     ; 1 B: Shot SFX envelope step (0=idle, 1..SF
 sfx_pickup_idx          = $33FA     ; 1 B: Pickup SFX envelope step (0=idle, 1..SFX_PICKUP_LEN=active)
 sfx_step_idx            = $33FB     ; 1 B: Footstep SFX envelope step (0=idle, 1..SFX_STEP_LEN=active)
 sfx_jump_idx            = $33FC     ; 1 B: Jump SFX envelope step (0=idle, 1..SFX_JUMP_LEN=active)
-STATUS_RAM_END          = $33FD
+hero_hurt_timer         = $33FD     ; 1 B: Hurt red-blink tail countdown (0=idle, 1..HERO_HURT_TAIL_FRAMES)
+hero_hurt_phase         = $33FE     ; 1 B: Hurt red-blink phase (0=idle/wrap, 1..BLINK=red, BLINK+1..2*BLINK=normal)
+STATUS_RAM_END          = $33FF
     .if STATUS_RAM_END > $3400
         .error "Status/pickup RAM overflows into title_dlist ($3400)!"
     .endif

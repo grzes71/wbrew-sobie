@@ -142,13 +142,19 @@ STATUS_CH_AMMO          = 64        ; Ammo icon glyph
 ; ------------------------------------------------------------------------------
 .proc status_energy_dec
     sta status_tmp                  ; 4  (4)  Save damage amount
-    lda hero_energy                 ; 4  (8)
-    sec                             ; 2  (10) Explicit SEC before SBC
-    sbc status_tmp                  ; 4  (14) A = hero_energy - damage
-    bcs @store                      ; 2/3(17) C=1 -> no borrow (result >= 0)
-    lda #0                          ; 2  (18) Saturate at 0
+    lda hero_energy                 ; 4  (8)  Load old hero_energy
+    beq @redraw                     ; 2/3(10/11) Already 0 -> no decrease, no hurt blink
+    ldx status_tmp                  ; 4  (14) Check damage == 0
+    beq @redraw                     ; 2/3(16/17) Damage 0 -> no decrease, no hurt blink
+    sec                             ; 2  (18) Explicit SEC before SBC
+    sbc status_tmp                  ; 4  (22) A = hero_energy - damage
+    bcs @store                      ; 2/3(25) C=1 -> no borrow (result >= 0)
+    lda #0                          ; 2  (26) Saturate at 0
 @store
-    sta hero_energy                 ; 4  (22)
+    sta hero_energy                 ; 4  (30)
+    lda #HERO_HURT_TAIL_FRAMES      ; 2  (32) Arm/re-arm hurt blink countdown (phase preserved)
+    sta hero_hurt_timer             ; 4  (36)
+@redraw
     jsr status_draw_energy_digits   ; 6+ Redraw only the 3 energy digits
     lda hero_energy                 ; 4  Set Z=1 iff hero_energy == 0
     rts                             ; 6
