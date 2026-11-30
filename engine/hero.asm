@@ -821,6 +821,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta zp_hero_state                   ; 3
     lda #1                              ; 2
     sta zp_hero_dirty                   ; 3
+    sta sfx_shot_idx                    ; 4     Start shot SFX from step 0 (safe retrigger)
     jmp hero_pmg_draw                   ; 3+
 .endp
 

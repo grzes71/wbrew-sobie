@@ -147,9 +147,11 @@ Kierunek, w którym zwrócony jest Koval, ma znaczenie dla strzelania.
                              pionowy w miejscu
   Fire                       Na twardym podłożu (stanie/chód, bez drabiny pod
                              stopami) --- jednorazowa animacja strzału
-                             (`shoot-right` / `shoot-left`); na drabinie ---
-                             skok z drabiny; ignorowany podczas kucania,
-                             skoku, spadania i wspinaczki.
+                             (`shoot-right` / `shoot-left`) oraz krótki
+                             dźwięk wystrzału (POKEY CH4); na drabinie ---
+                             skok z drabiny (bez dźwięku strzału);
+                             ignorowany (bez animacji i bez dźwięku)
+                             podczas kucania, skoku, spadania i wspinaczki.
   START / SELECT (konsola)   Tymczasowe wyjścia debugowe z gry: `START` →
                              `STATE_GAME_OVER_SUCCESS`, `SELECT` →
                              `STATE_GAME_OVER_FAILURE` (wymagają świeżego
@@ -231,10 +233,12 @@ stanów: `NORMAL ↔ NA_DRABINIE (stanie / wspinanie / schodzenie) ↔ SKOK`.
 
 ## 4. Broń i amunicja
 
-> **Stan bieżący (tylko animacja):** w tym etapie zaimplementowano wyłącznie
+> **Stan bieżący (animacja + dźwięk strzału):** w tym etapie zaimplementowano
 > jednorazową animację strzału (`HERO_STATE_SHOOTING`, zestawy `shoot-right` /
-> `shoot-left` na twardym podłożu przy naciśnięciu `FIRE`). Pocisk, jego lot,
-> kolizje oraz zużycie amunicji (`hero_ammo`) nie są jeszcze zaimplementowane.
+> `shoot-left`) oraz krótki efekt dźwiękowy wystrzału na kanale POKEY CH4
+> (tylko przy faktycznym rozpoczęciu strzału na podłożu; ignorowane wciśnięcia
+> `FIRE` pozostają ciche). Pocisk, jego lot, kolizje oraz zużycie amunicji
+> (`hero_ammo`) nie są jeszcze zaimplementowane.
 
 ### 4.1. Kierunek strzału
 

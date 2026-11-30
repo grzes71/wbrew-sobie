@@ -42,7 +42,8 @@ pickup_tmp              = $33F5     ; 1 B: Pickups scratch byte
 hazard_grace            = $33F6     ; 1 B: Post-switch hazard grace (1 = next game_update flushes HITCLR once)
 hero_prev_up            = $33F7     ; 1 B: Previous frame UP bit (JOY_MASK_UP=1 released, 0 pressed)
 game_consol_prev        = $33F8     ; 1 B: Previous frame CONSOL START/SELECT bits (1=released, 0=pressed)
-STATUS_RAM_END          = $33F9
+sfx_shot_idx            = $33F9     ; 1 B: Shot SFX envelope step (0=idle, 1..SFX_SHOT_LEN=active)
+STATUS_RAM_END          = $33FA
     .if STATUS_RAM_END > $3400
         .error "Status/pickup RAM overflows into title_dlist ($3400)!"
     .endif
@@ -302,6 +303,7 @@ status_font
     icl 'engine/room.asm'
     icl 'engine/anim.asm'
     icl 'engine/hero.asm'
+    icl 'engine/sfx.asm'
     icl 'engine/status.asm'
     icl 'engine/pickups.asm'
     icl 'scenes/intro.asm'
