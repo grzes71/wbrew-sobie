@@ -24,6 +24,7 @@ COLPF3 = 0xD019
 COLBK = 0xD01A
 PORTA = 0xD300
 TRIG0 = 0xD010
+CONSOL = 0xD01F
 CHBASE = 0xD409
 WSYNC = 0xD40A
 NMIEN = 0xD40E
@@ -205,6 +206,7 @@ def test_state_machine_transitions(emu: tuple[MPU, bytearray, dict[str, int]]) -
     # Initialize state machine -> enters STATE_TITLE_SCREEN (0)
     mem[PORTA] = 0x0F
     mem[TRIG0] = 0x01
+    mem[CONSOL] = 0x07
     run_subroutine(mpu, labels["STATE_MACHINE_INIT"])
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_TITLE_SCREEN"]
 
@@ -245,12 +247,19 @@ def test_state_machine_transitions(emu: tuple[MPU, bytearray, dict[str, int]]) -
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
 
-    # Release FIRE, then press FIRE (without UP) -> transitions to STATE_GAME_OVER_FAILURE
+    # Release FIRE, then press FIRE (with or without UP) -> stays in STATE_GAME (FIRE no longer exits)
     mem[TRIG0] = 0x01
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     mem[TRIG0] = 0x00
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
+    assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
+    assert mem[labels["ZP_FIRE_PRESSED"]] == 0
+
+    # Press SELECT (CONSOL bit 1 = 0) -> transitions to STATE_GAME_OVER_FAILURE
+    mem[CONSOL] = 0x05
+    run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME_OVER_FAILURE"]
+    mem[CONSOL] = 0x07
 
     # Release FIRE, then press FIRE -> returns to STATE_TITLE_SCREEN
     mem[TRIG0] = 0x01
@@ -259,7 +268,7 @@ def test_state_machine_transitions(emu: tuple[MPU, bytearray, dict[str, int]]) -
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_TITLE_SCREEN"]
 
-    # Advance through STATE_INTRO to STATE_GAME again, then press UP + FIRE -> STATE_GAME_OVER_SUCCESS
+    # Advance through STATE_INTRO to STATE_GAME again, then press START -> STATE_GAME_OVER_SUCCESS
     mem[TRIG0] = 0x01
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     mem[TRIG0] = 0x00
@@ -275,12 +284,13 @@ def test_state_machine_transitions(emu: tuple[MPU, bytearray, dict[str, int]]) -
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
 
+    # Wait one frame with CONSOL released ($07), then press START (bit 0 = 0) -> STATE_GAME_OVER_SUCCESS
     mem[TRIG0] = 0x01
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
-    mem[PORTA] = 0x0E  # Joy UP pressed (bit 0 = 0)
-    mem[TRIG0] = 0x00  # FIRE pressed
+    mem[CONSOL] = 0x06
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME_OVER_SUCCESS"]
+    mem[CONSOL] = 0x07
 
     # Release FIRE, then press FIRE -> returns to STATE_TITLE_SCREEN
     mem[TRIG0] = 0x01
@@ -288,6 +298,37 @@ def test_state_machine_transitions(emu: tuple[MPU, bytearray, dict[str, int]]) -
     mem[TRIG0] = 0x00
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_TITLE_SCREEN"]
+
+
+def test_game_entry_ignores_held_consol_and_trigger(emu: tuple[MPU, bytearray, dict[str, int]]) -> None:
+    """Holding START/SELECT or FIRE across intro->game hand-off must not exit or trigger a shot on entry."""
+    mpu, mem, labels = emu
+    mem[PORTA] = 0x0F
+    mem[TRIG0] = 0x01
+    mem[CONSOL] = 0x07
+    run_subroutine(mpu, labels["STATE_MACHINE_INIT"])
+
+    # Advance TITLE -> INTRO -> skip -> hold START while pressing FIRE to enter STATE_GAME
+    for trig in (0x00, 0x01, 0x00, 0x01):
+        mem[TRIG0] = trig
+        run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
+    mem[CONSOL] = 0x06  # Hold START across intro->game transition
+    mem[TRIG0] = 0x00   # Press FIRE to enter STATE_GAME
+    run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
+    assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
+    assert mem[labels["ZP_FIRE_PRESSED"]] == 0
+
+    # Keep START and FIRE held on first game frame: must stay in STATE_GAME and NOT shoot
+    run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
+    assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
+    assert mem[labels["ZP_HERO_STATE"]] != labels["HERO_STATE_SHOOTING"]
+
+    # Release START, then press START -> now exits to STATE_GAME_OVER_SUCCESS
+    mem[CONSOL] = 0x07
+    run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
+    mem[CONSOL] = 0x06
+    run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
+    assert mem[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME_OVER_SUCCESS"]
 
 
 def test_last_charset_filled_with_game_font(emu: tuple[MPU, bytearray, dict[str, int]]) -> None:

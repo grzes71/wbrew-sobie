@@ -423,6 +423,7 @@ def test_initial_room_state_flow_and_static_screen_until_fire() -> None:
     # 1. Initialize game -> Title screen
     om[PORTA] = 0x0F
     om[TRIG0] = 0x01
+    om[0xD01F] = 0x07  # CONSOL: all console keys released
     run_subroutine(mpu, labels["STATE_MACHINE_INIT"])
     assert om[labels["ZP_CURRENT_STATE"]] == labels["STATE_TITLE_SCREEN"]
 
@@ -467,10 +468,14 @@ def test_initial_room_state_flow_and_static_screen_until_fire() -> None:
         assert om[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
     assert vram_writes == [], "game_update must not redraw SCREEN_VRAM every frame"
 
-    # 5. Press FIRE -> single transition to STATE_GAME_OVER_FAILURE; holding FIRE stays there & PMG disabled
+    # 5. Press FIRE -> stays in STATE_GAME; press SELECT (CONSOL bit 1 = 0) -> STATE_GAME_OVER_FAILURE
     om[TRIG0] = 0x00
     run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
+    assert om[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME"]
+    om[0xD01F] = 0x05  # SELECT pressed (keep TRIG0=0 so hero_pmg_disable GRAFP3=0 doesn't spoof edge in py65)
+    run_subroutine(mpu, labels["STATE_MACHINE_STEP"])
     assert om[labels["ZP_CURRENT_STATE"]] == labels["STATE_GAME_OVER_FAILURE"]
+    om[0xD01F] = 0x07
     assert om[GRACTL] == 0x00
     assert om[0xD000] == 0x00
     assert om[SDMCTL] == 0x22

@@ -109,11 +109,12 @@
     jsr hero_init
     jsr status_init
 
-    ; 4. Clear stale GTIA collision latches before enabling display and arm the
-    ;    post-switch hazard grace so the first game_update flushes latches that
-    ;    the mid-frame commit's partial frame may accumulate against the sprite
+    ; 4. Clear stale GTIA collision latches, stale FIRE edge, and arm console-key
+    ;    edge detection + post-switch hazard grace
     lda #0
     sta HITCLR
+    sta zp_fire_pressed
+    sta game_consol_prev
     lda #1
     sta hazard_grace
 
@@ -345,15 +346,21 @@
     jsr game_try_room_transition
 @no_room_change
 
-    ; Allow manual FIRE exit for testing/existing state flow:
-    ;   - Joy UP held (bit 0 of zp_joy_curr == 0) -> STATE_GAME_OVER_SUCCESS
-    ;   - Otherwise -> STATE_GAME_OVER_FAILURE
-    lda zp_fire_pressed
-    beq @stay
-
-    lda zp_joy_curr
-    and #$01
-    beq @victory
+    ; Console key exit (active-low CONSOL bits 0=START, 1=SELECT; edge-detected via
+    ; game_consol_prev so keys held through title/intro hand-off cannot exit on entry):
+    ;   - START  -> STATE_GAME_OVER_SUCCESS
+    ;   - SELECT -> STATE_GAME_OVER_FAILURE
+    lda CONSOL
+    and #(CONSOL_START | CONSOL_SELECT)
+    tax                         ; X = current bits (0=pressed, 1=released)
+    eor #$FF
+    and game_consol_prev        ; A = freshly pressed bits (was 1, now 0)
+    stx game_consol_prev
+    lsr                         ; Bit 0 (START) -> Carry
+    bcs @victory
+    lsr                         ; Bit 1 (SELECT) -> Carry
+    bcs @failure
+    bcc @stay                   ; Unconditional (no console exit requested)
 
 @failure
     lda #STATE_GAME_OVER_FAILURE

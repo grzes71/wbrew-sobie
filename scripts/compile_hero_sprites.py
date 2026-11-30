@@ -20,6 +20,8 @@ REQUIRED_HERO_SETS: dict[int, tuple[str, str]] = {
     6: ("jump-left", "HERO_JUMP_LEFT"),
     7: ("up-down", "HERO_UP_DOWN"),
     8: ("fall", "HERO_FALL"),
+    9: ("shoot-right", "HERO_SHOOT_RIGHT"),
+    10: ("shoot-left", "HERO_SHOOT_LEFT"),
 }
 
 REQUIRED_HERO_BY_NAME: dict[str, tuple[int, str]] = {
@@ -119,7 +121,7 @@ def _validate_color_byte(raw_val: Any, set_id: int, name: str, field_name: str) 
 
 
 def _validate_and_load_hero_sets(raw_doc: Any) -> list[CompiledHeroSet]:
-    """Validate Sprite Studio JSON and return required 4-color hero sets sorted by canonical set_id 1..8."""
+    """Validate Sprite Studio JSON and return required 4-color hero sets sorted by canonical set_id."""
     if not isinstance(raw_doc, Mapping):
         raise HeroCompileError("Hero sprite JSON root must be an object.")
     raw_sprites = raw_doc.get("sprites")
@@ -213,6 +215,21 @@ def _validate_and_load_hero_sets(raw_doc: Any) -> list[CompiledHeroSet]:
                 frame_duration=frame_dur,
                 frames=frames,
             )
+        )
+
+    # Cross-check paired shoot sets: engine uses one animation timeline for both facings
+    by_compiled = {hset.name: hset for hset in compiled}
+    shoot_r = by_compiled["shoot-right"]
+    shoot_l = by_compiled["shoot-left"]
+    if len(shoot_r.frames) != len(shoot_l.frames):
+        raise HeroCompileError(
+            f"Paired shoot sets must have the same frame count: "
+            f"'shoot-right' has {len(shoot_r.frames)}, 'shoot-left' has {len(shoot_l.frames)}."
+        )
+    if shoot_r.frame_duration != shoot_l.frame_duration:
+        raise HeroCompileError(
+            f"Paired shoot sets must have the same frame_duration: "
+            f"'shoot-right' has {shoot_r.frame_duration}, 'shoot-left' has {shoot_l.frame_duration}."
         )
     return compiled
 

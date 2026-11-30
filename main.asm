@@ -40,7 +40,9 @@ pickup_end_idx          = $33F3     ; 1 B: Room pickables loop exclusive end ind
 pickup_took_flag        = $33F4     ; 1 B: Non-zero when >= 1 pickable collected this frame
 pickup_tmp              = $33F5     ; 1 B: Pickups scratch byte
 hazard_grace            = $33F6     ; 1 B: Post-switch hazard grace (1 = next game_update flushes HITCLR once)
-STATUS_RAM_END          = $33F7
+hero_prev_up            = $33F7     ; 1 B: Previous frame UP bit (JOY_MASK_UP=1 released, 0 pressed)
+game_consol_prev        = $33F8     ; 1 B: Previous frame CONSOL START/SELECT bits (1=released, 0=pressed)
+STATUS_RAM_END          = $33F9
     .if STATUS_RAM_END > $3400
         .error "Status/pickup RAM overflows into title_dlist ($3400)!"
     .endif

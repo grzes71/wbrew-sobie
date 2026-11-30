@@ -142,10 +142,21 @@ Kierunek, w którym zwrócony jest Koval, ma znaczenie dla strzelania.
   -------------------------- ------------------------------------------------
   Lewo / Prawo               Chodzenie w danym kierunku (zmiana zwrotu)
   Dół ("do tyłu")            Kucanie; na drabinie --- schodzenie
-  Góra ("do przodu")         Na drabinie za Kovalem --- wchodzenie
-  Fire                       Strzał (patrz sekcja 4)
-  Skok                       Skok w lewo / w prawo (zgodnie z bieżącym
-                             zwrotem lub kierunkiem joysticka)
+  Góra ("do przodu")         Na drabinie za Kovalem --- wchodzenie; w
+                             przeciwnym razie (świeże wciśnięcie) --- skok
+                             pionowy w miejscu
+  Fire                       Na twardym podłożu (stanie/chód, bez drabiny pod
+                             stopami) --- jednorazowa animacja strzału
+                             (`shoot-right` / `shoot-left`); na drabinie ---
+                             skok z drabiny; ignorowany podczas kucania,
+                             skoku, spadania i wspinaczki.
+  START / SELECT (konsola)   Tymczasowe wyjścia debugowe z gry: `START` →
+                             `STATE_GAME_OVER_SUCCESS`, `SELECT` →
+                             `STATE_GAME_OVER_FAILURE` (wymagają świeżego
+                             wciśnięcia w grze).
+  Skok                       Skok w lewo / w prawo (`Góra+Lewo` / `Góra+Prawo`)
+                             lub skok pionowy w miejscu (świeże `Góra` bez
+                             drabiny za Kovalem)
 
 Dokładne mapowanie przycisków (skok, strzał) wynika z implementacji
 sterowania w silniku i powinno być aktualizowane razem z kodem.
@@ -159,9 +170,22 @@ sterowania w silniku i powinno być aktualizowane razem z kodem.
 
 ### 3.3. Skok
 
--   Skok jest możliwy w lewo i w prawo.
+-   Skok jest możliwy w lewo, w prawo (`Góra+Lewo` / `Góra+Prawo`) oraz
+    pionowo w miejscu (czyste, świeże wciśnięcie `Góra` na podłożu, gdy
+    za Kovalem nie ma drabiny).
+-   Skok pionowy w miejscu zachowuje bieżący zwrot i współrzędną `X`,
+    używa tych samych klatek animacji (`HERO_JUMP_RIGHT` /
+    `HERO_JUMP_LEFT`) i tej samej krzywej balistycznej (`27` linii
+    skanowania, zatrzymanie na suficie / górnej krawędzi ekranu bez
+    wyzwalania `ROOM_EDGE_UP`). Wymaga świeżego naciśnięcia `Góra`
+    (poprzednia klatka z puszczoną górą), więc wejście po drabinie na
+    najwyższy szczebel ani trzymanie `Góra` po lądowaniu nie powoduje
+    samoczynnego podskoku.
 -   Po skoku Koval wraca do normalnej fizyki i ląduje na podłożu
     blockable albo na drabinie (patrz 3.4).
+-   *Znane ograniczenie:* przy jednoczesnym wychyleniu `Góra` i
+    `Lewo`/`Prawo` z opóźnieniem o 1 klatkę pierwsza klatka z samym
+    `Góra` może uruchomić skok pionowy zamiast ukośnego.
 
 ### 3.4. Drabiny
 
@@ -206,6 +230,11 @@ lewo/prawo, bez spadania.
 stanów: `NORMAL ↔ NA_DRABINIE (stanie / wspinanie / schodzenie) ↔ SKOK`.
 
 ## 4. Broń i amunicja
+
+> **Stan bieżący (tylko animacja):** w tym etapie zaimplementowano wyłącznie
+> jednorazową animację strzału (`HERO_STATE_SHOOTING`, zestawy `shoot-right` /
+> `shoot-left` na twardym podłożu przy naciśnięciu `FIRE`). Pocisk, jego lot,
+> kolizje oraz zużycie amunicji (`hero_ammo`) nie są jeszcze zaimplementowane.
 
 ### 4.1. Kierunek strzału
 

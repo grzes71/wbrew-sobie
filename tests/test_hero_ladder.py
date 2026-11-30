@@ -204,6 +204,7 @@ class HeroLadderModel:
     fell_out: int = 0
     dirty: int = 0
     fire_pressed: int = 0
+    prev_up: int = 1
 
     @classmethod
     def from_emu(
@@ -452,6 +453,11 @@ class HeroLadderModel:
         return tbl.get(joy_byte & 0x0F, 0)
 
     def step(self, joy_byte: int, fire_pressed: int = 0) -> None:
+        self._step_inner(joy_byte, fire_pressed)
+        self.fire_pressed = 0
+        self.prev_up = joy_byte & 0x01
+
+    def _step_inner(self, joy_byte: int, fire_pressed: int = 0) -> None:
         self.dirty = 0
         self.fire_pressed = fire_pressed
         st = self.state
@@ -459,8 +465,21 @@ class HeroLadderModel:
             if not self.check_support():
                 self.enter_falling()
                 return
-            if self.fire_pressed and self.ladder_under_feet():
-                self.jump_from_ladder(joy_byte)
+            if self.fire_pressed:
+                if self.ladder_under_feet():
+                    self.jump_from_ladder(joy_byte)
+                else:
+                    self.anim_set = (
+                        self.labels["HERO_SHOOT_RIGHT"]
+                        if self.facing == 0
+                        else self.labels["HERO_SHOOT_LEFT"]
+                    )
+                    self.anim_timer = self.set_durs[self.anim_set]
+                    self.anim_frame = 0
+                    self.walk_sub = 0
+                    self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
+                    self.state = self.labels["HERO_STATE_SHOOTING"]
+                    self.dirty = 1
                 return
             cmd = self.read_input(joy_byte)
             if cmd == 0:
@@ -483,6 +502,16 @@ class HeroLadderModel:
                 if self.ladder_behind():
                     self.enter_ladder()
                     self._step_ladder(joy_byte)
+                elif self.prev_up != 0:
+                    self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
+                    self.anim_set = self.jump_set_for(self.facing)
+                    self.anim_timer = self.set_durs[self.anim_set]
+                    self.anim_frame = 0
+                    self.jump_idx = 0
+                    self.walk_sub = 0
+                    self.state = self.labels["HERO_STATE_JUMPING"]
+                    self.dirty = 1
+                    self._step_jump(joy_byte)
                 else:
                     self._step_idle()
             else:
@@ -504,8 +533,20 @@ class HeroLadderModel:
             self._step_jump(joy_byte)
         elif st == self.labels["HERO_STATE_SQUATTING"]:
             self._step_squat(joy_byte)
-        else:
+        elif st == self.labels["HERO_STATE_ON_LADDER"]:
             self._step_ladder(joy_byte)
+        else:
+            if not self.check_support():
+                self.enter_falling()
+                return
+            self.anim_timer -= 1
+            if self.anim_timer == 0:
+                self.anim_frame += 1
+                if self.anim_frame >= self.set_counts[self.anim_set]:
+                    self.enter_standing()
+                else:
+                    self.anim_timer = self.set_durs[self.anim_set]
+                    self.dirty = 1
 
     def _step_idle(self) -> None:
         self.walk_sub = 0
@@ -1057,3 +1098,55 @@ def test_ladder_at_screen_edges_hanging_falloff_and_cycle_budget() -> None:
         max_cyc = max(max_cyc, _step_and_check(mpu, mem, labels, model, JOY_RIGHT))
     assert model.x == labels["HERO_MAX_X_CC"]
     assert max_cyc < 3000, f"Ladder update took {max_cyc} cycles (exceeds safe PAL budget)"
+
+
+def test_climb_ladder_to_top_rung_with_up_held_does_not_hop() -> None:
+    """Climbing to top rung with UP held enters STANDING without hopping; fresh UP afterwards hops."""
+    mpu, mem, labels = _fresh_emu()
+    # Floor at row 18; ladder at cols 10..11, rows 14..17
+    block = _build_grid(rects=[(0, 39, 18, 18)])
+    ladder = _build_grid(rects=[(10, 11, 14, 17)])
+    _init_hero(mpu, mem, labels, block, ladder, start_x_cell=10, start_y_cell=17)
+    model = HeroLadderModel.from_emu(mem, labels, block, ladder, 10, 17)
+
+    # Hold UP continuously until standing on top rung (row 14 -> hero cell y=13)
+    while model.state != labels["HERO_STATE_STANDING"] or model.y != (14 * 8 + labels["HERO_TOP_TO_PF_BOTTOM"]):
+        _step_and_check(mpu, mem, labels, model, JOY_UP)
+        assert model.state in (labels["HERO_STATE_ON_LADDER"], labels["HERO_STATE_STANDING"])
+
+    top_y = model.y
+    # Keep holding UP for 5 more frames -> must NOT hop off the top rung
+    for _ in range(5):
+        _step_and_check(mpu, mem, labels, model, JOY_UP)
+        assert model.state == labels["HERO_STATE_STANDING"]
+        assert model.y == top_y
+
+    # Release UP, then press UP again -> now performs a vertical hop
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+    assert model.jump_dir == labels["HERO_JUMP_DIR_NONE"]
+    assert model.y < top_y
+
+
+def test_vertical_jump_midair_ladder_grab_with_up() -> None:
+    """Jumping straight up with UP held catches a hanging ladder that comes to overlap the body."""
+    mpu, mem, labels = _fresh_emu()
+    # Floor at row 18; hanging ladder above hero at cols 10..11, rows 12..13 (above row 15..17 body)
+    block = _build_grid(rects=[(0, 39, 18, 18)])
+    ladder = _build_grid(rects=[(10, 11, 12, 13)])
+    _init_hero(mpu, mem, labels, block, ladder, start_x_cell=10, start_y_cell=17)
+    model = HeroLadderModel.from_emu(mem, labels, block, ladder, 10, 17)
+
+    # Fresh UP starts vertical jump; holding UP grabs ladder once body rises into rows 12..13
+    _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+
+    grabbed = False
+    for _ in range(20):
+        _step_and_check(mpu, mem, labels, model, JOY_UP)
+        if model.state == labels["HERO_STATE_ON_LADDER"]:
+            grabbed = True
+            break
+    assert grabbed
+    assert model.x == 10 * 4

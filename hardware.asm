@@ -37,6 +37,11 @@ GRACTL      = $D01D     ; Włączenie PMG DMA (bit 1=P/M, bit 0=missiles)
 HITCLR      = $D01E     ; Kasowanie rejestrów kolizji
 CONSOL      = $D01F     ; Przyciski konsoli (START/SELECT/OPTION)
 
+; --- GTIA Console Button Bit Masks (CONSOL, active-low: 0 = pressed) ---
+CONSOL_START  = $01     ; Bit 0: START
+CONSOL_SELECT = $02     ; Bit 1: SELECT
+CONSOL_OPTION = $04     ; Bit 2: OPTION
+
 ; --- GTIA Hardware Registers (Read) ---
 M0PF        = $D000     ; Kolizja missile 0 z playfieldem
 M1PF        = $D001     ; Kolizja missile 1 z playfieldem

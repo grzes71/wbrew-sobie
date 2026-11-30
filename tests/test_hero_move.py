@@ -186,6 +186,7 @@ class HeroModel:
     walk_sub: int = 0
     fell_out: int = 0
     dirty: int = 0
+    prev_up: int = 1
 
     @classmethod
     def from_emu(
@@ -305,6 +306,9 @@ class HeroModel:
     def squat_set_for(self, facing: int) -> int:
         return self.labels["HERO_SQUAT_RIGHT"] if facing == 0 else self.labels["HERO_SQUAT_LEFT"]
 
+    def shoot_set_for(self, facing: int) -> int:
+        return self.labels["HERO_SHOOT_RIGHT"] if facing == 0 else self.labels["HERO_SHOOT_LEFT"]
+
     def tick_anim(self) -> None:
         self.anim_timer -= 1
         if self.anim_timer != 0:
@@ -345,6 +349,15 @@ class HeroModel:
         self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
         self.dirty = 1
 
+    def enter_shoot(self) -> None:
+        self.anim_set = self.shoot_set_for(self.facing)
+        self.anim_timer = self.set_durs[self.anim_set]
+        self.anim_frame = 0
+        self.walk_sub = 0
+        self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
+        self.state = self.labels["HERO_STATE_SHOOTING"]
+        self.dirty = 1
+
     @staticmethod
     def read_input(joy_byte: int) -> int:
         tbl = {
@@ -355,22 +368,38 @@ class HeroModel:
             0x0A: 4,  # JUMP_LEFT
             0x0B: 2,  # WALK_LEFT
             0x0D: 7,  # SQUAT (DOWN only, keep facing)
-            0x0E: 8,  # CLIMB_UP (UP only; idle when no ladder behind hero)
+            0x0E: 8,  # CLIMB_UP (UP only; grab ladder or vertical jump on fresh press)
         }
         return tbl.get(joy_byte & 0x0F, 0)
 
-    def step(self, joy_byte: int) -> None:
+    def step(self, joy_byte: int, fire_pressed: int = 0) -> None:
         self.dirty = 0
         if self.state == self.labels["HERO_STATE_STANDING"]:
             if not self.check_support():
                 self.enter_falling()
+                self.prev_up = joy_byte & 0x01
+                self.dirty = 0
+                return
+            if fire_pressed:
+                self.enter_shoot()
+                self.prev_up = joy_byte & 0x01
                 self.dirty = 0
                 return
             cmd = self.read_input(joy_byte)
-            if cmd in (0, 8):
+            if cmd == 0 or (cmd == 8 and self.prev_up == 0):
                 self.walk_sub = 0
                 if self.anim_set != self.stand_set_for(self.facing) or self.anim_frame != self.labels["HERO_STAND_FRAME"]:
                     self.enter_standing()
+            elif cmd == 8:
+                self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
+                self.anim_set = self.jump_set_for(self.facing)
+                self.anim_timer = self.set_durs[self.anim_set]
+                self.anim_frame = 0
+                self.jump_idx = 0
+                self.walk_sub = 0
+                self.state = self.labels["HERO_STATE_JUMPING"]
+                self.dirty = 1
+                self._step_jump()
             elif cmd in (1, 2):
                 self.facing = cmd - 1
                 tset = self.stand_set_for(self.facing)
@@ -419,8 +448,11 @@ class HeroModel:
             self._step_fall()
         elif self.state == self.labels["HERO_STATE_JUMPING"]:
             self._step_jump()
-        else:
+        elif self.state == self.labels["HERO_STATE_SQUATTING"]:
             self._step_squat(joy_byte)
+        else:
+            self._step_shoot()
+        self.prev_up = joy_byte & 0x01
         self.dirty = 0
 
     def _step_jump(self) -> None:
@@ -507,6 +539,20 @@ class HeroModel:
                 self.anim_frame += 1
                 self.dirty = 1
 
+    def _step_shoot(self) -> None:
+        if not self.check_support():
+            self.enter_falling()
+            return
+        self.anim_timer -= 1
+        if self.anim_timer != 0:
+            return
+        self.anim_frame += 1
+        if self.anim_frame >= self.set_counts[self.anim_set]:
+            self.enter_standing()
+            return
+        self.anim_timer = self.set_durs[self.anim_set]
+        self.dirty = 1
+
 
 def _assert_matches_model(
     mem: bytearray | ObservableMemory,
@@ -525,6 +571,7 @@ def _assert_matches_model(
     assert mem[labels["ZP_HERO_JUMP_DIR"]] == model.jump_dir
     assert mem[labels["ZP_HERO_WALK_SUB"]] == model.walk_sub
     assert mem[labels["ZP_HERO_FELL_OUT"]] == model.fell_out
+    assert mem[labels["HERO_PREV_UP"]] == model.prev_up
     assert mem[labels["ZP_HERO_DIRTY"]] == 0
     if model.fell_out == 0:
         _assert_pmg_clean(
@@ -543,10 +590,13 @@ def _step_and_check(
     labels: dict[str, int],
     model: HeroModel,
     joy_byte: int,
+    fire_pressed: int = 0,
 ) -> int:
     mem[labels["ZP_JOY_CURR"]] = joy_byte
+    mem[labels["ZP_FIRE_PRESSED"]] = fire_pressed
     cyc = _run_subroutine(mpu, labels["HERO_UPDATE"])
-    model.step(joy_byte)
+    model.step(joy_byte, fire_pressed)
+    assert mem[labels["ZP_FIRE_PRESSED"]] == 0
     _assert_matches_model(mem, labels, model)
     return cyc
 
@@ -681,10 +731,10 @@ def test_walk_left_right_speed_facing_animation_and_model() -> None:
     # Note model.walk_sub was substeps - 1 entering n_odd loop
     assert model.x == x_odd0 - (n_odd // substeps) * step_cc
 
-    # Stop cleanly, UP-only stands still preserving facing
+    # Stop cleanly, CENTRE stands still preserving facing
     _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
     x_idle = model.x
-    _step_and_check(mpu, mem, labels, model, JOY_UP)
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
     assert model.x == x_idle and model.anim_frame == 0 and model.facing == labels["HERO_FACING_LEFT"]
 
 
@@ -1026,12 +1076,20 @@ def test_idle_fast_path_zero_dirty_and_vbi_cycle_budget() -> None:
     om.subscribe_to_write(range(labels["PMG_P0"], labels["PMG_P0"] + 256), lambda a, _v: writes.append(a))
     om.subscribe_to_write(range(labels["PMG_P1"], labels["PMG_P1"] + 256), lambda a, _v: writes.append(a))
     om.subscribe_to_write([HPOSP0, HPOSP1], lambda a, _v: writes.append(a))
-    for joy, max_cyc in ((JOY_CENTRE, 300), (JOY_UP, 1000)):
+    # Idle fast path: CENTRE, and held UP (prev_up == 0) take zero-write fast path
+    for joy, max_cyc in ((JOY_CENTRE, 300),):
         mem[labels["ZP_JOY_CURR"]] = joy
         idle_cyc = _run_subroutine(mpu_obs, labels["HERO_UPDATE"])
         assert idle_cyc < max_cyc
+    mem[labels["HERO_PREV_UP"]] = 0
+    mem[labels["ZP_JOY_CURR"]] = JOY_UP
+    held_up_cyc = _run_subroutine(mpu_obs, labels["HERO_UPDATE"])
+    assert held_up_cyc < 1000
     assert writes == []
     assert mem[labels["ZP_HERO_DIRTY"]] == 0
+    # Restore prev_up = 1 after CENTRE so subsequent model steps match
+    mem[labels["ZP_JOY_CURR"]] = JOY_CENTRE
+    _run_subroutine(mpu, labels["HERO_UPDATE"])
 
     # Measure cycles across walk, wall stop, jump rise/fall/landing, squat
     max_cyc = 0
@@ -1047,3 +1105,292 @@ def test_idle_fast_path_zero_dirty_and_vbi_cycle_budget() -> None:
 
     # Dual-plane (P0+P1) 24-line rendering adds ~800 cycles over single-plane 18-line; fits well inside PAL frame/VBLANK budget (< 3,500 cycles)
     assert max_cyc < 3500, f"Worst-case hero_update took {max_cyc} cycles"
+
+
+# ---------------------------------------------------------------------------
+# 6. Standing Vertical Jump (UP only, fresh press, no ladder)
+# ---------------------------------------------------------------------------
+
+
+def test_vertical_jump_both_facings_arc_frames_and_air_input() -> None:
+    """Fresh UP hops straight up 27 scanlines, preserves facing & X, reuses walk-jump frames, ignores air L/R."""
+    for target_facing, walk_joy in ((0, JOY_RIGHT), (1, JOY_LEFT)):
+        mpu, mem, labels = _fresh_emu()
+        grid = _build_block_grid(floors=[(15, 0, 39)])
+        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+        model = HeroModel.from_emu(mem, labels, grid, 12, 14)
+
+        if target_facing == 1:
+            _step_and_check(mpu, mem, labels, model, walk_joy)
+            _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+        assert model.facing == target_facing
+
+        start_x = model.x
+        start_y = model.y
+        expected_set = labels["HERO_JUMP_RIGHT"] if target_facing == 0 else labels["HERO_JUMP_LEFT"]
+
+        # Fresh UP launches vertical jump
+        _step_and_check(mpu, mem, labels, model, JOY_UP)
+        assert model.state == labels["HERO_STATE_JUMPING"]
+        assert model.jump_dir == labels["HERO_JUMP_DIR_NONE"]
+        assert model.facing == target_facing
+        assert model.anim_set == expected_set
+        assert model.x == start_x
+
+        ys = [model.y]
+        sets = {model.anim_set}
+        # Press LEFT / RIGHT mid-air; trajectory must remain strictly vertical
+        air_inputs = [JOY_LEFT, JOY_RIGHT, JOY_UP_LEFT, JOY_UP_RIGHT, JOY_CENTRE]
+        step_i = 0
+        while model.state != labels["HERO_STATE_STANDING"]:
+            joy = air_inputs[step_i % len(air_inputs)]
+            _step_and_check(mpu, mem, labels, model, joy)
+            assert model.x == start_x
+            assert model.facing == target_facing
+            if model.state == labels["HERO_STATE_JUMPING"]:
+                sets.add(model.anim_set)
+            ys.append(model.y)
+            step_i += 1
+
+        assert start_y - min(ys) == labels["HERO_JUMP_HEIGHT"] == 27
+        assert model.y == start_y
+        assert model.x == start_x
+        assert model.facing == target_facing
+        assert sets == {expected_set}
+
+
+def test_vertical_jump_held_up_no_bunny_hop_and_repress() -> None:
+    """Holding UP across landing does not re-jump; releasing and pressing UP again jumps once."""
+    mpu, mem, labels = _fresh_emu()
+    grid = _build_block_grid(floors=[(15, 0, 39)])
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+    model = HeroModel.from_emu(mem, labels, grid, 12, 14)
+
+    start_y = model.y
+    # Hold UP continuously for launch, full jump, landing, and 5 extra frames
+    _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+    while model.state != labels["HERO_STATE_STANDING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.y == start_y
+
+    for _ in range(5):
+        _step_and_check(mpu, mem, labels, model, JOY_UP)
+        assert model.state == labels["HERO_STATE_STANDING"]
+        assert model.y == start_y
+
+    # Release UP, then press UP again -> hops once
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    assert model.state == labels["HERO_STATE_STANDING"]
+    _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+    assert model.y < start_y
+
+
+def test_vertical_jump_ceiling_and_room_edge_safety() -> None:
+    """Vertical jump snaps cleanly under a low ceiling and never triggers ROOM_EDGE_LEFT/RIGHT/UP."""
+    # 1. Low ceiling directly overhead
+    mpu, mem, labels = _fresh_emu()
+    grid = _build_block_grid(floors=[(15, 0, 39), (10, 11, 14)])
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+    model = HeroModel.from_emu(mem, labels, grid, 12, 14)
+
+    _step_and_check(mpu, mem, labels, model, JOY_UP)
+    while model.state == labels["HERO_STATE_JUMPING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    assert model.state == labels["HERO_STATE_FALLING"]
+    assert model.y == (11 << 3) + labels["PLAYFIELD_TOP_PMG_Y"]
+    while model.state != labels["HERO_STATE_STANDING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+
+    # 2. Room edges: x=0, x=HERO_MAX_X_CC, and top of screen y near HERO_MIN_PMG_Y
+    for start_x_cell, start_y_cell in ((0, 14), (38, 14), (10, 3)):
+        mpu2, mem2, labels2 = _fresh_emu()
+        grid2 = _build_block_grid(floors=[(start_y_cell + 1, 0, 39)])
+        _init_hero_on_grid(mpu2, mem2, labels2, grid2, start_x_cell=start_x_cell, start_y_cell=start_y_cell)
+        mem2[labels2["CUR_ROOM_ID"]] = 1
+        model2 = HeroModel.from_emu(mem2, labels2, grid2, start_x_cell, start_y_cell)
+
+        _step_and_check(mpu2, mem2, labels2, model2, JOY_UP)
+        assert mem2[labels2["ZP_ROOM_CHANGE_REQ"]] == labels2["ROOM_EDGE_NONE"]
+        while model2.state != labels2["HERO_STATE_STANDING"]:
+            _step_and_check(mpu2, mem2, labels2, model2, JOY_UP)
+            assert mem2[labels2["ZP_ROOM_CHANGE_REQ"]] == labels2["ROOM_EDGE_NONE"]
+
+
+# ---------------------------------------------------------------------------
+# 7. Standing Shoot Animation (FIRE on ground, animation only)
+# ---------------------------------------------------------------------------
+
+
+def test_shoot_standing_both_facings_durations_retrigger_and_ammo_unchanged() -> None:
+    """FIRE while standing plays shoot-right/left once, keeps X/Y/facing, ignores retrigger, leaves ammo intact."""
+    for target_facing, turn_joy in ((0, JOY_RIGHT), (1, JOY_LEFT)):
+        mpu, mem, labels = _fresh_emu()
+        grid = _build_block_grid(floors=[(15, 0, 39)])
+        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+        mem[labels["HERO_AMMO"]] = 7
+        mem[labels["HERO_AMMO"] + 1] = 0
+        model = HeroModel.from_emu(mem, labels, grid, 12, 14)
+
+        if target_facing == 1:
+            _step_and_check(mpu, mem, labels, model, turn_joy)
+            _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+        assert model.facing == target_facing
+
+        start_x = model.x
+        start_y = model.y
+        exp_set = labels["HERO_SHOOT_RIGHT"] if target_facing == 0 else labels["HERO_SHOOT_LEFT"]
+        count = model.set_counts[exp_set]
+        dur = model.set_durs[exp_set]
+        assert count >= 1
+
+        # Trigger shot on frame 0
+        cyc = _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+        assert cyc < 3500
+        assert model.state == labels["HERO_STATE_SHOOTING"]
+        assert model.anim_set == exp_set
+        assert model.anim_frame == 0
+        assert model.x == start_x and model.y == start_y
+
+        # Remaining (count * dur - 1) frames stay in SHOOTING; firing mid-animation is ignored & consumed
+        seen_frames = [0]
+        for tick in range(1, count * dur):
+            extra_fire = 1 if tick == 2 else 0
+            cyc = _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=extra_fire)
+            assert cyc < 3500
+            assert model.state == labels["HERO_STATE_SHOOTING"]
+            assert model.anim_set == exp_set
+            assert model.x == start_x and model.y == start_y
+            seen_frames.append(model.anim_frame)
+
+        assert seen_frames == [f for f in range(count) for _ in range(dur)]
+
+        # Next frame: final frame duration expires -> returns to STANDING with same facing
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+        assert model.state == labels["HERO_STATE_STANDING"]
+        assert model.facing == target_facing
+        assert model.anim_frame == labels["HERO_STAND_FRAME"]
+        assert model.x == start_x and model.y == start_y
+
+        # Held FIRE (fire_pressed=0) does not retrigger; fresh FIRE shoots again
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=0)
+        assert model.state == labels["HERO_STATE_STANDING"]
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+        assert model.state == labels["HERO_STATE_SHOOTING"]
+        assert mem[labels["HERO_AMMO"]] == 7 and mem[labels["HERO_AMMO"] + 1] == 0
+
+
+def test_shoot_while_walking_stops_plays_ignores_directions_and_resumes() -> None:
+    """FIRE while walking stops X immediately, resets walk_sub, ignores L/R mid-shot, and resumes walk."""
+    for target_facing, walk_joy, opp_joy in (
+        (0, JOY_RIGHT, JOY_LEFT),
+        (1, JOY_LEFT, JOY_RIGHT),
+    ):
+        mpu, mem, labels = _fresh_emu()
+        grid = _build_block_grid(floors=[(15, 0, 39)])
+        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+        model = HeroModel.from_emu(mem, labels, grid, 12, 14)
+
+        _step_and_check(mpu, mem, labels, model, walk_joy)
+        assert model.walk_sub == labels["HERO_WALK_SPEED_SUBSTEPS"] - 1
+        x_shot = model.x
+
+        # Press FIRE while walk direction is held: must NOT step X on shot frame
+        _step_and_check(mpu, mem, labels, model, walk_joy, fire_pressed=1)
+        assert model.state == labels["HERO_STATE_SHOOTING"]
+        assert model.x == x_shot
+        assert model.walk_sub == 0
+        assert model.facing == target_facing
+
+        # Hold opposite direction during shoot -> facing & anim_set must NOT change, X stays constant
+        exp_set = labels["HERO_SHOOT_RIGHT"] if target_facing == 0 else labels["HERO_SHOOT_LEFT"]
+        total_ticks = model.set_counts[exp_set] * model.set_durs[exp_set]
+        for _ in range(total_ticks - 1):
+            _step_and_check(mpu, mem, labels, model, opp_joy)
+            assert model.state == labels["HERO_STATE_SHOOTING"]
+            assert model.facing == target_facing
+            assert model.anim_set == exp_set
+            assert model.x == x_shot
+
+        # Finish shoot while holding walk_joy -> returns to STANDING, then next frame resumes walking
+        _step_and_check(mpu, mem, labels, model, walk_joy)
+        assert model.state == labels["HERO_STATE_STANDING"]
+        assert model.x == x_shot
+        _step_and_check(mpu, mem, labels, model, walk_joy)
+        assert model.state == labels["HERO_STATE_STANDING"]
+        assert model.x != x_shot
+
+
+def test_fire_ignored_in_squat_jump_fall_and_prev_up_preserved() -> None:
+    """FIRE is ignored & consumed in SQUATTING, JUMPING, FALLING; UP held through shot does not hop."""
+    mpu, mem, labels = _fresh_emu()
+    grid = _build_block_grid(floors=[(15, 0, 39)])
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+    model = HeroModel.from_emu(mem, labels, grid, 12, 14)
+
+    # 1. Squatting
+    _step_and_check(mpu, mem, labels, model, JOY_DOWN)
+    assert model.state == labels["HERO_STATE_SQUATTING"]
+    _step_and_check(mpu, mem, labels, model, JOY_DOWN, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_SQUATTING"]
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    assert model.state == labels["HERO_STATE_STANDING"]
+
+    # 2. Jumping (rising) and Falling (descending)
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+    while model.state == labels["HERO_STATE_JUMPING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    assert model.state == labels["HERO_STATE_FALLING"]
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_FALLING"]
+    while model.state != labels["HERO_STATE_STANDING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+
+    # 3. Holding UP through an entire shoot animation must latch hero_prev_up=0 -> no hop afterwards
+    _step_and_check(mpu, mem, labels, model, JOY_UP, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_SHOOTING"]
+    while model.state == labels["HERO_STATE_SHOOTING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.state == labels["HERO_STATE_STANDING"]
+    _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.state == labels["HERO_STATE_STANDING"]
+
+
+def test_shoot_at_vanishing_ledge_falls_and_one_frame_set() -> None:
+    """Floor disappearing mid-shot enters FALLING; 1-frame shoot set plays once for its duration."""
+    # 1. Vanishing floor mid-shot
+    mpu, mem, labels = _fresh_emu()
+    grid = _build_block_grid(floors=[(15, 0, 39)])
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+    model = HeroModel.from_emu(mem, labels, grid, 12, 14)
+
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_SHOOTING"]
+    # Clear floor under hero
+    empty_grid = _build_block_grid()
+    _poke_block_map(mem, labels["ROOM_BLOCK_MAP"], empty_grid)
+    model.grid = empty_grid
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    assert model.state == labels["HERO_STATE_FALLING"]
+
+    # 2. 1-frame shoot set
+    mpu2, mem2, labels2 = _fresh_emu()
+    grid2 = _build_block_grid(floors=[(15, 0, 39)])
+    _init_hero_on_grid(mpu2, mem2, labels2, grid2, start_x_cell=12, start_y_cell=14)
+    shoot_set = labels2["HERO_SHOOT_RIGHT"]
+    mem2[labels2["HERO_SET_COUNT"] + shoot_set] = 1
+    model2 = HeroModel.from_emu(mem2, labels2, grid2, 12, 14)
+    dur = model2.set_durs[shoot_set]
+
+    _step_and_check(mpu2, mem2, labels2, model2, JOY_CENTRE, fire_pressed=1)
+    assert model2.state == labels2["HERO_STATE_SHOOTING"]
+    for _ in range(dur - 1):
+        _step_and_check(mpu2, mem2, labels2, model2, JOY_CENTRE)
+        assert model2.state == labels2["HERO_STATE_SHOOTING"]
+        assert model2.anim_frame == 0
+    _step_and_check(mpu2, mem2, labels2, model2, JOY_CENTRE)
+    assert model2.state == labels2["HERO_STATE_STANDING"]

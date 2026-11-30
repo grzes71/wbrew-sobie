@@ -33,7 +33,7 @@ HERO_CLIMB_SPEED        = 1         ; Tunable vertical ladder climb/descend spee
 HERO_FACING_RIGHT       = 0
 HERO_FACING_LEFT        = 1
 HERO_START_FACING       = HERO_FACING_RIGHT
-HERO_JUMP_DIR_NONE      = $FF       ; Sentinel for vertical-only falling (no jump X velocity)
+HERO_JUMP_DIR_NONE      = $FF       ; Sentinel for vertical-only jump/fall (no jump X velocity)
 
 ; --- Hero State Machine Constants ---
 HERO_STATE_STANDING     = 0
@@ -41,6 +41,7 @@ HERO_STATE_FALLING      = 1
 HERO_STATE_JUMPING      = 2
 HERO_STATE_SQUATTING    = 3
 HERO_STATE_ON_LADDER    = 4
+HERO_STATE_SHOOTING     = 5
 HERO_STAND_SET          = HERO_WALK_RIGHT
 HERO_STAND_FRAME        = 0
 HERO_FALL_SET           = HERO_FALL
@@ -61,7 +62,7 @@ HERO_CMD_JUMP_LEFT      = 4
 HERO_CMD_SQUAT_RIGHT    = 5
 HERO_CMD_SQUAT_LEFT     = 6
 HERO_CMD_SQUAT          = 7         ; DOWN only: squat keeping current zp_hero_facing
-HERO_CMD_CLIMB_UP       = 8         ; UP only: climb/grab ladder if behind hero, else stand still
+HERO_CMD_CLIMB_UP       = 8         ; UP only: grab ladder if behind hero, else vertical jump on fresh press
 
 ; --- Room Gameplay PMG Hardware Modes ---
 GAME_DMACTL             = $3A       ; Normal PF ($02) + Players DMA ($08) + 1-line PMG ($10) + DL DMA ($20)
@@ -97,7 +98,7 @@ hero_joy_cmd_tbl
     dta HERO_CMD_WALK_LEFT      ; $B (%1011): LEFT
     dta HERO_CMD_NONE           ; $C (%1100): UP+DOWN -> neutral
     dta HERO_CMD_SQUAT          ; $D (%1101): DOWN only -> squat facing preserved (or descend ladder)
-    dta HERO_CMD_CLIMB_UP       ; $E (%1110): UP only -> climb/grab ladder if behind hero, else idle
+    dta HERO_CMD_CLIMB_UP       ; $E (%1110): UP only -> grab ladder if behind hero, else vertical jump on fresh press
     dta HERO_CMD_NONE           ; $F (%1111): centre -> stand still
 
 ; --- Facing-Indexed Sprite Set Lookup Tables (SoA: 0=RIGHT, 1=LEFT) ---
@@ -107,6 +108,8 @@ hero_jump_set_tbl
     dta HERO_JUMP_RIGHT, HERO_JUMP_LEFT
 hero_squat_set_tbl
     dta HERO_SQUAT_RIGHT, HERO_SQUAT_LEFT
+hero_shoot_set_tbl
+    dta HERO_SHOOT_RIGHT, HERO_SHOOT_LEFT
 
 ; --- Assembly-Time Safety Invariants ---
     .if HERO_SPRITE_HEIGHT > PLAYFIELD_TOP_PMG_Y
@@ -215,6 +218,8 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta GRAFM
     sta zp_hero_drawn
     sta zp_hero_dirty
+    lda #JOY_MASK_UP
+    sta hero_prev_up
     jsr hero_pmg_clear
     lda #$22                    ; Normal playfield + DL DMA only (PMG DMA off)
     sta SDMCTL
@@ -676,7 +681,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
 ; ------------------------------------------------------------------------------
 ; hero_read_input — Decodes active-low Joystick 0 bits (zp_joy_curr) into HERO_CMD_*
 ; Outputs:
-;   A = HERO_CMD_* (0..6)
+;   A = HERO_CMD_* (0..8)
 ; ------------------------------------------------------------------------------
 .proc hero_read_input
     lda zp_joy_curr                     ; 3
@@ -798,6 +803,50 @@ hero_pmg_clear_p0 = hero_pmg_clear
 .endp
 
 ; ------------------------------------------------------------------------------
+; hero_enter_shoot — Enters one-shot SHOOTING state preserving zp_hero_facing
+; ------------------------------------------------------------------------------
+.proc hero_enter_shoot
+    ldx zp_hero_facing                  ; 3
+    lda hero_shoot_set_tbl,x            ; 4
+    sta zp_hero_anim_set                ; 3
+    tax                                 ; 2
+    lda hero_set_dur,x                  ; 4
+    sta zp_hero_anim_timer              ; 3
+    lda #0                              ; 2
+    sta zp_hero_anim_frame              ; 3
+    sta zp_hero_walk_sub                ; 3
+    lda #HERO_JUMP_DIR_NONE             ; 2
+    sta zp_hero_jump_dir                ; 3
+    lda #HERO_STATE_SHOOTING            ; 2
+    sta zp_hero_state                   ; 3
+    lda #1                              ; 2
+    sta zp_hero_dirty                   ; 3
+    jmp hero_pmg_draw                   ; 3+
+.endp
+
+; ------------------------------------------------------------------------------
+; hero_launch_jump — Shared jump-launch helper (uses current zp_hero_facing &
+;                    zp_hero_jump_dir; initializes anim/state and runs first tick)
+; ------------------------------------------------------------------------------
+.proc hero_launch_jump
+    ldx zp_hero_facing                  ; 3
+    lda hero_jump_set_tbl,x             ; 4
+    sta zp_hero_anim_set                ; 3
+    tax                                 ; 2
+    lda hero_set_dur,x                  ; 4
+    sta zp_hero_anim_timer              ; 3
+    lda #0                              ; 2
+    sta zp_hero_anim_frame              ; 3
+    sta zp_hero_jump_idx                ; 3
+    sta zp_hero_walk_sub                ; 3
+    lda #HERO_STATE_JUMPING             ; 2
+    sta zp_hero_state                   ; 3
+    lda #1                              ; 2
+    sta zp_hero_dirty                   ; 3
+    jmp hero_update_jump                ; 3+
+.endp
+
+; ------------------------------------------------------------------------------
 ; hero_jump_from_ladder — Consumes zp_fire_pressed and starts normal jump from ladder
 ; ------------------------------------------------------------------------------
 .proc hero_jump_from_ladder
@@ -819,21 +868,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
 @launch
     sta zp_hero_facing                  ; 3
     sta zp_hero_jump_dir                ; 3
-    tax                                 ; 2
-    lda hero_jump_set_tbl,x             ; 4
-    sta zp_hero_anim_set                ; 3
-    tax                                 ; 2
-    lda hero_set_dur,x                  ; 4
-    sta zp_hero_anim_timer              ; 3
-    lda #0                              ; 2
-    sta zp_hero_anim_frame              ; 3
-    sta zp_hero_jump_idx                ; 3
-    sta zp_hero_walk_sub                ; 3
-    lda #HERO_STATE_JUMPING             ; 2
-    sta zp_hero_state                   ; 3
-    lda #1                              ; 2
-    sta zp_hero_dirty                   ; 3
-    jmp hero_update_jump                ; 3+
+    jmp hero_launch_jump                ; 3+
 .endp
 
 ; ------------------------------------------------------------------------------
@@ -1041,6 +1076,8 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta zp_room_edge_hit
     lda #HERO_JUMP_DIR_NONE
     sta zp_hero_jump_dir
+    lda #JOY_MASK_UP
+    sta hero_prev_up
 
     jsr hero_check_support
     bcc @start_falling
@@ -1124,13 +1161,19 @@ hero_pmg_clear_p0 = hero_pmg_clear
 .endp
 
 ; ------------------------------------------------------------------------------
-; hero_update — Clears per-frame edge mailbox, updates hero state, then checks room edge
+; hero_update — Clears per-frame edge mailbox, updates hero state, consumes FIRE,
+;               latches UP, then checks room edge
 ; ------------------------------------------------------------------------------
 .proc hero_update
     lda #ROOM_EDGE_NONE                 ; 2
     sta zp_room_edge_hit                ; 3
     sta zp_room_change_req              ; 3
     jsr hero_update_state               ; 6+
+    lda #0                              ; 2
+    sta zp_fire_pressed                 ; 3     Consume FIRE whether handled or ignored
+    lda zp_joy_curr                     ; 3
+    and #JOY_MASK_UP                    ; 2
+    sta hero_prev_up                    ; 4
     jmp hero_check_room_edge            ; 3+
 .endp
 
@@ -1149,10 +1192,14 @@ hero_pmg_clear_p0 = hero_pmg_clear
     jmp hero_update_jump                ; 3
 @not_jump
     cmp #HERO_STATE_SQUATTING           ; 2
-    bne @on_ladder                      ; 2/3
+    bne @not_squat                      ; 2/3
     jmp hero_update_squat               ; 3
-@on_ladder
+@not_squat
+    cmp #HERO_STATE_ON_LADDER           ; 2
+    bne @shooting                       ; 2/3
     jmp hero_update_ladder              ; 3
+@shooting
+    jmp hero_update_shoot               ; 3
 
 @standing
     jsr hero_check_support              ; 6+
@@ -1161,12 +1208,14 @@ hero_pmg_clear_p0 = hero_pmg_clear
     jmp hero_pmg_draw                   ; 3+
 
 @supported
-    ; Pressing FIRE while standing on a ladder starts a normal jump
+    ; Pressing FIRE on a ladder starts a normal jump; on solid ground starts one-shot shoot
     lda zp_fire_pressed                 ; 3
     beq @no_ladder_fire                 ; 2/3
     jsr hero_ladder_under_feet          ; 6+
-    bcc @no_ladder_fire                 ; 2/3
+    bcc @enter_shoot                    ; 2/3
     jmp hero_jump_from_ladder           ; 3+
+@enter_shoot
+    jmp hero_enter_shoot                ; 3+
 @no_ladder_fire
     jsr hero_read_input                 ; 6+    A = HERO_CMD_*
     sta zp_hero_cmd                     ; 3
@@ -1178,11 +1227,18 @@ hero_pmg_clear_p0 = hero_pmg_clear
     cmp #HERO_CMD_CLIMB_UP              ; 2
     bne @cmd_down                       ; 2/3   5..7 = DOWN / DOWN+L / DOWN+R
 
-    ; HERO_CMD_CLIMB_UP (8): climb if ladder overlaps hero body, else stand still
+    ; HERO_CMD_CLIMB_UP (8): grab ladder if behind hero, else vertical jump on fresh UP press
     jsr hero_ladder_behind              ; 6+
-    bcc @cmd_idle                       ; 2/3
+    bcc @maybe_vjump                    ; 2/3
     jsr hero_enter_ladder               ; 6+
     jmp hero_update_ladder              ; 3+
+
+@maybe_vjump
+    lda hero_prev_up                    ; 4     Non-zero iff UP was released last frame
+    beq @cmd_idle                       ; 2/3   UP held from previous frame -> idle (no bunny-hop)
+    lda #HERO_JUMP_DIR_NONE             ; 2     Preserve zp_hero_facing; vertical-only arc
+    sta zp_hero_jump_dir                ; 3
+    jmp hero_launch_jump                ; 3+
 
 @cmd_down
     ; DOWN / DOWN+LEFT / DOWN+RIGHT: descend ladder if shaft below feet is clear, else squat
@@ -1226,21 +1282,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sbc #HERO_CMD_JUMP_RIGHT            ; 2     0=RIGHT, 1=LEFT
     sta zp_hero_facing                  ; 3
     sta zp_hero_jump_dir                ; 3
-    tax                                 ; 2
-    lda hero_jump_set_tbl,x             ; 4
-    sta zp_hero_anim_set                ; 3
-    tax                                 ; 2
-    lda hero_set_dur,x                  ; 4
-    sta zp_hero_anim_timer              ; 3
-    lda #0                              ; 2
-    sta zp_hero_anim_frame              ; 3
-    sta zp_hero_jump_idx                ; 3
-    sta zp_hero_walk_sub                ; 3
-    lda #HERO_STATE_JUMPING             ; 2
-    sta zp_hero_state                   ; 3
-    lda #1                              ; 2
-    sta zp_hero_dirty                   ; 3
-    jmp hero_update_jump                ; 3+
+    jmp hero_launch_jump                ; 3+
 
 @cmd_idle
     lda #0                              ; 2
@@ -1791,5 +1833,35 @@ hero_pmg_clear_p0 = hero_pmg_clear
     beq @draw                           ; 2/3   Stationary on rung -> hold pose, dirty=0
     jsr hero_tick_anim                  ; 6+    Advance HERO_UP_DOWN climb animation
 @draw
+    jmp hero_pmg_draw                   ; 3+
+.endp
+
+; ------------------------------------------------------------------------------
+; hero_update_shoot — Advances one-shot shooting animation, checks support,
+;                     and returns to STANDING when final frame duration expires
+; ------------------------------------------------------------------------------
+.proc hero_update_shoot
+    jsr hero_check_support              ; 6+
+    bcs @supported                      ; 2/3
+    jsr hero_enter_falling              ; 6+
+    jmp hero_pmg_draw                   ; 3+
+
+@supported
+    dec zp_hero_anim_timer              ; 5
+    bne @draw                           ; 2/3
+    ldx zp_hero_anim_set                ; 3
+    inc zp_hero_anim_frame              ; 5
+    lda zp_hero_anim_frame              ; 3
+    cmp hero_set_count,x                ; 4
+    bcs @finish                         ; 2/3
+    lda hero_set_dur,x                  ; 4
+    sta zp_hero_anim_timer              ; 3
+    lda #1                              ; 2
+    sta zp_hero_dirty                   ; 3
+@draw
+    jmp hero_pmg_draw                   ; 3+
+
+@finish
+    jsr hero_enter_standing             ; 6+
     jmp hero_pmg_draw                   ; 3+
 .endp

@@ -307,6 +307,7 @@ def _build_synthetic_hero_env(
                 f"    icl '{(gen_dir / 'hero_defs.asm').as_posix()}'",
                 "SCREEN_VRAM     = $3000",
                 "STATUS_LINE_VRAM = $33C0",
+                "hero_prev_up    = $33F7",
                 "ROOM_DLIST_LEN  = 36",
                 "room_dlist      = $3440",
                 "cur_row_style   = $3468",
@@ -489,10 +490,20 @@ def test_compiler_4color_encoding_and_validation_errors(tmp_path: Path) -> None:
     assert "HERO_COLOR0             = $F4" in defs_txt
     assert "HERO_COLOR1             = $F8" in defs_txt
     assert f"HERO_SPRITE_HEIGHT      = {h}" in defs_txt
+    assert "HERO_SHOOT_RIGHT" in defs_txt
+    assert "HERO_SHOOT_LEFT" in defs_txt
 
-    # Validation rejections: bad char, missing/inconsistent color2, missing set, mismatched height, color_mode != 4, bad width/rows
+    # Validation rejections: bad char, missing/inconsistent color2, missing set, mismatched height,
+    # color_mode != 4, bad width/rows, missing shoot-left/right, shoot wrong dimensions,
+    # shoot mismatched frame count & frame_duration
     def _mut_pixel(d: dict[str, Any]) -> None:
         d["sprites"][0]["frames"][0]["pixels"][0] = "01240123"
+
+    def _drop_desc(d: dict[str, Any], target: str) -> None:
+        d["sprites"] = [s for s in d["sprites"] if s.get("description") != target]
+
+    def _by_desc(d: dict[str, Any], target: str) -> dict[str, Any]:
+        return next(s for s in d["sprites"] if s.get("description") == target)
 
     mutations = [
         _mut_pixel,
@@ -505,6 +516,11 @@ def test_compiler_4color_encoding_and_validation_errors(tmp_path: Path) -> None:
         lambda d: d["sprites"][0].__setitem__("height", 16),
         lambda d: d["sprites"][0].__setitem__("width", 16),
         lambda d: d["sprites"][0]["frames"][0]["pixels"].append("00000000"),
+        lambda d: _drop_desc(d, "shoot-left"),
+        lambda d: _drop_desc(d, "shoot-right"),
+        lambda d: _by_desc(d, "shoot-right").__setitem__("width", 16),
+        lambda d: _by_desc(d, "shoot-right")["frames"].append({"pixels": list(sample_rows)}),
+        lambda d: _by_desc(d, "shoot-left")["animation"].__setitem__("frame_duration", 12),
     ]
     for i, mut_fn in enumerate(mutations):
         bad = copy.deepcopy(syn_doc)

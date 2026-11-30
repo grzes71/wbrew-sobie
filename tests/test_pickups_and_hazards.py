@@ -303,6 +303,8 @@ def _build_synthetic_pickup_xex(tmp_path: Path) -> tuple[Path, Path, dict[str, A
                 "pickup_took_flag        = $33F4",
                 "pickup_tmp              = $33F5",
                 "hazard_grace            = $33F6",
+                "hero_prev_up            = $33F7",
+                "game_consol_prev        = $33F8",
                 "ROOM_DLIST_LEN          = 36",
                 "room_dlist              = $3440",
                 "cur_row_style           = $3468",
