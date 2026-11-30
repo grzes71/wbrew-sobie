@@ -2,6 +2,10 @@
 
 <!-- AGENT INSTRUCTIONS: Prepend new history entries directly below this comment. Use format: ## [YYYY-MM-DD] - [Brief Title] and relative file paths only. -->
 
+## [2026-11-29] - Launch Sprite Studio via `python -m sprite_studio`
+- [sprite_studio/__init__.py](sprite_studio/__init__.py), [sprite_studio/__main__.py](sprite_studio/__main__.py): Added package init and `__main__` entry point delegating to `sprite_studio.main.main()`, matching [room_editor/__main__.py](room_editor/__main__.py).
+- [README.md](README.md): Updated Sprite Studio launch command from `python -m sprite_studio.main` to `python -m sprite_studio`.
+
 ## [2026-11-29] - VBLANK-Synchronized Display Commit (Option C)
 - [scenes/game.asm](scenes/game.asm): `jsr wait_frame` before `game_commit_display` in `game_enter` and in accepted-transition `@commit_draw`. Display stays blanked (DMACTL=0) during room rebuild and is re-enabled only at VBLANK top, so no partial/misaligned frame or drawing artefacts are ever visible. `hazard_grace` kept as defense-in-depth.
 - [tests/conftest.py](tests/conftest.py): autouse fixture ticks `RTCLOK+2` on every py65 step so the real `wait_frame` returns immediately in emulation (covers harnesses assembling the real `main.asm`); cycle budget unchanged.

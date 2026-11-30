@@ -56,7 +56,7 @@ Projekt zawiera dedykowany edytor sprajtów i animacji oparty na `PySide6` ([`sp
 Uruchomienie edytora:
 
 ```powershell
-.venv\Scripts\python -m sprite_studio.main
+.venv\Scripts\python -m sprite_studio
 ```
 
 ---
