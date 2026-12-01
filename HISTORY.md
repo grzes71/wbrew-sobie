@@ -2,6 +2,12 @@
 
 <!-- AGENT INSTRUCTIONS: Prepend new history entries directly below this comment. Use format: ## [YYYY-MM-DD] - [Brief Title] and relative file paths only. -->
 
+## [2026-12-01] - Allow Animated Pickable Objects
+- [scripts/rooms_compile.py](scripts/rooms_compile.py): Removed the build-time `RoomCompileError` guard rejecting objects with both `pickable: true` and `len(frames) >= 2, animation_speed > 0`. Uncollected copies animate in lockstep via dedicated charset slots while collected copies are removed from `SCREEN_VRAM` in place by `room_redraw_rect`.
+- [tests/test_pickups_and_hazards.py](tests/test_pickups_and_hazards.py): Replaced `test_compiler_rejects_animated_pickable` with `test_animated_pickable_compile_and_py65_runtime`, verifying compilation plus py65 runtime animation, per-copy collection, background restoration via `room_redraw_rect`, and continued animation of remaining copies.
+- [.agents/AGENTS.md](.agents/AGENTS.md): Updated pickables engine note to reflect animated pickables support.
+- Verification: `make all` (`218 passed`, `rooms.yaml` compiles with animated pickables `health` ID 21 and `gun` ID 25, `scripts/check_memory.py` OK: highest user address `$9456`, headroom `11177` bytes).
+
 ## [2026-11-30] - Hero Damage Red Blink
 - [colors.asm](colors.asm), [main.asm](main.asm): Added `HERO_HURT_COLOR0 = $34` and `HERO_HURT_COLOR1 = $38` (OR-mix `$3C` under `GAME_PRIOR = $21`). Allocated fixed-RAM `hero_hurt_timer` (`$33FD`) and `hero_hurt_phase` (`$33FE`) with `STATUS_RAM_END = $33FF` (0 new ZP bytes; 1 B free below `$3400`).
 - [engine/status.asm](engine/status.asm): Updated `status_energy_dec` to arm/re-arm `hero_hurt_timer = HERO_HURT_TAIL_FRAMES` strictly when `hero_energy` decreases (`old > 0` and `damage > 0`), without resetting `hero_hurt_phase` or altering the `status_energy_dec` contract.

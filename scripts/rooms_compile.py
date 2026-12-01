@@ -953,12 +953,6 @@ def compile_project(
                 "ANIM_FRAMES_SPEED_ZERO",
                 f"Object '{oname}' (ID {oid}) has {len(parsed_frames)} frames with animation_speed=0 (unused).",
             )
-        if pick and len(parsed_frames) >= 2 and anim_speed > 0:
-            raise RoomCompileError(
-                f"Object '{oname}' (ID {oid}) is both pickable and animated "
-                f"({len(parsed_frames)} frames @ speed={anim_speed}); animated pickables are rejected "
-                "because anim_* tracks per-object charset slots rather than per-instance state."
-            )
         if anim_speed == 0 and any(f.duration > 0 for f in parsed_frames):
             warn(
                 "ANIM_FRAME_DURATION_SPEED_ZERO",

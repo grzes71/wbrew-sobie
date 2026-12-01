@@ -881,15 +881,18 @@ def test_py65_colpf3_hazard_cadence_hitclr_pickup_priority_and_game_over(tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# 5. Animated-pickable compiler guard & local rectangle repair tests
+# 5. Animated pickables & local rectangle repair tests
 # ---------------------------------------------------------------------------
 
 
-def test_compiler_rejects_animated_pickable(tmp_path: Path) -> None:
-    """Build-time guard rejects pickable objects that are also animated."""
+def test_animated_pickable_compile_and_py65_runtime(tmp_path: Path) -> None:
+    """Animated pickables compile cleanly and animate/collect independently per copy in py65."""
+    mads = _find_mads()
+    assert mads is not None, "MADS assembler required for animated pickable py65 test"
+
     proj_dir = tmp_path / "anim_pick"
     proj_dir.mkdir()
-    _write_synthetic_png(proj_dir / "t.png", 4, 1)
+    _write_synthetic_png(proj_dir / "t.png", 5, 1)
     doc = {
         "version": 5,
         "tags": ["ammo"],
@@ -904,26 +907,215 @@ def test_compiler_rejects_animated_pickable(tmp_path: Path) -> None:
         "objects": [
             {
                 "id": 1,
+                "name": "bg_tile",
+                "group": "g",
+                "tags": [],
+                "non-blockable": True,
+                "pickable": False,
+                "colpf3": False,
+                "animation_speed": 0,
+                "frames": [{"x": 3, "y": 0, "w": 1, "h": 1}],
+            },
+            {
+                "id": 2,
                 "name": "spin_coin",
                 "group": "g",
                 "tags": ["ammo"],
                 "non-blockable": True,
                 "pickable": True,
                 "colpf3": False,
-                "animation_speed": 10,
+                "animation_speed": 2,
                 "frames": [{"x": 1, "y": 0, "w": 1, "h": 1}, {"x": 2, "y": 0, "w": 1, "h": 1}],
-            }
+            },
         ],
         "rooms": [
-            {"id": 1, "name": "R1", "pos": [0, 0], "row_groups": ["g"], "placed": [{"object": 1, "x": 2, "y": 2, "amount": 5}]}
+            {
+                "id": 1,
+                "name": "R1",
+                "pos": [0, 0],
+                "row_groups": ["g"],
+                "placed": [
+                    {"object": 1, "x": 4, "y": 4},
+                    {"object": 2, "x": 4, "y": 4, "amount": 5},
+                    {"object": 2, "x": 10, "y": 4, "amount": 5},
+                ],
+            }
         ],
         "teleports": [],
         "start": {"room": 1, "x": 0, "y": 0},
     }
     yf = proj_dir / "anim_pick.yaml"
     yf.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    with pytest.raises(RoomCompileError, match="pickable and animated"):
-        compile_rooms(yf)
+    gen_dir = proj_dir / "gen"
+    gen_dir.mkdir(exist_ok=True)
+    res = compile_rooms(yf, out_dir=gen_dir)
+    compile_hero_sprites(HERO_JSON, gen_dir)
+
+    assert res.report.anim_count == 1
+    assert res.report.pickup_count == 2
+
+    harness = proj_dir / "harness.asm"
+    harness.write_text(
+        "\n".join(
+            [
+                f"    icl '{(ROOT_DIR / 'hardware.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'colors.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'zeropage.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'rooms_defs.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'hero_defs.asm').as_posix()}'",
+                "STATE_TITLE_SCREEN      = 0",
+                "STATE_INTRO             = 1",
+                "STATE_GAME              = 2",
+                "STATE_GAME_OVER_FAILURE = 3",
+                "STATE_GAME_OVER_SUCCESS = 4",
+                "STATE_NONE              = $FF",
+                "SCREEN_VRAM             = $3000",
+                "STATUS_LINE_VRAM        = $33C0",
+                "hero_energy             = $33E8",
+                "hero_ammo               = $33E9",
+                "hero_ammo_lo            = hero_ammo",
+                "hero_ammo_hi            = hero_ammo + 1",
+                "status_tmp              = $33EB",
+                "status_tmp2             = $33EC",
+                "hazard_timer            = $33ED",
+                "room_cur_pick_idx       = $33EE",
+                "pickup_hx1              = $33EF",
+                "pickup_hx2              = $33F0",
+                "pickup_hy1              = $33F1",
+                "pickup_hy2              = $33F2",
+                "pickup_end_idx          = $33F3",
+                "pickup_took_flag        = $33F4",
+                "pickup_tmp              = $33F5",
+                "hazard_grace            = $33F6",
+                "hero_prev_up            = $33F7",
+                "game_consol_prev        = $33F8",
+                "sfx_shot_idx            = $33F9",
+                "sfx_pickup_idx          = $33FA",
+                "sfx_step_idx            = $33FB",
+                "sfx_jump_idx            = $33FC",
+                "hero_hurt_timer         = $33FD",
+                "hero_hurt_phase         = $33FE",
+                "ROOM_DLIST_LEN          = 36",
+                "room_dlist              = $3440",
+                "cur_row_style           = $3468",
+                "room_dli_style          = $3480",
+                "room_dli_count          = $3498",
+                "cur_room_id             = $3499",
+                "PICKUP_BITMAP_CAP       = 1",
+                "pickup_collected_bits   = $349A",
+                "status_font             = $6400",
+                "ANIM_STATE_CAP          = MAX_ROOM_ANIMS",
+                "ANIM_SLOT_CAP           = MAX_ROOM_FORM1_SLOTS",
+                "    .if ANIM_SLOT_CAP == 0",
+                "ANIM_SLOT_CAP           = 1",
+                "    .endif",
+                "anim_room_count         = $34E0",
+                "anim_st_id              = anim_room_count + 1",
+                "anim_st_cnt             = anim_st_id + ANIM_STATE_CAP",
+                "anim_st_frame           = anim_st_cnt + ANIM_STATE_CAP",
+                "anim_st_vis             = anim_st_frame + ANIM_STATE_CAP",
+                "anim_st_pend            = anim_st_vis + ANIM_STATE_CAP",
+                "anim_st_pos             = anim_st_pend + ANIM_STATE_CAP",
+                "anim_st_sbase           = anim_st_pos + ANIM_STATE_CAP",
+                "anim_st_rep             = anim_st_sbase + ANIM_STATE_CAP",
+                "anim_slot_cur           = anim_st_rep + ANIM_STATE_CAP",
+                "room_block_map          = $3700",
+                "room_ladder_map         = $3778",
+                "PMG_BASE                = $3800",
+                "PMG_MISSILES            = PMG_BASE + $300",
+                "PMG_P0                  = PMG_BASE + $400",
+                "PMG_P1                  = PMG_BASE + $500",
+                "PMG_P2                  = PMG_BASE + $600",
+                "PMG_P3                  = PMG_BASE + $700",
+                "    org $2000",
+                "main_stub rts",
+                "wait_frame rts",
+                "room_dli_handler",
+                "    rti",
+                "game_vbi_deferred",
+                "    jmp XITVBV",
+                "ROOMS_ALIGN_CHARSETS = 1",
+                "    org $6000",
+                f"    icl '{(gen_dir / 'charsets.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'styles.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'objects.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'rooms.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'teleports.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'animations.asm').as_posix()}'",
+                f"    icl '{(gen_dir / 'hero_sprites.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'engine' / 'room.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'engine' / 'anim.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'engine' / 'status.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'engine' / 'pickups.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'engine' / 'sfx.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'engine' / 'hero.asm').as_posix()}'",
+                f"    icl '{(ROOT_DIR / 'scenes' / 'game.asm').as_posix()}'",
+                "    run main_stub",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    xex = proj_dir / "anim_pick.xex"
+    lab = proj_dir / "anim_pick.lab"
+    proc = subprocess.run([str(mads), str(harness), f"-o:{xex}", f"-t:{lab}"], capture_output=True, text=True)
+    assert proc.returncode == 0, f"MADS failed:\n{proc.stdout}\n{proc.stderr}"
+
+    labels = _parse_labels(lab)
+    mem = bytearray(65536)
+    _load_xex(xex, mem)
+    mpu = MPU(memory=mem)
+    mpu.reset()
+
+    _run_subroutine(mpu, labels["GAME_ENTER"])
+
+    vram = labels["SCREEN_VRAM"]
+    cell_a = vram + 4 * 40 + 4
+    cell_b = vram + 4 * 40 + 10
+    coin_code = mem[cell_a]
+    assert coin_code != 0
+    assert mem[cell_b] == coin_code
+    assert mem[labels["ZP_ANIM_ACTIVE"]] == 1
+
+    # Dedicated slot glyph in charset_g RAM toggles from frame 0 -> frame 1 after animation_speed=2 ticks
+    chbase = labels["CHARSET_G"]
+    slot_addr = chbase + (coin_code & 0x7F) * 8
+    frame0_glyph = bytes(mem[slot_addr : slot_addr + 8])
+    _run_subroutine(mpu, labels["ANIM_TICK"])
+    _run_subroutine(mpu, labels["ANIM_TICK"])
+    frame1_glyph = bytes(mem[slot_addr : slot_addr + 8])
+    assert frame1_glyph != frame0_glyph, "Animated pickable slot must advance to frame 1"
+
+    # Collect copy A at (4,4) over bg_tile: repairs (4,4) to bg_tile code while copy B keeps animating
+    pf_top = labels["PLAYFIELD_TOP_PMG_Y"]
+    mem[labels["ZP_HERO_X"]] = 4 * 4
+    mem[labels["ZP_HERO_Y"]] = pf_top + 4 * 8
+    _run_subroutine(mpu, labels["PICKUPS_UPDATE"])
+    assert mem[labels["PICKUP_TOOK_FLAG"]] == 1
+    assert mem[labels["HERO_AMMO_LO"]] == 5
+    bg_code = mem[cell_a]
+    assert bg_code != 0 and bg_code != coin_code, "Collected copy A must reveal bg_tile underneath"
+    assert mem[cell_b] == coin_code, "Uncollected copy B must remain on screen with animated slot code"
+    assert mem[labels["ZP_ANIM_ACTIVE"]] == 1
+
+    # Animation continues cleanly for remaining copy B and wraps back to frame 0
+    _run_subroutine(mpu, labels["ANIM_TICK"])
+    _run_subroutine(mpu, labels["ANIM_TICK"])
+    assert bytes(mem[slot_addr : slot_addr + 8]) == frame0_glyph
+    assert mem[cell_a] == bg_code
+    assert mem[cell_b] == coin_code
+
+    # Collect copy B at (10,4) on open floor: clears (10,4) to 0, further ticks leave VRAM untouched
+    mem[labels["ZP_HERO_X"]] = 10 * 4
+    mem[labels["ZP_HERO_Y"]] = pf_top + 4 * 8
+    _run_subroutine(mpu, labels["PICKUPS_UPDATE"])
+    assert mem[labels["PICKUP_TOOK_FLAG"]] == 1
+    assert mem[labels["HERO_AMMO_LO"]] == 10
+    assert mem[cell_b] == 0
+    _run_subroutine(mpu, labels["ANIM_TICK"])
+    _run_subroutine(mpu, labels["ANIM_TICK"])
+    assert mem[cell_a] == bg_code
+    assert mem[cell_b] == 0
 
 
 def test_py65_rect_repair_equivalence_all_live_rooms_and_cycle_budget() -> None:
