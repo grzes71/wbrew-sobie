@@ -146,12 +146,17 @@ Kierunek, w którym zwrócony jest Koval, ma znaczenie dla strzelania.
                              przeciwnym razie (świeże wciśnięcie) --- skok
                              pionowy w miejscu
   Fire                       Na twardym podłożu (stanie/chód, bez drabiny pod
-                             stopami) --- jednorazowa animacja strzału
-                             (`shoot-right` / `shoot-left`) oraz krótki
-                             dźwięk wystrzału (POKEY CH4); na drabinie ---
-                             skok z drabiny (bez dźwięku strzału);
-                             ignorowany (bez animacji i bez dźwięku)
-                             podczas kucania, skoku, spadania i wspinaczki.
+                             stopami) i z amunicją (`hero_ammo > 0`) ---
+                             jednorazowa animacja strzału (`shoot-right` /
+                             `shoot-left`), zużycie 1 naboju oraz krótki
+                             dźwięk wystrzału (POKEY CH4); przy braku amunicji
+                             (0) wciśnięcie `FIRE` na podłożu nie daje żadnego
+                             efektu (brak animacji, brak dźwięku, normalna
+                             obsługa ruchu trwa dalej); na drabinie --- skok z
+                             drabiny (niezależnie od amunicji, bez dźwięku
+                             strzału); ignorowany (bez animacji i bez dźwięku)
+                             podczas kucania, skoku, spadania, wspinaczki i w
+                             trakcie animacji strzału.
   START / SELECT (konsola)   Tymczasowe wyjścia debugowe z gry: `START` →
                              `STATE_GAME_OVER_SUCCESS`, `SELECT` →
                              `STATE_GAME_OVER_FAILURE` (wymagają świeżego
@@ -242,12 +247,14 @@ stanów: `NORMAL ↔ NA_DRABINIE (stanie / wspinanie / schodzenie) ↔ SKOK`.
 
 ## 4. Broń i amunicja
 
-> **Stan bieżący (animacja + dźwięk strzału):** w tym etapie zaimplementowano
-> jednorazową animację strzału (`HERO_STATE_SHOOTING`, zestawy `shoot-right` /
-> `shoot-left`) oraz krótki efekt dźwiękowy wystrzału na kanale POKEY CH4
-> (tylko przy faktycznym rozpoczęciu strzału na podłożu; ignorowane wciśnięcia
-> `FIRE` pozostają ciche). Pocisk, jego lot, kolizje oraz zużycie amunicji
-> (`hero_ammo`) nie są jeszcze zaimplementowane.
+> **Stan bieżący (animacja + dźwięk strzału + zużycie amunicji):** w tym etapie
+> zaimplementowano bramkowanie strzału amunicją (`hero_ammo > 0`),
+> zużycie 1 naboju przy każdym strzale (`status_ammo_dec`), jednorazową
+> animację strzału (`HERO_STATE_SHOOTING`, zestawy `shoot-right` / `shoot-left`)
+> oraz krótki efekt dźwiękowy wystrzału na kanale POKEY CH4 (tylko przy
+> faktycznym rozpoczęciu strzału na podłożu; przy stanie amunicji 0 oraz w
+> ignorowanych stanach wciśnięcia `FIRE` pozostają całkowicie ciche i bez
+> efektu). Pocisk, jego lot oraz kolizje nie są jeszcze zaimplementowane.
 
 ### 4.1. Kierunek strzału
 
@@ -263,16 +270,17 @@ Nie przewiduje się strzelania w górę ani w dół.
 
 -   Amunicja jest ograniczona.
 -   Można ją znajdować w pomieszczeniach jako przedmioty do zebrania.
--   Maksymalny zapas wynosi **99 nabojów**.
--   Licznik amunicji ma zakres od 0 do 99.
--   Zebranie amunicji przy stanie 99 nie zwiększa zapasu.
+-   Maksymalny zapas wynosi **999 nabojów** (`HERO_AMMO_MAX = 999`, licznik 3-cyfrowy na pasku statusu).
+-   Licznik amunicji ma zakres od 0 do 999 (zmienna 16-bitowa `hero_ammo_lo`/`hero_ammo_hi`); na początku gry wynosi 0.
+-   Zebranie amunicji przy stanie 999 nie zwiększa zapasu.
 -   Oddanie strzału zużywa jeden nabój.
--   Przy stanie 0 Koval nie może strzelać.
+-   Przy stanie 0 Koval nie może strzelać (wciśnięcie `FIRE` na podłożu nic nie robi).
 
-Do przechowywania licznika wystarczy jedna zmienna 8-bitowa (`BYTE`).
+Początkowa ilość amunicji (0) jest ustalona; wielkość znajdowanych zapasów
+definiuje atrybut `amount` w `rooms.yaml`.
 
-Początkowa ilość amunicji oraz wielkość znajdowanych zapasów nie zostały
-jeszcze ustalone.
+> *Uwaga:* wcześniejsza wersja dokumentu zakładała limit 99 (8-bitowy);
+> bieżąca implementacja (`engine/status.asm`) używa limitu 999 (16-bitowy).
 
 ### 4.3. Pociski
 

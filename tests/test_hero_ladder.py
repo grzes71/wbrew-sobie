@@ -169,11 +169,14 @@ def _init_hero(
     ladder_grid: list[list[bool]],
     start_x_cell: int,
     start_y_cell: int,
+    ammo: int = 0,
 ) -> None:
     _poke_bitmap(mem, labels["ROOM_BLOCK_MAP"], block_grid)
     _poke_bitmap(mem, labels["ROOM_LADDER_MAP"], ladder_grid)
     mem[labels["ZP_JOY_CURR"]] = JOY_CENTRE
     mem[labels["ZP_FIRE_PRESSED"]] = 0
+    mem[labels["HERO_AMMO_LO"]] = ammo & 0xFF
+    mem[labels["HERO_AMMO_HI"]] = (ammo >> 8) & 0xFF
     mpu.x = start_x_cell
     mpu.y = start_y_cell
     _run_subroutine(mpu, labels["HERO_INIT"])
@@ -205,6 +208,7 @@ class HeroLadderModel:
     dirty: int = 0
     fire_pressed: int = 0
     prev_up: int = 1
+    ammo: int = 0
 
     @classmethod
     def from_emu(
@@ -237,6 +241,7 @@ class HeroLadderModel:
         m.x = start_x_cell * 4
         m.y = (start_y_cell + 1) * 8 + labels["HERO_TOP_TO_PF_BOTTOM"]
         m.facing = labels["HERO_START_FACING"]
+        m.ammo = mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)
         if m.check_support():
             m.enter_standing()
         else:
@@ -468,7 +473,9 @@ class HeroLadderModel:
             if self.fire_pressed:
                 if self.ladder_under_feet():
                     self.jump_from_ladder(joy_byte)
-                else:
+                    return
+                if self.ammo > 0:
+                    self.ammo -= 1
                     self.anim_set = (
                         self.labels["HERO_SHOOT_RIGHT"]
                         if self.facing == 0
@@ -480,7 +487,7 @@ class HeroLadderModel:
                     self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
                     self.state = self.labels["HERO_STATE_SHOOTING"]
                     self.dirty = 1
-                return
+                    return
             cmd = self.read_input(joy_byte)
             if cmd == 0:
                 self._step_idle()
@@ -769,6 +776,7 @@ def _step_and_check(
     assert mem[labels["ZP_HERO_WALK_SUB"]] == model.walk_sub
     assert mem[labels["ZP_HERO_FELL_OUT"]] == model.fell_out
     assert mem[labels["ZP_FIRE_PRESSED"]] == model.fire_pressed
+    assert (mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)) == model.ammo
     assert mem[labels["ZP_HERO_DIRTY"]] == 0
     if model.fell_out == 0:
         _assert_pmg_clean(
@@ -997,8 +1005,8 @@ def test_jump_from_ladder_with_fire_at_top_middle_and_bottom() -> None:
     assert model.y < y_before_jump
     assert mem[labels["ZP_FIRE_PRESSED"]] == 0
 
-    # C) Jump from BOTTOM of ladder while climbing with FIRE (no direction -> uses facing)
-    _init_hero(mpu, mem, labels, block, ladder, start_x_cell=15, start_y_cell=17)
+    # C) Jump from BOTTOM of ladder while climbing with FIRE (with ammo=5: jump works, ammo untouched)
+    _init_hero(mpu, mem, labels, block, ladder, start_x_cell=15, start_y_cell=17, ammo=5)
     model = HeroLadderModel.from_emu(mem, labels, block, ladder, 15, 17)
     for _ in range(4):
         _step_and_check(mpu, mem, labels, model, JOY_UP)
@@ -1006,6 +1014,7 @@ def test_jump_from_ladder_with_fire_at_top_middle_and_bottom() -> None:
     _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
     assert model.state == labels["HERO_STATE_JUMPING"]
     assert model.jump_dir == model.facing
+    assert model.ammo == 5
     assert mem[labels["ZP_FIRE_PRESSED"]] == 0
 
 

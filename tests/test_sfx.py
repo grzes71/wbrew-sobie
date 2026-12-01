@@ -74,7 +74,7 @@ def _run_subroutine(mpu: MPU, addr: int, max_steps: int = 300_000) -> int:
     return int(mpu.processorCycles - c0)
 
 
-def _fresh_game_emu() -> tuple[MPU, ObservableMemory, dict[str, int], list[tuple[int, int]]]:
+def _fresh_game_emu(ammo: int = 0) -> tuple[MPU, ObservableMemory, dict[str, int], list[tuple[int, int]]]:
     raw_mem = bytearray(65536)
     _load_xex(XEX_PATH, raw_mem)
     labels = _parse_labels(LAB_PATH)
@@ -95,6 +95,11 @@ def _fresh_game_emu() -> tuple[MPU, ObservableMemory, dict[str, int], list[tuple
         if om[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]:
             break
     assert om[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
+
+    if ammo:
+        mpu.a = ammo & 0xFF
+        mpu.x = (ammo >> 8) & 0xFF
+        _run_subroutine(mpu, labels["STATUS_AMMO_SET"])
 
     pokey_writes: list[tuple[int, int]] = []
     om.subscribe_to_write(POKEY_WRITE_ADDRS, lambda addr, val: pokey_writes.append((addr, val)))
@@ -137,7 +142,7 @@ def test_sfx_shot_standing_both_facings_and_walking_envelope() -> None:
     exp_ctl = list(raw_mem[labels["SFX_SHOT_CTL"] : labels["SFX_SHOT_CTL"] + shot_len])
 
     for mode in ("stand_right", "stand_left", "walk_right"):
-        mpu, om, labels, writes = _fresh_game_emu()
+        mpu, om, labels, writes = _fresh_game_emu(ammo=10)
         if mode == "stand_left":
             _step_game(mpu, om, labels, joy=JOY_LEFT)
             _step_game(mpu, om, labels, joy=JOY_CENTRE)
@@ -171,7 +176,7 @@ def test_sfx_shot_standing_both_facings_and_walking_envelope() -> None:
 
 def test_sfx_ignored_fire_silent_and_retrigger_behavior() -> None:
     """Ignored FIRE in squat/jump/fall/ladder/shooting produces 0 POKEY writes; release+repress replays."""
-    mpu, om, labels, writes = _fresh_game_emu()
+    mpu, om, labels, writes = _fresh_game_emu(ammo=10)
 
     # 1. Idle frame -> 0 POKEY writes
     writes.clear()
@@ -240,7 +245,7 @@ def test_sfx_ignored_fire_silent_and_retrigger_behavior() -> None:
 
 def test_sfx_continues_on_fall_and_room_transition_and_restarts_safely() -> None:
     """SFX continues if floor vanishes mid-shot, across room transition, and restarts cleanly from step 0."""
-    mpu, om, labels, writes = _fresh_game_emu()
+    mpu, om, labels, writes = _fresh_game_emu(ammo=10)
     shot_len = labels["SFX_SHOT_LEN"]
 
     # 1. Start shot, then clear block map so hero falls -> SFX completes all steps
@@ -255,7 +260,7 @@ def test_sfx_continues_on_fall_and_room_transition_and_restarts_safely() -> None
     assert om[AUDC4] == 0
 
     # 2. Accepted room transition mid-SFX: runs 1 step on transition frame and continues cleanly
-    mpu_t, om_t, lab_t, writes_t = _fresh_game_emu()
+    mpu_t, om_t, lab_t, writes_t = _fresh_game_emu(ammo=10)
     # Find a room neighbour (e.g. K1 -> room_left / room_right)
     cur_r = om_t[lab_t["CUR_ROOM_ID"]]
     target_r = om_t[lab_t["ROOM_RIGHT"] + cur_r]
@@ -276,7 +281,7 @@ def test_sfx_continues_on_fall_and_room_transition_and_restarts_safely() -> None
     assert len(writes_t) == 2
 
     # 3. Restart mid-envelope: poke sfx_shot_idx = 1 while already playing -> plays full envelope again
-    mpu2, om2, labels2, writes2 = _fresh_game_emu()
+    mpu2, om2, labels2, writes2 = _fresh_game_emu(ammo=10)
     writes2.clear()
     _step_game(mpu2, om2, labels2, joy=JOY_CENTRE, trig=0x00)
     _step_game(mpu2, om2, labels2, joy=JOY_CENTRE, trig=0x01)
@@ -320,7 +325,7 @@ def test_sfx_init_and_all_game_exit_paths_silence_pokey() -> None:
     assert om[labels["SFX_JUMP_IDX"]] == 0
 
     for exit_kind in ("start", "select", "energy0", "fell_out"):
-        mpu_e, om_e, lab_e, _ = _fresh_game_emu()
+        mpu_e, om_e, lab_e, _ = _fresh_game_emu(ammo=10)
         # Start shot, pickup, step, and jump SFX so AUDC1..4 and all indices are non-zero
         om_e[lab_e["SFX_PICKUP_IDX"]] = 1
         om_e[lab_e["SFX_STEP_IDX"]] = 1
@@ -396,7 +401,7 @@ def test_sfx_pickup_and_shot_simultaneous_fall_and_room_transition() -> None:
     exp_s_ctl = list(raw_mem[labels["SFX_SHOT_CTL"] : labels["SFX_SHOT_CTL"] + s_len])
 
     # 1. Simultaneous shot + pickup in same frame (both channels write their own envelopes)
-    mpu, om, lab, writes = _fresh_game_emu()
+    mpu, om, lab, writes = _fresh_game_emu(ammo=10)
     writes.clear()
     om[lab["SFX_PICKUP_IDX"]] = 1
     _step_game(mpu, om, lab, joy=JOY_CENTRE, trig=0x00)
@@ -546,7 +551,7 @@ def test_sfx_step_walk_left_and_right_matches_frame_entries() -> None:
 
 def test_sfx_step_silent_in_non_walking_and_blocked_states() -> None:
     """No footstep sound when idle, squatting, shooting, jumping, falling, climbing, or blocked."""
-    mpu, om, lab, writes = _fresh_game_emu()
+    mpu, om, lab, writes = _fresh_game_emu(ammo=10)
     _clear_flat_floor(om, lab, floor_row=12)
     _run_subroutine(mpu, lab["HERO_ENTER_STANDING"])
 
@@ -625,7 +630,7 @@ def test_sfx_step_edge_cases_reversal_ledge_shot_landing_room_transition() -> No
     walk_r_count = raw_mem[labels["HERO_SET_COUNT"] + labels["HERO_WALK_RIGHT"]]
 
     # 1. Reversal right after a wrap-to-0 footstep never causes a double sound
-    mpu, om, lab, writes = _fresh_game_emu()
+    mpu, om, lab, writes = _fresh_game_emu(ammo=10)
     _clear_flat_floor(om, lab, floor_row=12)
     om[lab["ZP_HERO_X"]] = 16
     _run_subroutine(mpu, lab["HERO_ENTER_STANDING"])
@@ -716,7 +721,7 @@ def test_sfx_step_pickup_shot_simultaneous_three_channels() -> None:
     exp_st_freq = list(raw_mem[labels["SFX_STEP_FREQ"] : labels["SFX_STEP_FREQ"] + st_len])
     exp_st_ctl = list(raw_mem[labels["SFX_STEP_CTL"] : labels["SFX_STEP_CTL"] + st_len])
 
-    mpu, om, lab, writes = _fresh_game_emu()
+    mpu, om, lab, writes = _fresh_game_emu(ammo=10)
     writes.clear()
     om[lab["SFX_PICKUP_IDX"]] = 1
     om[lab["SFX_STEP_IDX"]] = 1
@@ -978,7 +983,7 @@ def test_sfx_jump_shot_pickup_step_simultaneous_four_channels() -> None:
     exp_j_freq = list(raw_mem[labels["SFX_JUMP_FREQ"] : labels["SFX_JUMP_FREQ"] + j_len])
     exp_j_ctl = list(raw_mem[labels["SFX_JUMP_CTL"] : labels["SFX_JUMP_CTL"] + j_len])
 
-    mpu, om, lab, writes = _fresh_game_emu()
+    mpu, om, lab, writes = _fresh_game_emu(ammo=10)
     writes.clear()
     om[lab["SFX_PICKUP_IDX"]] = 1
     om[lab["SFX_STEP_IDX"]] = 1
@@ -1014,3 +1019,23 @@ def test_sfx_jump_shot_pickup_step_simultaneous_four_channels() -> None:
         and om[lab["SFX_PICKUP_IDX"]] == 0
         and om[lab["SFX_SHOT_IDX"]] == 0
     )
+
+
+def test_sfx_fire_with_zero_ammo_produces_zero_pokey_writes() -> None:
+    """Fresh game_enter starts with 0 ammo; pressing FIRE produces 0 POKEY writes and stays STANDING."""
+    mpu, om, lab, writes = _fresh_game_emu(ammo=0)
+    assert (om[lab["HERO_AMMO_LO"]] | (om[lab["HERO_AMMO_HI"]] << 8)) == 0
+
+    writes.clear()
+    _step_game(mpu, om, lab, joy=JOY_CENTRE, trig=0x00)
+    assert om[lab["ZP_HERO_STATE"]] == lab["HERO_STATE_STANDING"]
+    assert om[lab["SFX_SHOT_IDX"]] == 0
+    assert writes == []
+
+    # Release and press FIRE while walking: still 0 CH4 writes (no shot)
+    _step_game(mpu, om, lab, joy=JOY_RIGHT, trig=0x01)
+    writes.clear()
+    _step_game(mpu, om, lab, joy=JOY_RIGHT, trig=0x00)
+    assert om[lab["ZP_HERO_STATE"]] == lab["HERO_STATE_STANDING"]
+    assert om[lab["SFX_SHOT_IDX"]] == 0
+    assert [w for w in writes if w[0] in (AUDF4, AUDC4)] == []

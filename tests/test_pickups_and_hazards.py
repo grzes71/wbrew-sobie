@@ -1597,3 +1597,43 @@ def test_py65_pickup_sfx_all_kinds_retrigger_max_cap_and_silence(tmp_path: Path)
     assert pokey_writes == []
 
 
+def test_py65_ammo_pickup_enables_shooting_next_frame_only(tmp_path: Path) -> None:
+    """Same-frame pickup+FIRE does not shoot (hero_update precedes pickups_update); next frame shoots."""
+    xex, lab, _doc, _expected = _build_synthetic_pickup_xex(tmp_path)
+    mem = bytearray(65536)
+    _load_xex(xex, mem)
+    labels = _parse_labels(lab)
+    mpu = MPU(memory=mem)
+    mpu.reset()
+
+    _run_subroutine(mpu, labels["GAME_ENTER"])
+    assert _read_ammo(mem, labels) == 0
+
+    pf_top = labels["PLAYFIELD_TOP_PMG_Y"]
+    hero_y = pf_top + 12 * 8 - labels["HERO_SPRITE_HEIGHT"]
+
+    # Frame N: hero overlaps ammo pickup at (20,10)..(21,11) AND presses FIRE on the same frame
+    mem[labels["ZP_HERO_X"]] = 20 * 4
+    mem[labels["ZP_HERO_Y"]] = hero_y
+    mem[labels["ZP_HERO_STATE"]] = 0
+    mem[labels["ZP_JOY_CURR"]] = JOY_CENTRE
+    mem[labels["ZP_FIRE_PRESSED"]] = 1
+    mem[labels["ZP_TRIG_CURR"]] = 0
+    mem[P0PF] = 0
+    mem[P1PF] = 0
+    _run_subroutine(mpu, labels["GAME_UPDATE"])
+
+    # hero_update ran before pickups_update: ammo was 0, so no shot on frame N, FIRE consumed, ammo collected
+    assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
+    assert mem[labels["SFX_SHOT_IDX"]] == 0
+    assert mem[labels["ZP_FIRE_PRESSED"]] == 0
+    assert _read_ammo(mem, labels) == 60
+
+    # Frame N+1: fresh FIRE now shoots and decrements ammo 60 -> 59
+    mem[labels["ZP_FIRE_PRESSED"]] = 1
+    _run_subroutine(mpu, labels["GAME_UPDATE"])
+    assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_SHOOTING"]
+    assert mem[labels["SFX_SHOT_IDX"]] != 0
+    assert _read_ammo(mem, labels) == 59
+
+

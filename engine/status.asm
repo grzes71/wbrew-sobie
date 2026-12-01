@@ -228,6 +228,31 @@ STATUS_CH_AMMO          = 64        ; Ammo icon glyph
 .endp
 
 ; ------------------------------------------------------------------------------
+; status_ammo_dec — Decrements 16-bit hero_ammo by 1 (saturating at 0) and
+;                   redraws the 3 ammo digits (cols 37..39)
+; Outputs:
+;   hero_ammo_lo/hi updated (clamped at 0) and STATUS_LINE_VRAM[37..39] redrawn
+;   A = hero_ammo_lo | hero_ammo_hi, Z = 1 iff hero_ammo == 0
+; Clobbers: A, X, Y, status_tmp, status_tmp2
+; ------------------------------------------------------------------------------
+.proc status_ammo_dec
+    lda hero_ammo_lo                ; 4  (4)
+    ora hero_ammo_hi                ; 4  (8)
+    beq @redraw                     ; 2/3(10/11) Already 0 -> saturate at 0
+    lda hero_ammo_lo                ; 4  (14)
+    sec                             ; 2  (16)  Explicit SEC before SBC
+    sbc #1                          ; 2  (18)
+    sta hero_ammo_lo                ; 4  (22)
+    bcs @redraw                     ; 2/3(24/25) C=1 -> no borrow from high byte
+    dec hero_ammo_hi                ; 6  (30)  Borrow -> decrement high byte
+@redraw
+    jsr status_draw_ammo            ; 6+ Redraw 3 ammo digits (cols 37..39)
+    lda hero_ammo_lo                ; 4  Set Z=1 iff hero_ammo == 0
+    ora hero_ammo_hi                ; 4
+    rts                             ; 6
+.endp
+
+; ------------------------------------------------------------------------------
 ; status_draw_ammo — Renders hero_ammo (0..999) as 3 zero-padded digits at cols 37..39
 ; Clobbers: A, X, Y, status_tmp, status_tmp2
 ; ------------------------------------------------------------------------------

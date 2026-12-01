@@ -894,9 +894,11 @@ hero_pmg_clear_p0 = hero_pmg_clear
 .endp
 
 ; ------------------------------------------------------------------------------
-; hero_enter_shoot — Enters one-shot SHOOTING state preserving zp_hero_facing
+; hero_enter_shoot — Consumes 1 round via status_ammo_dec, redraws ammo digits,
+;                    and enters one-shot SHOOTING state preserving zp_hero_facing
 ; ------------------------------------------------------------------------------
 .proc hero_enter_shoot
+    jsr status_ammo_dec                 ; 6+    Decrement 16-bit ammo & redraw cols 37..39
     ldx zp_hero_facing                  ; 3
     lda hero_shoot_set_tbl,x            ; 4
     sta zp_hero_anim_set                ; 3
@@ -1299,13 +1301,17 @@ hero_pmg_clear_p0 = hero_pmg_clear
     jmp hero_pmg_draw                   ; 3+
 
 @supported
-    ; Pressing FIRE on a ladder starts a normal jump; on solid ground starts one-shot shoot
+    ; Pressing FIRE on a ladder starts a normal jump; on solid ground with ammo > 0
+    ; starts one-shot shoot (FIRE with 0 ammo is ignored so normal input continues).
     lda zp_fire_pressed                 ; 3
     beq @no_ladder_fire                 ; 2/3
     jsr hero_ladder_under_feet          ; 6+
-    bcc @enter_shoot                    ; 2/3
+    bcc @check_ammo_shoot               ; 2/3
     jmp hero_jump_from_ladder           ; 3+
-@enter_shoot
+@check_ammo_shoot
+    lda hero_ammo_lo                    ; 4
+    ora hero_ammo_hi                    ; 4
+    beq @no_ladder_fire                 ; 2/3   0 ammo -> ignore FIRE, run normal input
     jmp hero_enter_shoot                ; 3+
 @no_ladder_fire
     jsr hero_read_input                 ; 6+    A = HERO_CMD_*

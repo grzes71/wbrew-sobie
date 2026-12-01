@@ -63,73 +63,71 @@ object_groups:
   - {code: 47, data: "00C0FF00C3CCC3CF", src: [2, 8]}
   - {code: 48, data: "0000FF0033CC33FF", src: [3, 8]}
   - {code: 49, data: "0003FF0033C333F3", src: [4, 8]}
-  - {code: 50, data: "CFCFCFCFCFCCCCCC", src: [2, 9]}
-  - {code: 51, data: "FFFFC3003C3CFFC3", src: [3, 9]}
-  - {code: 52, data: "F3F3F3F3F3333333", src: [4, 9]}
-  - {code: 53, data: "CCCCCCCCCFCFCFCF", src: [2, 10]}
-  - {code: 54, data: "C3C3FF3C3C00C3FF", src: [3, 10]}
-  - {code: 55, data: "33333333F3F3F3F3", src: [4, 10]}
-  - {code: 56, data: "CFCFCFCFCCC0C3CF", src: [2, 11]}
-  - {code: 57, data: "FFF3C00C3FF3C000", src: [3, 11]}
-  - {code: 58, data: "F3F3F33303C3F33F", src: [4, 11]}
-  - {code: 59, data: "FCF0C00000000000", src: [2, 12]}
-  - {code: 60, data: "0F03030000000000", src: [4, 12]}
-  - {code: 61, data: "CFCFCFCFCFCFCFCF", src: [5, 9]}
-  - {code: 62, data: "FFFFC00FC3F003FF", src: [6, 9]}
-  - {code: 63, data: "F3F3F3F3F3F3F3F3", src: [7, 9]}
-  - {code: 64, data: "FFFFC00F030F0FFF", src: [6, 10]}
-  - {code: 65, data: "2A2A002828282828", src: [8, 8]}
-  - {code: 66, data: "AAAA000000000000", src: [9, 8]}
-  - {code: 67, data: "A8A8002828282828", src: [10, 8]}
-  - {code: 68, data: "00030C33CF3FF033", src: [8, 11]}
-  - {code: 69, data: "FFFF00FF003C3C3C", src: [9, 11]}
-  - {code: 70, data: "00C030CCF3FC0FCC", src: [10, 11]}
-  - {code: 71, data: "F330FF3FC33C3C00", src: [8, 12]}
-  - {code: 72, data: "3C3C3C00FF003C3C", src: [9, 12]}
-  - {code: 73, data: "CF0CFFFCC33C3C00", src: [10, 12]}
-  - {code: 74, data: "003C3C0C0C0C3333", src: [12, 9]}
-  - {code: 75, data: "030303000003030C", src: [13, 9]}
-  - {code: 76, data: "FC0C0CF0F00C0C03", src: [14, 9]}
-  - {code: 77, data: "F0F0F0F0F0F0F0F0", src: [11, 10]}
-  - {code: 78, data: "C0C0C0C0C0330C00", src: [12, 10]}
-  - {code: 79, data: "CCCCCCCCCC0C0300", src: [13, 10]}
-  - {code: 80, data: "030303030303FC00", src: [14, 10]}
-  - {code: 81, data: "FFFFF0F0F0F0F0F0", src: [11, 11]}
-  - {code: 82, data: "FFFF00333F0C3333", src: [12, 11]}
-  - {code: 83, data: "FFFF00030003030C", src: [13, 11]}
-  - {code: 84, data: "FFFF00FCF00C0C03", src: [14, 11]}
-  - {code: 85, data: "0000000303003003", object: 10, cells: [[0, 0]], frames: ["0000000303003003", "0000000000030003", "000000000C00000C"]}
-  - {code: 86, data: "0000000000300030", object: 10, cells: [[1, 0]], frames: ["0000000000300030", "0000000030000030", "0000000000C000C0"]}
-  - {code: 87, data: "30333F3F0F002A00", object: 10, cells: [[0, 1]], frames: ["30333F3F0F002A00", "3303333F0F002A00", "0C3F3F3F0F002A00"]}
-  - {code: 88, data: "30FCFCF0F000AA00", object: 10, cells: [[1, 1]], frames: ["30FCFCF0F000AA00", "30F0FCFCF000AA00", "CCC0CCFCF000AA00"]}
-  - {code: 89, data: "0606060101010101", src: [0, 10]}
-  - {code: 90, data: "5454504040404000", src: [1, 10]}
-  - {code: 91, data: "0015696555773D0F", src: [20, 9]}
-  - {code: 92, data: "0054DF7CDF7CF3CC", src: [21, 9]}
-  - {code: 93, data: "0A25272424241C00", src: [9, 4]}
-  - {code: 94, data: "AA55FF00AAAAAAAA", src: [10, 4]}
-  - {code: 95, data: "A058D81818183400", src: [12, 4]}
-  - {code: 96, data: "1C1C1C1C1C1C1C00", src: [9, 5]}
-  - {code: 97, data: "AAAAAAAAAAAAAAAA", src: [10, 5]}
-  - {code: 98, data: "A0808A8AAAAAAAAA", src: [10, 6]}
-  - {code: 99, data: "AA55FF0000000000", src: [17, 1]}
-  - {code: 100, data: "000000303003A3A0", object: 17, cells: [[1, 0]], frames: ["000000303003A3A0", "000000C0C000A3A0"]}
-  - {code: 101, data: "3C3C282828282828", object: 17, cells: [[0, 1]], frames: ["3C3C282828282828", "003C282828282828"]}
-  - {code: 102, data: "A2A2A2A202A05211", src: [18, 6]}
-  - {code: 103, data: "808C808888088848", object: 17, cells: [[2, 1]], frames: ["808C808888088848", "8C8C808888088848"]}
-  - {code: 104, data: "00A8540405000100", src: [17, 7]}
-  - {code: 105, data: "1010155555144155", src: [18, 7]}
-  - {code: 106, data: "404A454454004000", src: [19, 7]}
-  - {code: 107, data: "1414141414141414", src: [18, 8]}
-  - {code: 108, data: "0014656565655500", src: [18, 9]}
-  - {code: 109, data: "030303030303FC00", object: 21, cells: [[2, 1]], frames: ["030303030303FC00", "F3C3F3C3F303FC00"]}
-  - {code: 110, data: "3C3CFFC3C3FF3C3C", object: 22, cells: [[0, 0]], frames: ["3C3CFFC3C3FF3C3C", "C3C3FF3C3C3C3CFF", "FF3C3C3C3CFFC3C3", "0000000000000000"]}
-  - {code: 111, data: "3333000033330000", object: 23, cells: [[0, 0]], frames: ["3333000033330000", "0000333300003333", "0000000000000000"]}
-  - {code: 112, data: "0003030F0C0C0C0F", object: 25, cells: [[0, 0]], frames: ["0003030F0C0C0C0F", "FFFF000000000000"]}
-  - {code: 113, data: "FFFFC3C3FFFFC0C0", object: 25, cells: [[1, 0]], frames: ["FFFFC3C3FFFFC0C0", "FFFFC3C3FFFF0303"]}
-  - {code: 114, data: "FFFF000000000000", object: 25, cells: [[2, 0]], frames: ["FFFF000000000000", "00C0C0F0303030F0"]}
-  - {code: 115, data: "003FFFFFFFCC330C", src: [20, 10]}
-  - {code: 116, data: "00FC33C033C003CC", src: [21, 10]}
+  - {code: 50, data: "CFCFCFCCCCCCCCCC", src: [2, 9]}
+  - {code: 51, data: "C3003C3CFFC3C3C3", src: [3, 9]}
+  - {code: 52, data: "F3F3F33333333333", src: [4, 9]}
+  - {code: 53, data: "CCCCCFCFCFCFCFCF", src: [2, 10]}
+  - {code: 54, data: "FF3C3C00C3FFF3C0", src: [3, 10]}
+  - {code: 55, data: "3333F3F3F3F3F3F3", src: [4, 10]}
+  - {code: 56, data: "CFCCC0C3CFFCF0C0", src: [2, 11]}
+  - {code: 57, data: "0C3FF3C000000000", src: [3, 11]}
+  - {code: 58, data: "3303C3F33F0F0303", src: [4, 11]}
+  - {code: 59, data: "CFCFCFCFCFCFCFCF", src: [5, 9]}
+  - {code: 60, data: "C00FC3F003FFFFFF", src: [6, 9]}
+  - {code: 61, data: "F3F3F3F3F3F3F3F3", src: [7, 9]}
+  - {code: 62, data: "C00F030F0FFFF3C0", src: [6, 10]}
+  - {code: 63, data: "2A2A002828282828", src: [8, 8]}
+  - {code: 64, data: "AAAA000000000000", src: [9, 8]}
+  - {code: 65, data: "A8A8002828282828", src: [10, 8]}
+  - {code: 66, data: "00030C33CF30FF30", src: [8, 11]}
+  - {code: 67, data: "FF00FFFFFF00FF3C", src: [9, 11]}
+  - {code: 68, data: "00C030CCF30CFF0C", src: [10, 11]}
+  - {code: 69, data: "F333F03FC33C3C00", src: [8, 12]}
+  - {code: 70, data: "3C3C3CFFFF003C3C", src: [9, 12]}
+  - {code: 71, data: "CFCC0FFCC33C3C00", src: [10, 12]}
+  - {code: 72, data: "003C3C0C0C0C3F3F", src: [12, 9]}
+  - {code: 73, data: "030303000003030F", src: [13, 9]}
+  - {code: 74, data: "FC0C0CF0F0FCFC0F", src: [14, 9]}
+  - {code: 75, data: "F0F0F0F0F0F0F0F0", src: [11, 10]}
+  - {code: 76, data: "F3C0C0C0F33F0C00", src: [12, 10]}
+  - {code: 77, data: "CCCCCCCCCC0F0300", src: [13, 10]}
+  - {code: 78, data: "03030303030FFC00", src: [14, 10]}
+  - {code: 79, data: "FFFFF0F0F0F0F0F0", src: [11, 11]}
+  - {code: 80, data: "FFFF00333F0C3F3F", src: [12, 11]}
+  - {code: 81, data: "FFFF00030003030F", src: [13, 11]}
+  - {code: 82, data: "FFFF00FCF0FCFC0F", src: [14, 11]}
+  - {code: 83, data: "0000000303003003", object: 10, cells: [[0, 0]], frames: ["0000000303003003", "0000000000030003", "000000000C00000C"]}
+  - {code: 84, data: "0000000000300030", object: 10, cells: [[1, 0]], frames: ["0000000000300030", "0000000030000030", "0000000000C000C0"]}
+  - {code: 85, data: "30333F3F0F002A00", object: 10, cells: [[0, 1]], frames: ["30333F3F0F002A00", "3303333F0F002A00", "0C3F3F3F0F002A00"]}
+  - {code: 86, data: "30FCFCF0F000AA00", object: 10, cells: [[1, 1]], frames: ["30FCFCF0F000AA00", "30F0FCFCF000AA00", "CCC0CCFCF000AA00"]}
+  - {code: 87, data: "0606060101010101", src: [0, 10]}
+  - {code: 88, data: "5454504040404000", src: [1, 10]}
+  - {code: 89, data: "0015696555773D0F", src: [20, 9]}
+  - {code: 90, data: "0054DF7CDF7CF3CC", src: [21, 9]}
+  - {code: 91, data: "0A25272424241C00", src: [9, 4]}
+  - {code: 92, data: "AA55FF00AAAAAAAA", src: [10, 4]}
+  - {code: 93, data: "A058D81818183400", src: [12, 4]}
+  - {code: 94, data: "1C1C1C1C1C1C1C00", src: [9, 5]}
+  - {code: 95, data: "AAAAAAAAAAAAAAAA", src: [10, 5]}
+  - {code: 96, data: "A0808A8AAAAAAAAA", src: [10, 6]}
+  - {code: 97, data: "AA55FF0000000000", src: [17, 1]}
+  - {code: 98, data: "000000303003A3A0", object: 17, cells: [[1, 0]], frames: ["000000303003A3A0", "000000C0C000A3A0"]}
+  - {code: 99, data: "3C3C282828282828", object: 17, cells: [[0, 1]], frames: ["3C3C282828282828", "003C282828282828"]}
+  - {code: 100, data: "A2A2A2A202A05211", src: [18, 6]}
+  - {code: 101, data: "808C808888088848", object: 17, cells: [[2, 1]], frames: ["808C808888088848", "8C8C808888088848"]}
+  - {code: 102, data: "00A8540405000100", src: [17, 7]}
+  - {code: 103, data: "1010155555144155", src: [18, 7]}
+  - {code: 104, data: "404A454454004000", src: [19, 7]}
+  - {code: 105, data: "1414141414141414", src: [18, 8]}
+  - {code: 106, data: "0014656565655500", src: [18, 9]}
+  - {code: 107, data: "03030303030FFC00", object: 21, cells: [[2, 1]], frames: ["03030303030FFC00", "F3C3F3C3F30FFC00"]}
+  - {code: 108, data: "3C3CFFC3C3FF3C3C", object: 22, cells: [[0, 0]], frames: ["3C3CFFC3C3FF3C3C", "C3C3FF3C3C3C3CFF", "FF3C3C3C3CFFC3C3", "0000000000000000"]}
+  - {code: 109, data: "3333000033330000", object: 23, cells: [[0, 0]], frames: ["3333000033330000", "0000333300003333", "0000000000000000"]}
+  - {code: 110, data: "0003030F0C0C0C0F", object: 25, cells: [[0, 0]], frames: ["0003030F0C0C0C0F", "FFFF000000000000"]}
+  - {code: 111, data: "FFFFC3C3FFFCC0C0", object: 25, cells: [[1, 0]], frames: ["FFFFC3C3FFFCC0C0", "FFFFC3C3FF3F0303"]}
+  - {code: 112, data: "FFFF000000000000", object: 25, cells: [[2, 0]], frames: ["FFFF000000000000", "00C0C0F0303030F0"]}
+  - {code: 113, data: "003FFFFFFFCC330C", src: [20, 10]}
+  - {code: 114, data: "00FC33C033C003CC", src: [21, 10]}
 objects:
 - {id: 1, name: column1, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 0, y: 0, w: 4, h: 6}]}
 - {id: 2, name: arch, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 4, y: 0, w: 5, h: 6}]}
@@ -250,26 +248,22 @@ rooms:
 - id: 3
   name: K3
   pos: [1, 0]
-  row_groups: [{group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle, castle]
+  row_groups: [{group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle]
   placed:
   - {object: 20, x: 37, y: 0, repeat-y: 12}
-  - {object: 21, x: 22, y: 4, amount: 10}
-  - {object: 4, x: 0, y: 6, repeat-x: 8}
-  - {object: 19, x: 35, y: 6, repeat-y: 2}
+  - {object: 4, x: 0, y: 6, repeat-x: 7}
   - {object: 12, x: 6, y: 8}
   - {object: 12, x: 5, y: 9, repeat-x: 2}
   - {object: 12, x: 6, y: 10}
   - {object: 12, x: 5, y: 11, repeat-x: 2}
   - {object: 12, x: 6, y: 12}
+  - {object: 21, x: 20, y: 12}
   - {object: 12, x: 5, y: 13, repeat-x: 2}
-  - {object: 4, x: 0, y: 14, repeat-x: 9}
-  - {object: 18, x: 36, y: 14}
+  - {object: 4, x: 0, y: 14, repeat-x: 8}
   - {object: 21, x: 6, y: 20, amount: 10}
   - {object: 4, x: 0, y: 22, repeat-x: 9}
   - {object: 18, x: 36, y: 22}
   - {object: 10, x: 32, y: 1}
-  - {object: 10, x: 32, y: 17}
-  - {object: 7, x: 32, y: 6, repeat-y: 8}
   - {object: 3, x: 23, y: 0}
   - {object: 3, x: 18, y: 0}
   - {object: 3, x: 18, y: 16}
@@ -279,7 +273,6 @@ rooms:
   - {object: 5, x: 2, y: 16}
   - {object: 1, x: 14, y: 16}
   - {object: 17, x: 26, y: 17}
-  - {object: 6, x: 27, y: 8}
   - {object: 26, x: 6, y: 2}
   - {object: 26, x: 8, y: 3}
   - {object: 26, x: 10, y: 4}
@@ -290,13 +283,11 @@ rooms:
   - {object: 26, x: 8, y: 8}
   - {object: 26, x: 8, y: 10}
   - {object: 26, x: 8, y: 12}
-  - {object: 17, x: 10, y: 9}
-  - {object: 11, x: 14, y: 12}
-  - {object: 26, x: 13, y: 9}
-  - {object: 26, x: 16, y: 10}
-  - {object: 26, x: 1, y: 9}
-  - {object: 26, x: 1, y: 11}
-  - {object: 26, x: 1, y: 13}
+  - {object: 7, x: 28, y: 6, repeat-y: 8}
+  - {object: 10, x: 25, y: 8}
+  - {object: 11, x: 33, y: 20}
+  - {object: 17, x: 13, y: 9}
+  - {object: 10, x: 34, y: 11}
 - id: 4
   name: K4
   pos: [-2, 0]

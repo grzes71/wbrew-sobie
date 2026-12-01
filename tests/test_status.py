@@ -341,6 +341,32 @@ def test_status_ammo_add_carry_and_saturation(
         assert list(mem[vram : vram + cols]) == model_status_line(e_max, expected, labels)
 
 
+@pytest.mark.parametrize("start_ammo", [0, 1, 99, 100, 255, 256, 257, 999])
+def test_status_ammo_dec_boundaries_and_saturation(
+    emu: tuple[MPU, bytearray, dict[str, int]],
+    start_ammo: int,
+) -> None:
+    """Verify status_ammo_dec 16-bit borrow, saturation at 0, VRAM redraw, and A/Z outputs."""
+    mpu, mem, labels = emu
+    vram = labels["STATUS_LINE_VRAM"]
+    cols = labels["STATUS_LINE_COLS"]
+    e_max = labels["HERO_ENERGY_MAX"]
+
+    run_subroutine(mpu, labels["STATUS_INIT"])
+    mpu.a = start_ammo & 0xFF
+    mpu.x = (start_ammo >> 8) & 0xFF
+    run_subroutine(mpu, labels["STATUS_AMMO_SET"])
+
+    run_subroutine(mpu, labels["STATUS_AMMO_DEC"])
+    expected = max(0, start_ammo - 1)
+    stored = mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)
+    assert stored == expected
+    assert list(mem[vram : vram + cols]) == model_status_line(e_max, expected, labels)
+    assert mpu.a == ((expected & 0xFF) | ((expected >> 8) & 0xFF))
+    z_flag = bool(mpu.p & 0x02)
+    assert z_flag is (expected == 0)
+
+
 # ---------------------------------------------------------------------------
 # 4. Game integration: room_draw preservation, game_update zero-energy Game Over
 # ---------------------------------------------------------------------------

@@ -153,11 +153,14 @@ def _init_hero_on_grid(
     start_x_cell: int,
     start_y_cell: int,
     joy: int = JOY_CENTRE,
+    ammo: int = 0,
 ) -> None:
     _poke_block_map(mem, labels["ROOM_BLOCK_MAP"], grid)
     _poke_block_map(mem, labels["ROOM_LADDER_MAP"], _build_block_grid())
     mem[labels["ZP_JOY_CURR"]] = joy
     mem[labels["ZP_FIRE_PRESSED"]] = 0
+    mem[labels["HERO_AMMO_LO"]] = ammo & 0xFF
+    mem[labels["HERO_AMMO_HI"]] = (ammo >> 8) & 0xFF
     mpu.x = start_x_cell
     mpu.y = start_y_cell
     _run_subroutine(mpu, labels["HERO_INIT"])
@@ -187,6 +190,7 @@ class HeroModel:
     fell_out: int = 0
     dirty: int = 0
     prev_up: int = 1
+    ammo: int = 0
 
     @classmethod
     def from_emu(
@@ -217,6 +221,7 @@ class HeroModel:
         m.x = start_x_cell * 4
         m.y = (start_y_cell + 1) * 8 + labels["HERO_TOP_TO_PF_BOTTOM"]
         m.facing = labels["HERO_START_FACING"]
+        m.ammo = mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)
         if m.check_support():
             m.enter_standing()
         else:
@@ -350,6 +355,7 @@ class HeroModel:
         self.dirty = 1
 
     def enter_shoot(self) -> None:
+        self.ammo = max(0, self.ammo - 1)
         self.anim_set = self.shoot_set_for(self.facing)
         self.anim_timer = self.set_durs[self.anim_set]
         self.anim_frame = 0
@@ -380,7 +386,7 @@ class HeroModel:
                 self.prev_up = joy_byte & 0x01
                 self.dirty = 0
                 return
-            if fire_pressed:
+            if fire_pressed and self.ammo > 0:
                 self.enter_shoot()
                 self.prev_up = joy_byte & 0x01
                 self.dirty = 0
@@ -572,6 +578,7 @@ def _assert_matches_model(
     assert mem[labels["ZP_HERO_WALK_SUB"]] == model.walk_sub
     assert mem[labels["ZP_HERO_FELL_OUT"]] == model.fell_out
     assert mem[labels["HERO_PREV_UP"]] == model.prev_up
+    assert (mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)) == model.ammo
     assert mem[labels["ZP_HERO_DIRTY"]] == 0
     if model.fell_out == 0:
         _assert_pmg_clean(
@@ -1117,7 +1124,7 @@ def test_vertical_jump_both_facings_arc_frames_and_air_input() -> None:
     for target_facing, walk_joy in ((0, JOY_RIGHT), (1, JOY_LEFT)):
         mpu, mem, labels = _fresh_emu()
         grid = _build_block_grid(floors=[(15, 0, 39)])
-        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14, ammo=3)
         model = HeroModel.from_emu(mem, labels, grid, 12, 14)
 
         if target_facing == 1:
@@ -1163,7 +1170,7 @@ def test_vertical_jump_held_up_no_bunny_hop_and_repress() -> None:
     """Holding UP across landing does not re-jump; releasing and pressing UP again jumps once."""
     mpu, mem, labels = _fresh_emu()
     grid = _build_block_grid(floors=[(15, 0, 39)])
-    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14, ammo=5)
     model = HeroModel.from_emu(mem, labels, grid, 12, 14)
 
     start_y = model.y
@@ -1223,14 +1230,12 @@ def test_vertical_jump_ceiling_and_room_edge_safety() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_shoot_standing_both_facings_durations_retrigger_and_ammo_unchanged() -> None:
-    """FIRE while standing plays shoot-right/left once, keeps X/Y/facing, ignores retrigger, leaves ammo intact."""
+def test_shoot_standing_both_facings_durations_retrigger_and_ammo_dec() -> None:
+    """FIRE while standing with ammo > 0 plays shoot-right/left once, decrements ammo by 1, and ignores retrigger."""
     for target_facing, turn_joy in ((0, JOY_RIGHT), (1, JOY_LEFT)):
         mpu, mem, labels = _fresh_emu()
         grid = _build_block_grid(floors=[(15, 0, 39)])
-        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
-        mem[labels["HERO_AMMO"]] = 7
-        mem[labels["HERO_AMMO"] + 1] = 0
+        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14, ammo=7)
         model = HeroModel.from_emu(mem, labels, grid, 12, 14)
 
         if target_facing == 1:
@@ -1276,9 +1281,11 @@ def test_shoot_standing_both_facings_durations_retrigger_and_ammo_unchanged() ->
         # Held FIRE (fire_pressed=0) does not retrigger; fresh FIRE shoots again
         _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=0)
         assert model.state == labels["HERO_STATE_STANDING"]
+        assert model.ammo == 6
         _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
         assert model.state == labels["HERO_STATE_SHOOTING"]
-        assert mem[labels["HERO_AMMO"]] == 7 and mem[labels["HERO_AMMO"] + 1] == 0
+        assert model.ammo == 5
+        assert mem[labels["HERO_AMMO"]] == 5 and mem[labels["HERO_AMMO"] + 1] == 0
 
 
 def test_shoot_while_walking_stops_plays_ignores_directions_and_resumes() -> None:
@@ -1289,7 +1296,7 @@ def test_shoot_while_walking_stops_plays_ignores_directions_and_resumes() -> Non
     ):
         mpu, mem, labels = _fresh_emu()
         grid = _build_block_grid(floors=[(15, 0, 39)])
-        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+        _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14, ammo=3)
         model = HeroModel.from_emu(mem, labels, grid, 12, 14)
 
         _step_and_check(mpu, mem, labels, model, walk_joy)
@@ -1326,7 +1333,7 @@ def test_fire_ignored_in_squat_jump_fall_and_prev_up_preserved() -> None:
     """FIRE is ignored & consumed in SQUATTING, JUMPING, FALLING; UP held through shot does not hop."""
     mpu, mem, labels = _fresh_emu()
     grid = _build_block_grid(floors=[(15, 0, 39)])
-    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14, ammo=5)
     model = HeroModel.from_emu(mem, labels, grid, 12, 14)
 
     # 1. Squatting
@@ -1365,7 +1372,7 @@ def test_shoot_at_vanishing_ledge_falls_and_one_frame_set() -> None:
     # 1. Vanishing floor mid-shot
     mpu, mem, labels = _fresh_emu()
     grid = _build_block_grid(floors=[(15, 0, 39)])
-    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14, ammo=5)
     model = HeroModel.from_emu(mem, labels, grid, 12, 14)
 
     _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
@@ -1380,7 +1387,7 @@ def test_shoot_at_vanishing_ledge_falls_and_one_frame_set() -> None:
     # 2. 1-frame shoot set
     mpu2, mem2, labels2 = _fresh_emu()
     grid2 = _build_block_grid(floors=[(15, 0, 39)])
-    _init_hero_on_grid(mpu2, mem2, labels2, grid2, start_x_cell=12, start_y_cell=14)
+    _init_hero_on_grid(mpu2, mem2, labels2, grid2, start_x_cell=12, start_y_cell=14, ammo=2)
     shoot_set = labels2["HERO_SHOOT_RIGHT"]
     mem2[labels2["HERO_SET_COUNT"] + shoot_set] = 1
     model2 = HeroModel.from_emu(mem2, labels2, grid2, 12, 14)
@@ -1394,3 +1401,90 @@ def test_shoot_at_vanishing_ledge_falls_and_one_frame_set() -> None:
         assert model2.anim_frame == 0
     _step_and_check(mpu2, mem2, labels2, model2, JOY_CENTRE)
     assert model2.state == labels2["HERO_STATE_STANDING"]
+
+
+def test_fire_with_zero_ammo_is_inert_and_continues_normal_input() -> None:
+    """FIRE with 0 ammo does not shoot, stays silent, and runs normal input; ammo=1 shoots once then goes inert."""
+    # 1. Standing, walking (R/L), UP+RIGHT jump, DOWN squat, fresh UP vertical jump with ammo == 0
+    mpu, mem, labels = _fresh_emu()
+    grid = _build_block_grid(floors=[(15, 0, 39)])
+    _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14, ammo=0)
+    model = HeroModel.from_emu(mem, labels, grid, 12, 14)
+
+    # Standing + FIRE (ammo=0): completely inert
+    mem[labels["SFX_SHOT_IDX"]] = 0
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_STANDING"]
+    assert mem[labels["SFX_SHOT_IDX"]] == 0
+    assert model.ammo == 0
+
+    # Walking RIGHT + FIRE (ammo=0): X advances on walk gate, walk_sub/anim not reset
+    x_before = model.x
+    _step_and_check(mpu, mem, labels, model, JOY_RIGHT, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_STANDING"]
+    assert model.x == x_before + labels["HERO_WALK_STEP_CC"]
+    assert model.walk_sub == labels["HERO_WALK_SPEED_SUBSTEPS"] - 1
+    assert mem[labels["SFX_SHOT_IDX"]] == 0
+
+    # Walking LEFT + FIRE (ammo=0): turns/steps left normally without shooting
+    x_before = model.x
+    _step_and_check(mpu, mem, labels, model, JOY_LEFT, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_STANDING"]
+    assert model.facing == 1
+    assert model.x == x_before - labels["HERO_WALK_STEP_CC"]
+    assert mem[labels["SFX_SHOT_IDX"]] == 0
+
+    # DOWN + FIRE (ammo=0): squats in same frame
+    _step_and_check(mpu, mem, labels, model, JOY_DOWN, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_SQUATTING"]
+    assert mem[labels["SFX_SHOT_IDX"]] == 0
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    assert model.state == labels["HERO_STATE_STANDING"]
+
+    # UP+RIGHT + FIRE (ammo=0): launches diagonal jump in same frame
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+    assert mem[labels["SFX_SHOT_IDX"]] == 0
+    while model.state != labels["HERO_STATE_STANDING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+
+    # Fresh UP + FIRE (ammo=0): launches vertical jump in same frame
+    assert model.prev_up != 0
+    _step_and_check(mpu, mem, labels, model, JOY_UP, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+    assert model.jump_dir == labels["HERO_JUMP_DIR_NONE"]
+    assert mem[labels["SFX_SHOT_IDX"]] == 0
+    while model.state != labels["HERO_STATE_STANDING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+
+    # 2. Ammo=1 -> 1 shot allowed (ammo->0, sfx_shot_idx=1), then subsequent FIRE is inert
+    mem[labels["HERO_AMMO_LO"]] = 1
+    mem[labels["HERO_AMMO_HI"]] = 0
+    model.ammo = 1
+    mem[labels["SFX_SHOT_IDX"]] = 0
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_SHOOTING"]
+    assert model.ammo == 0
+    assert mem[labels["SFX_SHOT_IDX"]] == 1
+    while model.state == labels["HERO_STATE_SHOOTING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    assert model.state == labels["HERO_STATE_STANDING"]
+
+    mem[labels["SFX_SHOT_IDX"]] = 0
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_STANDING"]
+    assert mem[labels["SFX_SHOT_IDX"]] == 0
+    assert model.ammo == 0
+
+    # 3. Held FIRE with ammo=3: one shot only, ammo decremented once (3 -> 2)
+    mem[labels["HERO_AMMO_LO"]] = 3
+    mem[labels["HERO_AMMO_HI"]] = 0
+    model.ammo = 3
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=1)
+    assert model.state == labels["HERO_STATE_SHOOTING"]
+    assert model.ammo == 2
+    while model.state == labels["HERO_STATE_SHOOTING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=0)
+    _step_and_check(mpu, mem, labels, model, JOY_CENTRE, fire_pressed=0)
+    assert model.state == labels["HERO_STATE_STANDING"]
+    assert model.ammo == 2
