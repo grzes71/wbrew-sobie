@@ -159,6 +159,7 @@ def _init_hero_on_grid(
     _poke_block_map(mem, labels["ROOM_LADDER_MAP"], _build_block_grid())
     mem[labels["ZP_JOY_CURR"]] = joy
     mem[labels["ZP_FIRE_PRESSED"]] = 0
+    mem[labels["HERO_ENERGY"]] = labels["HERO_ENERGY_MAX"]
     mem[labels["HERO_AMMO_LO"]] = ammo & 0xFF
     mem[labels["HERO_AMMO_HI"]] = (ammo >> 8) & 0xFF
     mpu.x = start_x_cell

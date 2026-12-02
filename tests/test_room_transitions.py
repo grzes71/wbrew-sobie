@@ -291,6 +291,7 @@ def _build_synthetic_multiroom_xex(tmp_path: Path) -> tuple[Path, Path]:
                 "sfx_jump_idx    = $33FC",
                 "hero_hurt_timer = $33FD",
                 "hero_hurt_phase = $33FE",
+                "hazard_enemy_timer = $33FF",
                 "ROOM_DLIST_LEN  = 36",
                 "room_dlist      = $3440",
                 "cur_row_style   = $3468",

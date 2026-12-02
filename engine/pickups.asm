@@ -13,6 +13,9 @@
 ; COLPF3 collisions against the hero sprite that are not real on-screen contact.
 HAZARD_DAMAGE           = 2         ; Energy lost per hazard tick (1..HERO_ENERGY_MAX)
 HAZARD_TICK_FRAMES      = 1         ; Continuous COLPF3 collision frames per damage tick
+HAZARD_ENEMY_DAMAGE     = 5         ; Energy lost per enemy-contact tick (1..HERO_ENERGY_MAX)
+HAZARD_ENEMY_TICK_FRAMES = 1        ; Continuous hero-enemy collision frames per damage tick
+HAZARD_ENEMY_COL_MASK   = (PL_COL_P2 | PL_COL_P3) ; Bits 2..3 ($0C) of P0PL/P1PL: hero (P0/P1) vs enemies (P2/P3)
 
 ; --- Assembly-Time Safety & Generous-Overlap Invariants ---
     .if (HAZARD_DAMAGE < 1) || (HAZARD_DAMAGE > HERO_ENERGY_MAX)
@@ -20,6 +23,12 @@ HAZARD_TICK_FRAMES      = 1         ; Continuous COLPF3 collision frames per dam
     .endif
     .if (HAZARD_TICK_FRAMES < 1) || (HAZARD_TICK_FRAMES > 255)
         .error 'HAZARD_TICK_FRAMES must be in 1..255'
+    .endif
+    .if (HAZARD_ENEMY_DAMAGE < 1) || (HAZARD_ENEMY_DAMAGE > HERO_ENERGY_MAX)
+        .error 'HAZARD_ENEMY_DAMAGE must be in 1..HERO_ENERGY_MAX'
+    .endif
+    .if (HAZARD_ENEMY_TICK_FRAMES < 1) || (HAZARD_ENEMY_TICK_FRAMES > 255)
+        .error 'HAZARD_ENEMY_TICK_FRAMES must be in 1..255'
     .endif
     ; Guarantee pickup box covers >= hero PMG sprite width so COLPF3 pixel collision
     ; with any pickable is always caught by the pickup test before hazard_update runs.
@@ -41,7 +50,8 @@ HAZARD_TICK_FRAMES      = 1         ; Continuous COLPF3 collision frames per dam
 .proc pickups_reset
     lda #0                          ; 2  (2)
     sta hazard_timer                ; 4  (6)
-    sta pickup_took_flag            ; 4  (10)
+    sta hazard_enemy_timer          ; 4  (10)
+    sta pickup_took_flag            ; 4  (14)
     ldx #(PICKUP_BITMAP_CAP - 1)    ; 2  (12)
 @clr_loop
     sta pickup_collected_bits,x     ; 5  (17)
@@ -273,34 +283,86 @@ HAZARD_TICK_FRAMES      = 1         ; Continuous COLPF3 collision frames per dam
 .endp
 
 ; ------------------------------------------------------------------------------
-; hazard_update — Checks GTIA P0PF/P1PF bit 3 (COLPF3) latched from last frame,
-;                 clears HITCLR, and applies HAZARD_DAMAGE every HAZARD_TICK_FRAMES
-; Must NOT be called on frames where a pickup was collected (pickup has priority).
-; Contract: on the first frame after game_enter / an accepted room switch,
-;           game_update step 0 has already consumed hazard_grace and flushed all
-;           latches, so phantom partial-frame collisions never reach this proc.
-; Clobbers: A, X, Y, status_tmp
+; hazard_update — Unified GTIA collision check & single HITCLR per frame
+; Reads ALL needed GTIA collision registers (P0PF|P1PF for COLPF3 hazards,
+; P0PL|P1PL for P2/P3 enemy contact) at one defined point per frame, then
+; issues HITCLR once so the two mechanisms never clear each other's flags.
+;
+; Chosen point & timing:
+;   Called from game_update right after pickups_update. main_loop calls
+;   wait_frame before state_machine_step -> game_update, so this runs at the
+;   start of VBLANK after the entire previous frame (including all 24 Mode 4
+;   rows and all DLI-driven enemy bands) has finished scanning out. Issuing
+;   HITCLR once here clears all latches cleanly before the next active frame,
+;   while game_enter / room transitions + hazard_grace (game_update step 0)
+;   ensure no stale flags from before the room was drawn can reach here.
+;
+; Semantics:
+;   - When pickup_took_flag != 0, COLPF3 hazard is skipped and hazard_timer is
+;     reset (pickup priority over COLPF3), while enemy contact still applies.
+;   - If both COLPF3 hazard and enemy contact trigger on the same frame, both
+;     apply additively through status_energy_dec (clamped at 0).
+; Clobbers: A, X, Y, status_tmp, pickup_tmp
 ; ------------------------------------------------------------------------------
 .proc hazard_update
+    .ifdef BULLET_RAM_START
+    lda M0PL                        ; 4       Read GTIA Missile 0 -> Player collisions
+    and #BULLET_ENEMY_COL_MASK      ; 2       Mask P2/P3 bits only ($0C), ignore hero P0/P1
+    sta bul_m0pl_latch              ; 4       Save for bullets_update software resolution
+    lda M1PL                        ; 4       Read GTIA Missile 1 -> Player collisions
+    and #BULLET_ENEMY_COL_MASK      ; 2       Mask P2/P3 bits only ($0C), ignore hero P0/P1
+    sta bul_m1pl_latch              ; 4       Save for bullets_update software resolution
+    .endif
     lda P0PF                        ; 4  (4)  Read GTIA Player 0 -> Playfield collisions
     ora P1PF                        ; 4  (8)  Merge GTIA Player 1 -> Playfield collisions
-    ldx #0                          ; 2  (10)
-    stx HITCLR                      ; 4  (14) Clear all GTIA collision latches for next frame
-    and #PF_COL_PF3                 ; 2  (16) Bit 3 ($08) = COLPF3 pixel overlap
-    beq @no_hazard                  ; 2/3(19) No COLPF3 collision -> reset cadence counter
+    tay                             ; 2  (10) Y = latched P0PF | P1PF
+    lda P0PL                        ; 4  (14) Read GTIA Player 0 -> Player collisions
+    ora P1PL                        ; 4  (18) Merge GTIA Player 1 -> Player collisions
+    ldx #0                          ; 2  (20)
+    stx HITCLR                      ; 4  (24) Clear ALL GTIA collision latches once for next frame
 
-    inc hazard_timer                ; 6  (24) Accumulate continuous hazard contact frames
-    lda hazard_timer                ; 4  (28)
-    cmp #HAZARD_TICK_FRAMES         ; 2  (30) Reached cadence threshold?
-    bcc @done                       ; 2/3(33) Not yet -> wait for next tick
-    lda #0                          ; 2  (34)
-    sta hazard_timer                ; 4  (38) Reset cadence counter for next interval
-    lda #HAZARD_DAMAGE              ; 2  (40)
-    jmp status_energy_dec           ; 3+      Subtract energy & redraw digits (tail call)
+    and #HAZARD_ENEMY_COL_MASK      ; 2  (26) Bits 2..3 ($0C) = P2/P3 pixel overlap
+    sta pickup_tmp                  ; 4  (30) Preserve across status_energy_dec (clobbers status_tmp)
+
+    ; --- 1. COLPF3 Playfield Hazard (skipped on pickup frames) ---
+    lda pickup_took_flag            ; 4  (34) Pickup has priority over COLPF3
+    bne @no_hazard                  ; 2/3(36)
+    tya                             ; 2  (38)
+    and #PF_COL_PF3                 ; 2  (40) Bit 3 ($08) = COLPF3 pixel overlap
+    beq @no_hazard                  ; 2/3(42) No COLPF3 collision -> reset cadence counter
+
+    inc hazard_timer                ; 6  (48) Accumulate continuous hazard contact frames
+    lda hazard_timer                ; 4  (52)
+    cmp #HAZARD_TICK_FRAMES         ; 2  (54) Reached cadence threshold?
+    bcc @chk_enemy                  ; 2/3(56) Not yet -> wait for next tick
+    lda #0                          ; 2  (58)
+    sta hazard_timer                ; 4  (62) Reset cadence counter for next interval
+    lda #HAZARD_DAMAGE              ; 2  (64)
+    jsr status_energy_dec           ; 6+      Subtract energy & redraw digits (preserves pickup_tmp)
+    jmp @chk_enemy                  ; 3
 
 @no_hazard
-    lda #0                          ; 2  (21)
-    sta hazard_timer                ; 4  (25)
+    lda #0                          ; 2
+    sta hazard_timer                ; 4
+
+@chk_enemy
+    ; --- 2. Hero-Enemy Pixel Contact (P0PL/P1PL bits 2..3) ---
+    ; HOOK: invulnerability frames / knockback / enemy-contact SFX can be checked/triggered here
+    lda pickup_tmp                  ; 4       Latched (P0PL | P1PL) & HAZARD_ENEMY_COL_MASK
+    beq @no_enemy                   ; 2/3     No P2/P3 overlap -> reset cadence counter
+
+    inc hazard_enemy_timer          ; 6       Accumulate continuous enemy contact frames
+    lda hazard_enemy_timer          ; 4
+    cmp #HAZARD_ENEMY_TICK_FRAMES   ; 2       Reached cadence threshold?
+    bcc @done                       ; 2/3     Not yet -> wait for next tick
+    lda #0                          ; 2
+    sta hazard_enemy_timer          ; 4       Reset cadence counter for next interval
+    lda #HAZARD_ENEMY_DAMAGE        ; 2
+    jmp status_energy_dec           ; 3+      Subtract energy, clamp at 0 & redraw digits (tail call)
+
+@no_enemy
+    lda #0                          ; 2
+    sta hazard_enemy_timer          ; 4
 @done
-    rts                             ; 6  (31 no-hazard / 39 hazard-wait)
+    rts                             ; 6
 .endp

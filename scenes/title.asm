@@ -72,7 +72,10 @@
     lda #>title_dli_handler
     sta VDSLST+1
 
-    ; 6. Configure PMG: clear buffer, render WBREW on P0, SOBIE on P1, and background blocks on P2 & P3
+    ; 6. Configure PMG: reset bullets, clear buffer, render WBREW on P0, SOBIE on P1, and background blocks on P2 & P3
+    .ifdef BULLET_RAM_START
+    jsr bullets_reset_full
+    .endif
     jsr pmg_clear
     jsr pmg_init_single_line
 

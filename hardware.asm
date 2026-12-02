@@ -71,6 +71,12 @@ PF_COL_PF1  = $02       ; Bit 1: kolizja z COLPF1
 PF_COL_PF2  = $04       ; Bit 2: kolizja z COLPF2
 PF_COL_PF3  = $08       ; Bit 3: kolizja z COLPF3 (znaki bit 7=1, piksele %11)
 
+; --- GTIA Player-to-Player Collision Bit Masks (P0PL..P3PL, M0PL..M3PL) ---
+PL_COL_P0   = $01       ; Bit 0: kolizja z player 0
+PL_COL_P1   = $02       ; Bit 1: kolizja z player 1
+PL_COL_P2   = $04       ; Bit 2: kolizja z player 2
+PL_COL_P3   = $08       ; Bit 3: kolizja z player 3
+
 ; --- PIA Hardware Registers ---
 PORTA       = $D300     ; Port joysticków 0 i 1 (kierunki)
 PORTB       = $D301     ; Bankowanie pamięci i włączenie OS ROM

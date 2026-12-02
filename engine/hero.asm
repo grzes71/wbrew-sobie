@@ -65,9 +65,9 @@ HERO_CMD_SQUAT          = 7         ; DOWN only: squat keeping current zp_hero_f
 HERO_CMD_CLIMB_UP       = 8         ; UP only: grab ladder if behind hero, else vertical jump on fresh press
 
 ; --- Room Gameplay PMG Hardware Modes ---
-GAME_DMACTL             = $3A       ; Normal PF ($02) + Players DMA ($08) + 1-line PMG ($10) + DL DMA ($20)
-GAME_GRACTL             = $02       ; Players display enabled (no missiles)
-GAME_PRIOR              = $21       ; P0..P3 in front of PF ($01) + P0|P1 OR-color mix ($20), bit 4 clear
+GAME_DMACTL             = $3E       ; Normal PF ($02) + Missiles DMA ($04) + Players DMA ($08) + 1-line PMG ($10) + DL DMA ($20)
+GAME_GRACTL             = $03       ; Players + Missiles display enabled
+GAME_PRIOR              = $21       ; P0..P3 in front of PF ($01) + P0|P1 OR-color mix ($20), bit 4 clear (5th player OFF)
 
 ; --- Hero Hurt Red-Blink Constants (visual only, PAL 50 Hz frames) ---
 HERO_HURT_BLINK_FRAMES  = 4         ; Half-period in PAL frames (~6.25 Hz full cycle)
@@ -899,6 +899,9 @@ hero_pmg_clear_p0 = hero_pmg_clear
 ; ------------------------------------------------------------------------------
 .proc hero_enter_shoot
     jsr status_ammo_dec                 ; 6+    Decrement 16-bit ammo & redraw cols 37..39
+    .ifdef BULLET_RAM_START
+    jsr bullets_spawn                   ; 6+    Spawn bullet in free M0/M1 slot
+    .endif
     ldx zp_hero_facing                  ; 3
     lda hero_shoot_set_tbl,x            ; 4
     sta zp_hero_anim_set                ; 3
@@ -1312,6 +1315,14 @@ hero_pmg_clear_p0 = hero_pmg_clear
     lda hero_ammo_lo                    ; 4
     ora hero_ammo_hi                    ; 4
     beq @no_ladder_fire                 ; 2/3   0 ammo -> ignore FIRE, run normal input
+    lda zp_hero_fell_out                ; 3
+    bne @no_ladder_fire                 ; 2/3   Hero fell out -> cannot shoot
+    .ifdef BULLET_RAM_START
+    lda hero_energy                     ; 4
+    beq @no_ladder_fire                 ; 2/3   Hero dead (energy == 0) -> cannot shoot
+    jsr bullets_has_free_slot           ; 6+    C=1 if M0 or M1 slot free
+    bcc @no_ladder_fire                 ; 2/3   Both slots in flight -> block 3rd shot
+    .endif
     jmp hero_enter_shoot                ; 3+
 @no_ladder_fire
     jsr hero_read_input                 ; 6+    A = HERO_CMD_*

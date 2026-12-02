@@ -48,7 +48,8 @@ sfx_step_idx            = $33FB     ; 1 B: Footstep SFX envelope step (0=idle, 1
 sfx_jump_idx            = $33FC     ; 1 B: Jump SFX envelope step (0=idle, 1..SFX_JUMP_LEN=active)
 hero_hurt_timer         = $33FD     ; 1 B: Hurt red-blink tail countdown (0=idle, 1..HERO_HURT_TAIL_FRAMES)
 hero_hurt_phase         = $33FE     ; 1 B: Hurt red-blink phase (0=idle/wrap, 1..BLINK=red, BLINK+1..2*BLINK=normal)
-STATUS_RAM_END          = $33FF
+hazard_enemy_timer      = $33FF     ; 1 B: Continuous hero-enemy (P0/P1 vs P2/P3) collision frame counter
+STATUS_RAM_END          = $3400
     .if STATUS_RAM_END > $3400
         .error "Status/pickup RAM overflows into title_dlist ($3400)!"
     .endif
@@ -179,12 +180,42 @@ en_anim_timer           = en_anim_frame + ENEMY_STATE_CAP         ; ENEMY_STATE_
 en_dirty                = en_anim_timer + ENEMY_STATE_CAP         ; ENEMY_STATE_CAP B: non-zero when VBI PMG redraw needed
 en_draw_top             = en_dirty + ENEMY_STATE_CAP              ; ENEMY_STATE_CAP B: last drawn clipped PMG Y top
 en_draw_len             = en_draw_top + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: last drawn clipped PMG line count
-ENEMY_RAM_END           = en_draw_len + ENEMY_STATE_CAP
+en_alive                = en_draw_len + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: 1=alive, 0=dead (reset on room entry)
+ENEMY_RAM_END           = en_alive + ENEMY_STATE_CAP
+
+; --- Hero Bullets Runtime State SoA (ENEMY_RAM_END+, below room_block_map=$3700) ---
+BULLET_RAM_START        = ENEMY_RAM_END
+BULLET_SLOT_CAP         = 2                                       ; Fixed 2 hardware missile slots: 0=M0, 1=M1
+bul_active              = BULLET_RAM_START                        ; 2 B: 0=free, 1=in flight
+bul_dir                 = bul_active + BULLET_SLOT_CAP            ; 2 B: 0=RIGHT, 1=LEFT
+bul_lead                = bul_dir + BULLET_SLOT_CAP               ; 2 B: leading edge in playfield cc (0..160)
+bul_dist                = bul_lead + BULLET_SLOT_CAP              ; 2 B: distance travelled in cc (0..255)
+bul_stage               = bul_dist + BULLET_SLOT_CAP              ; 2 B: growth stage (0=2cc, 1=4cc, 2=8cc)
+bul_y                   = bul_stage + BULLET_SLOT_CAP             ; 2 B: desired PMG Y top scanline
+bul_draw_y              = bul_y + BULLET_SLOT_CAP                 ; 2 B: last drawn PMG Y top scanline
+bul_drawn               = bul_draw_y + BULLET_SLOT_CAP            ; 2 B: 0=not drawn, 1=drawn in PMG_MISSILES
+bul_vbi_req             = bul_drawn + BULLET_SLOT_CAP             ; 2 B: 0=clean, 1=VBI RMW update pending
+bul_sizem_shadow        = bul_vbi_req + BULLET_SLOT_CAP           ; 1 B: RAM shadow of GTIA SIZEM
+bul_m0pl_latch          = bul_sizem_shadow + 1                    ; 1 B: Latched M0PL & BULLET_ENEMY_COL_MASK
+bul_m1pl_latch          = bul_m0pl_latch + 1                      ; 1 B: Latched M1PL & BULLET_ENEMY_COL_MASK
+bul_slot_idx            = bul_m1pl_latch + 1                      ; 1 B: Main-loop current slot index (0..1)
+bul_old_lead            = bul_slot_idx + 1                        ; 1 B: Swept-box scratch (old leading edge)
+bul_new_lead            = bul_old_lead + 1                        ; 1 B: Swept-box scratch (new leading edge)
+bul_sw_x1               = bul_new_lead + 1                        ; 1 B: Swept box left cc (inclusive)
+bul_sw_x2               = bul_sw_x1 + 1                           ; 1 B: Swept box right cc (exclusive)
+bul_sw_y1               = bul_sw_x2 + 1                           ; 1 B: Bullet top PF scanline (inclusive)
+bul_sw_y2               = bul_sw_y1 + 1                           ; 1 B: Bullet bottom PF scanline (exclusive)
+bul_best_en             = bul_sw_y2 + 1                           ; 1 B: Best matching enemy local idx ($FF=none)
+bul_best_x              = bul_best_en + 1                         ; 1 B: Best matching enemy X (nearest-to-origin)
+bul_tmp                 = bul_best_x + 1                          ; 1 B: Main-loop scratch
+bul_tmp2                = bul_tmp + 1                             ; 1 B: Main-loop scratch
+bul_tmp3                = bul_tmp2 + 1                            ; 1 B: Main-loop scratch
+BULLET_RAM_END          = bul_tmp3 + 1
 
 room_block_map          = $3700                             ; 120 B ($3700..$3777): 40x24 cell blocking bitmap
 room_ladder_map         = $3778                             ; 120 B ($3778..$37EF): 40x24 cell ladder bitmap
-    .if ENEMY_RAM_END > room_block_map
-        .error "Animation + rect repair + enemy RAM overflows into room_block_map ($3700)!"
+    .if BULLET_RAM_END > room_block_map
+        .error "Animation + rect repair + enemy + bullet RAM overflows into room_block_map ($3700)!"
     .endif
 
 PMG_BASE                = $3800     ; 2 KB PMG single-line buffer ($3800..$3FFF)
@@ -238,6 +269,7 @@ PMG_P3                  = PMG_BASE + $700 ; Player 3 buffer ($3F00..$3FFF)
     sta zp_anim_pending
     sta zp_en_vbi_active
     sta zp_en_vbi_dirty
+    sta zp_bul_vbi_dirty
     lda #STATE_NONE
     sta zp_current_state
     lda #STATE_TITLE_SCREEN
@@ -358,6 +390,7 @@ status_font
     icl 'engine/anim.asm'
     icl 'engine/hero.asm'
     icl 'engine/enemies.asm'
+    icl 'engine/bullets.asm'
     icl 'engine/sfx.asm'
     icl 'engine/status.asm'
     icl 'engine/pickups.asm'

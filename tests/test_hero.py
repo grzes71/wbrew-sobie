@@ -698,7 +698,7 @@ def test_hero_standing_no_movement_and_pmg_registers(tmp_path: Path) -> None:
     assert mem[PRIOR] == labels["GAME_PRIOR"] == 0x21
     assert (mem[PRIOR] & 0x10) == 0  # Bit 4 clear (no 5th player in game)
     assert (mem[PRIOR] & 0x20) == 0x20  # Bit 5 set (P0|P1 overlap color mix)
-    assert mem[GRACTL] == labels["GAME_GRACTL"] == 0x02
+    assert mem[GRACTL] == labels["GAME_GRACTL"] == 0x03
 
     assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_STANDING"]
     assert mem[labels["ZP_HERO_ANIM_SET"]] == labels["HERO_STAND_SET"]

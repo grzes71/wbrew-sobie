@@ -33,11 +33,17 @@ DEFAULT_MADS = Path("c:/Apps/Mad-Assembler-2.1.6/bin/windows_x86_64/mads.exe")
 # GTIA Hardware Read/Write Registers
 P0PF = 0xD004
 P1PF = 0xD005
+P0PL = 0xD00C
+P1PL = 0xD00D
 HITCLR = 0xD01E
 PF_COL_PF0 = 0x01
 PF_COL_PF1 = 0x02
 PF_COL_PF2 = 0x04
 PF_COL_PF3 = 0x08
+PL_COL_P0 = 0x01
+PL_COL_P1 = 0x02
+PL_COL_P2 = 0x04
+PL_COL_P3 = 0x08
 JOY_CENTRE = 0x0F
 
 
@@ -311,6 +317,7 @@ def _build_synthetic_pickup_xex(tmp_path: Path) -> tuple[Path, Path, dict[str, A
                 "sfx_jump_idx            = $33FC",
                 "hero_hurt_timer         = $33FD",
                 "hero_hurt_phase         = $33FE",
+                "hazard_enemy_timer      = $33FF",
                 "ROOM_DLIST_LEN          = 36",
                 "room_dlist              = $3440",
                 "cur_row_style           = $3468",
@@ -995,6 +1002,7 @@ def test_animated_pickable_compile_and_py65_runtime(tmp_path: Path) -> None:
                 "sfx_jump_idx            = $33FC",
                 "hero_hurt_timer         = $33FD",
                 "hero_hurt_phase         = $33FE",
+                "hazard_enemy_timer      = $33FF",
                 "ROOM_DLIST_LEN          = 36",
                 "room_dlist              = $3440",
                 "cur_row_style           = $3468",
@@ -1635,5 +1643,272 @@ def test_py65_ammo_pickup_enables_shooting_next_frame_only(tmp_path: Path) -> No
     assert mem[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_SHOOTING"]
     assert mem[labels["SFX_SHOT_IDX"]] != 0
     assert _read_ammo(mem, labels) == 59
+
+
+# ---------------------------------------------------------------------------
+# 6. Hero-Enemy P0PL/P1PL Collision Damage, Unified HITCLR & Validation
+# ---------------------------------------------------------------------------
+
+
+def test_py65_enemy_contact_cadence_reset_simultaneous_and_game_over(tmp_path: Path) -> None:
+    """Verify P0PL/P1PL enemy contact: no-contact, self-overlap ignored, cadence, simultaneous COLPF3+enemy, pickup+enemy, room/game reset, fell-out guard, and Game Over."""
+    xex, lab, _doc, _expected = _build_synthetic_pickup_xex(tmp_path)
+    omem = ObservableMemory(subject=bytearray(65536))
+    _load_xex(xex, omem)
+    labels = _parse_labels(lab)
+
+    gtia_state = {"p0pf": 0, "p1pf": 0, "p0pl": 0, "p1pl": 0, "hitclr_writes": 0}
+
+    omem.subscribe_to_read([P0PF], lambda _a: gtia_state["p0pf"])
+    omem.subscribe_to_read([P1PF], lambda _a: gtia_state["p1pf"])
+    omem.subscribe_to_read([P0PL], lambda _a: gtia_state["p0pl"])
+    omem.subscribe_to_read([P1PL], lambda _a: gtia_state["p1pl"])
+
+    def write_hitclr(_addr: int, _val: int) -> None:
+        gtia_state["hitclr_writes"] += 1
+        gtia_state["p0pf"] = 0
+        gtia_state["p1pf"] = 0
+        gtia_state["p0pl"] = 0
+        gtia_state["p1pl"] = 0
+
+    omem.subscribe_to_write([HITCLR], write_hitclr)
+
+    mpu = MPU(memory=omem)
+    mpu.reset()
+
+    pf_top = labels["PLAYFIELD_TOP_PMG_Y"]
+    e_max = labels["HERO_ENERGY_MAX"]
+    e_dmg = labels["HAZARD_ENEMY_DAMAGE"]
+    h_dmg = labels["HAZARD_DAMAGE"]
+    e_tick = labels["HAZARD_ENEMY_TICK_FRAMES"]
+
+    def step_frame(p0pf: int = 0, p1pf: int = 0, p0pl: int = 0, p1pl: int = 0) -> int:
+        gtia_state["p0pf"] = p0pf
+        gtia_state["p1pf"] = p1pf
+        gtia_state["p0pl"] = p0pl
+        gtia_state["p1pl"] = p1pl
+        omem[labels["ZP_JOY_CURR"]] = JOY_CENTRE
+        omem[labels["ZP_FIRE_PRESSED"]] = 0
+        omem[labels["ZP_TRIG_CURR"]] = 1
+        return _run_subroutine(mpu, labels["GAME_UPDATE"])
+
+    # 1. game_enter clears HITCLR and resets hazard_enemy_timer
+    omem[labels["HAZARD_ENEMY_TIMER"]] = 7
+    gtia_state["p0pl"] = PL_COL_P2
+    _run_subroutine(mpu, labels["GAME_ENTER"])
+    assert omem[labels["HAZARD_ENEMY_TIMER"]] == 0
+    assert gtia_state["p0pl"] == 0
+
+    # Place hero on safe floor spot
+    omem[labels["ZP_HERO_X"]] = 4
+    omem[labels["ZP_HERO_Y"]] = pf_top + 12 * 8 - labels["HERO_SPRITE_HEIGHT"]
+    omem[labels["ZP_HERO_STATE"]] = 0
+    omem[labels["ZP_NEXT_STATE"]] = labels["STATE_NONE"]
+
+    # Grace frame consumes P0PL/P0PF without damage
+    step_frame(p0pl=PL_COL_P2, p1pl=PL_COL_P3)
+    assert omem[labels["HERO_ENERGY"]] == e_max
+    assert omem[labels["HAZARD_ENEMY_TIMER"]] == 0
+
+    # 2. No contact & hero self-overlap (P0 vs P1) deal 0 damage and issue HITCLR exactly once/frame
+    for _ in range(5):
+        prev_clr = gtia_state["hitclr_writes"]
+        step_frame(p0pl=PL_COL_P1, p1pl=PL_COL_P0)
+        assert gtia_state["hitclr_writes"] == prev_clr + 1
+        assert omem[labels["HERO_ENERGY"]] == e_max
+        assert omem[labels["HAZARD_ENEMY_TIMER"]] == 0
+
+    # 3. Continuous P2/P3 contact drains HAZARD_ENEMY_DAMAGE every HAZARD_ENEMY_TICK_FRAMES
+    for frame in range(1, e_tick * 3 + 1):
+        p0 = PL_COL_P2 if (frame % 2 == 1) else 0
+        p1 = PL_COL_P3 if (frame % 2 == 0) else 0
+        step_frame(p0pl=p0, p1pl=p1)
+        assert omem[labels["HERO_ENERGY"]] == e_max - (frame // e_tick) * e_dmg
+
+    # 4. Simultaneous COLPF3 hazard + enemy contact: both apply additively, single HITCLR!
+    if labels["HAZARD_TICK_FRAMES"] == 1 and e_tick == 1:
+        omem[labels["HERO_ENERGY"]] = 20
+        prev_clr = gtia_state["hitclr_writes"]
+        step_frame(p0pf=PF_COL_PF3, p0pl=PL_COL_P2)
+        assert gtia_state["hitclr_writes"] == prev_clr + 1, "Must issue HITCLR exactly once per frame"
+        assert omem[labels["HERO_ENERGY"]] == 20 - h_dmg - e_dmg
+
+    # 5. Pickup frame + enemy contact: pickup skips COLPF3 hazard, but enemy contact still applies, single HITCLR
+    if e_tick == 1:
+        omem[labels["HERO_ENERGY"]] = 30
+        omem[labels["HAZARD_TIMER"]] = 0
+        omem[labels["ZP_HERO_X"]] = 32 * 4 - labels["HERO_SPRITE_WIDTH_CC"]  # p_tagless at (32,10), amount=0
+        omem[labels["ZP_HERO_Y"]] = pf_top + 12 * 8 - labels["HERO_SPRITE_HEIGHT"]
+        prev_clr = gtia_state["hitclr_writes"]
+        step_frame(p0pf=PF_COL_PF3, p0pl=PL_COL_P3)
+        assert gtia_state["hitclr_writes"] == prev_clr + 1
+        assert omem[labels["HERO_ENERGY"]] == 30 - e_dmg
+
+    # 6. Room transition resets hazard_enemy_timer and clears HITCLR
+    omem[labels["ZP_HERO_X"]] = 4
+    omem[labels["HAZARD_ENEMY_TIMER"]] = 3
+    gtia_state["p0pl"] = PL_COL_P2
+    omem[labels["ZP_ROOM_CHANGE_REQ"]] = labels["ROOM_EDGE_RIGHT"]
+    _run_subroutine(mpu, labels["GAME_TRY_ROOM_TRANSITION"])
+    assert omem[labels["CUR_ROOM_ID"]] == 2
+    assert omem[labels["HAZARD_ENEMY_TIMER"]] == 0
+    assert gtia_state["p0pl"] == 0
+    # Consume post-transition grace
+    step_frame(p0pl=PL_COL_P2)
+    assert omem[labels["HAZARD_ENEMY_TIMER"]] == 0
+
+    # 7. Hero falling out (zp_hero_fell_out != 0) skips enemy damage and transitions to Game Over
+    omem[labels["HERO_ENERGY"]] = 25
+    omem[labels["ZP_HERO_Y"]] = labels["PLAYFIELD_BOTTOM_PMG_Y"]
+    omem[labels["ZP_HERO_STATE"]] = labels["HERO_STATE_FALLING"]
+    omem[labels["ZP_NEXT_STATE"]] = labels["STATE_NONE"]
+    step_frame(p0pl=PL_COL_P2)
+    assert omem[labels["ZP_NEXT_STATE"]] == labels["STATE_GAME_OVER_FAILURE"]
+    assert omem[labels["HERO_ENERGY"]] == 25
+
+    # 8. Clamp at 0 and Game Over when enemy damage exceeds remaining energy
+    _run_subroutine(mpu, labels["GAME_ENTER"])
+    omem[labels["ZP_HERO_X"]] = 4
+    omem[labels["ZP_HERO_Y"]] = pf_top + 12 * 8 - labels["HERO_SPRITE_HEIGHT"]
+    omem[labels["ZP_HERO_STATE"]] = 0
+    omem[labels["ZP_NEXT_STATE"]] = labels["STATE_NONE"]
+    step_frame()  # consume grace
+    omem[labels["HERO_ENERGY"]] = max(1, e_dmg - 1)
+    for _ in range(e_tick):
+        step_frame(p0pl=PL_COL_P2)
+    assert omem[labels["HERO_ENERGY"]] == 0
+    assert omem[labels["ZP_NEXT_STATE"]] == labels["STATE_GAME_OVER_FAILURE"]
+
+
+def test_py65_enemy_contact_multiframe_tick_and_break_reset(tmp_path: Path) -> None:
+    """With HAZARD_ENEMY_TICK_FRAMES = 3, damage hits on frame 3, 6, ... and resets when contact breaks."""
+    mads = _find_mads()
+    assert mads is not None
+
+    # Build a synthetic variant of engine/pickups.asm with HAZARD_ENEMY_TICK_FRAMES = 3
+    pickups_src = (ROOT_DIR / "engine" / "pickups.asm").read_text(encoding="utf-8")
+    patched = pickups_src.replace(
+        "HAZARD_ENEMY_TICK_FRAMES = 1",
+        "HAZARD_ENEMY_TICK_FRAMES = 3",
+    )
+    assert patched != pickups_src
+    custom_pickups = tmp_path / "pickups_tick3.asm"
+    custom_pickups.write_text(patched, encoding="utf-8")
+
+    # Build standard synthetic harness, then swap its engine/pickups.asm include to custom_pickups
+    xex_orig, _lab, _doc, _exp = _build_synthetic_pickup_xex(tmp_path)
+    harness = next(xex_orig.parent.glob("*.asm"))
+    harness_txt = harness.read_text(encoding="utf-8").replace(
+        f"    icl '{(ROOT_DIR / 'engine/pickups.asm').as_posix()}'",
+        f"    icl '{custom_pickups.as_posix()}'",
+    )
+    harness.write_text(harness_txt, encoding="utf-8")
+    xex = tmp_path / "harness_tick3.xex"
+    lab = tmp_path / "harness_tick3.lab"
+    res = subprocess.run(
+        [str(mads), str(harness), f"-o:{xex}", f"-t:{lab}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+    omem = ObservableMemory(subject=bytearray(65536))
+    _load_xex(xex, omem)
+    labels = _parse_labels(lab)
+    gtia_state = {"p0pf": 0, "p1pf": 0, "p0pl": 0, "p1pl": 0}
+    omem.subscribe_to_read([P0PF], lambda _a: gtia_state["p0pf"])
+    omem.subscribe_to_read([P1PF], lambda _a: gtia_state["p1pf"])
+    omem.subscribe_to_read([P0PL], lambda _a: gtia_state["p0pl"])
+    omem.subscribe_to_read([P1PL], lambda _a: gtia_state["p1pl"])
+    omem.subscribe_to_write([HITCLR], lambda _a, _v: gtia_state.update(p0pf=0, p1pf=0, p0pl=0, p1pl=0))
+
+    mpu = MPU(memory=omem)
+    mpu.reset()
+    _run_subroutine(mpu, labels["GAME_ENTER"])
+    pf_top = labels["PLAYFIELD_TOP_PMG_Y"]
+    e_max = labels["HERO_ENERGY_MAX"]
+    e_dmg = labels["HAZARD_ENEMY_DAMAGE"]
+
+    omem[labels["ZP_HERO_X"]] = 4
+    omem[labels["ZP_HERO_Y"]] = pf_top + 12 * 8 - labels["HERO_SPRITE_HEIGHT"]
+    omem[labels["ZP_HERO_STATE"]] = 0
+    omem[labels["ZP_NEXT_STATE"]] = labels["STATE_NONE"]
+
+    def step(p0pl: int = 0, p1pl: int = 0) -> None:
+        gtia_state["p0pl"] = p0pl
+        gtia_state["p1pl"] = p1pl
+        omem[labels["ZP_JOY_CURR"]] = JOY_CENTRE
+        omem[labels["ZP_FIRE_PRESSED"]] = 0
+        omem[labels["ZP_TRIG_CURR"]] = 1
+        _run_subroutine(mpu, labels["GAME_UPDATE"])
+
+    step()  # consume grace
+
+    # Frames 1, 2: no damage yet; frame 3: damage; frames 4, 5: no damage; frame 6: damage
+    for f in range(1, 7):
+        step(p0pl=PL_COL_P2)
+        expected_ticks = f // 3
+        assert omem[labels["HERO_ENERGY"]] == e_max - expected_ticks * e_dmg
+        assert omem[labels["HAZARD_ENEMY_TIMER"]] == (f % 3)
+
+    # 2 frames of contact, then 1 frame without contact -> resets timer to 0, no damage
+    e_now = omem[labels["HERO_ENERGY"]]
+    step(p0pl=PL_COL_P3)
+    step(p0pl=PL_COL_P3)
+    assert omem[labels["HAZARD_ENEMY_TIMER"]] == 2
+    assert omem[labels["HERO_ENERGY"]] == e_now
+    step(p0pl=0, p1pl=0)
+    assert omem[labels["HAZARD_ENEMY_TIMER"]] == 0
+    assert omem[labels["HERO_ENERGY"]] == e_now
+
+
+@pytest.mark.parametrize(
+    ("const_name", "bad_value"),
+    [
+        ("HAZARD_ENEMY_DAMAGE", "0"),
+        ("HAZARD_ENEMY_DAMAGE", "HERO_ENERGY_MAX + 1"),
+        ("HAZARD_ENEMY_TICK_FRAMES", "0"),
+        ("HAZARD_ENEMY_TICK_FRAMES", "256"),
+    ],
+)
+def test_mads_rejects_invalid_enemy_hazard_constants(
+    tmp_path: Path, const_name: str, bad_value: str
+) -> None:
+    """Compile-time .error guards reject out-of-range HAZARD_ENEMY_DAMAGE / HAZARD_ENEMY_TICK_FRAMES."""
+    mads = _find_mads()
+    assert mads is not None
+
+    pickups_src = (ROOT_DIR / "engine" / "pickups.asm").read_text(encoding="utf-8")
+    if const_name == "HAZARD_ENEMY_DAMAGE":
+        patched = pickups_src.replace(
+            "HAZARD_ENEMY_DAMAGE     = 5",
+            f"HAZARD_ENEMY_DAMAGE     = {bad_value}",
+        )
+    else:
+        patched = pickups_src.replace(
+            "HAZARD_ENEMY_TICK_FRAMES = 1",
+            f"HAZARD_ENEMY_TICK_FRAMES = {bad_value}",
+        )
+    assert patched != pickups_src
+    bad_pickups = tmp_path / "bad_pickups.asm"
+    bad_pickups.write_text(patched, encoding="utf-8")
+
+    xex_orig, _lab, _doc, _exp = _build_synthetic_pickup_xex(tmp_path)
+    harness = next(xex_orig.parent.glob("*.asm"))
+    harness_txt = harness.read_text(encoding="utf-8").replace(
+        f"    icl '{(ROOT_DIR / 'engine/pickups.asm').as_posix()}'",
+        f"    icl '{bad_pickups.as_posix()}'",
+    )
+    harness.write_text(harness_txt, encoding="utf-8")
+    res = subprocess.run(
+        [str(mads), str(harness), f"-o:{tmp_path / 'bad.xex'}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert const_name in (res.stdout + res.stderr)
+
 
 

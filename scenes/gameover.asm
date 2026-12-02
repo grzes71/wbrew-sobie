@@ -15,6 +15,9 @@
     sta HPOSP1
     sta zp_anim_active
     sta zp_anim_pending
+    .ifdef BULLET_RAM_START
+    jsr bullets_reset_full
+    .endif
 
     jsr apply_global_palette
     jsr clear_screen_vram

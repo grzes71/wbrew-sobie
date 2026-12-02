@@ -211,6 +211,10 @@ enemy_strat_dir1
 
 @erase_done
     ldx zp_en_vbi_idx           ; 3  Restore X = local enemy index
+    lda en_alive,x              ; 4  Dead enemy?
+    bne @alive_blit             ; 2/3
+    jmp @fully_clipped          ; 3  Erase-only: clear draw_len/top/dirty & return 0
+@alive_blit
 
     ; --- 2. Compute band-clipped PMG range [vis_top_pmg, vis_top_pmg + vis_len) ---
     ; band_top_pmg = en_clip_top[x] + PLAYFIELD_TOP_PMG_Y
@@ -391,6 +395,10 @@ enemy_strat_dir1
     ldx zp_en_vbi_idx           ; 3
     lda en_dirty,x              ; 4
     beq @next_enemy             ; 2/3
+
+    ; Dead enemies only erase (fast; never defer so PMG clears on next VBI)
+    lda en_alive,x              ; 4
+    beq @do_blit                ; 2/3
 
     ; If budget was already consumed by an earlier enemy, check whether this one fits
     lda zp_en_vbi_budget        ; 3
@@ -586,7 +594,10 @@ enemy_strat_dir1
 @max_y_ok
     sta en_max_y,x
 
-    ; Reset movement, pause, animation, and draw tracking
+    ; Reset movement, pause, animation, alive flag, and draw tracking
+    ; NOTE: en_alive resets to 1 on every room entry (same as position/phase/pause)
+    lda #1
+    sta en_alive,x
     lda #0
     sta en_sub,x
     sta en_phase,x
@@ -994,6 +1005,10 @@ enemy_strat_dir1
 
 @enemy_loop
     ldx zp_en_idx
+    lda en_alive,x
+    bne @enemy_alive
+    jmp @next_enemy
+@enemy_alive
     lda en_gidx,x
     sta zp_en_gidx
     lda en_sprite,x
@@ -1131,4 +1146,42 @@ enemy_strat_dir1
 @done
     .endif
     rts
+.endp
+
+; ------------------------------------------------------------------------------
+; enemy_kill — Marks local enemy X dead, hides its area HPOSP2/3 slot(s)
+;              immediately, and schedules VBI erasure of its PMG_P2/P3 strip.
+;              For 4-color enemies (ENEMY_PLAYER_P2P3), clears BOTH P2 and P3.
+;              Dead state resets to alive (1) on room entry in enemies_init.
+; Input:  X = local enemy index (0..en_room_count-1)
+; Clobbers: A, Y | Preserves: X
+; ------------------------------------------------------------------------------
+.proc enemy_kill
+    .if ENEMY_COUNT > 0
+    lda #0                      ; 2  (2)
+    sta en_alive,x              ; 5  (7)  Mark enemy dead
+    ldy en_larea,x              ; 4  (11) Y = local area index
+    lda en_slot,x               ; 4  (15) 0=P2, 1=P3, 2=P2+P3 (4c)
+    beq @clr_p2                 ; 2/3(17/18)
+    cmp #ENEMY_PLAYER_P3        ; 2  (19)
+    beq @clr_p3                 ; 2/3(21/22)
+    ; 4-color enemy: clear both P2 and P3 HPOS in area table
+    lda #0                      ; 2  (23)
+    sta en_area_hpos2,y         ; 5  (28)
+    sta en_area_hpos3,y         ; 5  (33)
+    beq @mark_erase             ; 3  (36) Unconditional
+@clr_p2
+    lda #0                      ; 2
+    sta en_area_hpos2,y         ; 5
+    beq @mark_erase             ; 3  Unconditional
+@clr_p3
+    lda #0                      ; 2
+    sta en_area_hpos3,y         ; 5
+@mark_erase
+    lda #1                      ; 2
+    sta en_dirty,x              ; 5  Schedule VBI _en_blit_one erase-only pass
+    sta zp_en_vbi_dirty         ; 3  Arm VBI enemy blitter
+    ; HOOK: on-enemy-killed (future score / death SFX / particle FX; X = local enemy idx)
+    .endif
+    rts                         ; 6
 .endp

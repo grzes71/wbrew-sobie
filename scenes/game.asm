@@ -15,6 +15,9 @@
     sta zp_anim_pending
     sta zp_en_vbi_active
     sta zp_en_vbi_dirty
+    .ifdef BULLET_RAM_START
+    sta zp_bul_vbi_dirty
+    .endif
     rts
 .endp
 
@@ -63,6 +66,9 @@
     .ifdef ENEMY_RAM_START
     jsr enemies_disable
     .endif
+    .ifdef BULLET_RAM_START
+    jsr bullets_reset_full
+    .endif
     jsr hero_pmg_disable
     lda #$00
     sta zp_anim_active
@@ -103,6 +109,9 @@
     sta GRAFP3
     sta GRAFM
     jsr pickups_reset           ; Clear persistent collected-pickables bitmap & hazard_timer
+    .ifdef BULLET_RAM_START
+    jsr bullets_reset_full      ; Clear bullet slots, HPOSM0/1, SIZEM & all M0/M1 PMG bits
+    .endif
     .ifdef ENEMY_RAM_START
     jsr enemies_reset_rng       ; Install default POKEY RANDOM handler into en_rng_vec
     .endif
@@ -258,6 +267,9 @@
     ldx zp_room_edge_hit
     jsr enemies_init
     .endif
+    .ifdef BULLET_RAM_START
+    jsr bullets_reset           ; Clear in-flight bullets on room transition
+    .endif
 
     lda zp_room_change_req
     cmp #ROOM_EDGE_RIGHT
@@ -305,6 +317,7 @@
     jsr hero_pmg_draw
     lda #0
     sta hazard_timer            ; Clear hazard cadence & stale GTIA collision latches on room entry
+    sta hazard_enemy_timer      ; Clear enemy-contact cadence on room entry
     sta HITCLR
     lda #1
     sta hazard_grace            ; Next game_update flushes partial-frame phantom latches once (game_update step 0)
@@ -342,31 +355,33 @@
     lda zp_hero_fell_out
     bne @failure
 
-    ; 1b. Enemies: movement strategies, speed accumulator, pause, anim & DLI HPOS update
-    ;     (PMG RAM writes deferred to game_vbi_deferred -> enemies_vbi_blit)
-    .ifdef ENEMY_RAM_START
-    jsr enemies_update
-    ; HOOK: enemy-hero collision / damage check (out of scope; check P0PL/P1PL or AABB here)
-    ; HOOK: hero shot / projectile vs enemy check (out of scope)
-    .endif
-
     ; 2. Pickup test: collect touched pickables, update ammo/energy, repair rect in place
     jsr pickups_update
     lda pickup_took_flag
     beq @check_hazard
     lda #1
     sta sfx_pickup_idx          ; Start pickup SFX from step 0 (restarts if already playing)
-    lda #0
-    sta hazard_timer            ; Pickup takes priority: clear stale COLPF3 latch & skip hazard
-    sta HITCLR
-    beq @run_sfx                ; Unconditional (A == 0)
 
 @check_hazard
-    ; 3. Hazard test: GTIA P0PF/P1PF bit 3 (COLPF3) + HITCLR, drain energy on cadence
+    ; 3. Unified GTIA collision check (top of VBLANK, after full frame incl. DLI bands):
+    ;    reads M0PL/M1PL (bullets vs P2/P3), P0PF/P1PF (COLPF3), and P0PL/P1PL (hero vs P2/P3),
+    ;    then issues HITCLR once.
     jsr hazard_update
 
+    ; 3a. Hero bullets: resolve M0PL/M1PL hits against alive enemies (still at rendered pos),
+    ;     check screen-edge & wall stops, advance leading edge / stage / SIZEM / HPOSM.
+    .ifdef BULLET_RAM_START
+    jsr bullets_update
+    .endif
+
+    ; 3b. Enemies: movement strategies, speed accumulator, pause, anim & DLI HPOS update
+    ;     (alive enemies only; PMG RAM writes deferred to game_vbi_deferred -> enemies_vbi_blit)
+    .ifdef ENEMY_RAM_START
+    jsr enemies_update
+    .endif
+
 @run_sfx
-    ; 3b. Sound effects: advance active shot (CH4), pickup (CH3) & step (CH2) SFX once per frame
+    ; 3c. Sound effects: advance active shot (CH4), pickup (CH3), step (CH2) & jump (CH1) SFX
     jsr sfx_update
 
 @check_energy

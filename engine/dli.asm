@@ -198,13 +198,19 @@ DLI_MODE_STYLE_EN_POST  = $03   ; Style + enemy band END or touching handover (P
 @chk_enemies
     .ifdef ENEMY_RAM_START
     lda zp_en_vbi_active        ; 3  Any active enemies in current room?
-    beq @static_exit            ; 2/3
+    beq @chk_bullets            ; 2/3
     lda #0                      ; 2  Hide P2/P3 over status bar before DLI #0
     sta HPOSP2                  ; 4
     sta HPOSP3                  ; 4
     lda zp_en_vbi_dirty         ; 3  Any enemy awaiting PMG P2/P3 blit?
-    beq @static_exit            ; 2/3
+    beq @chk_bullets            ; 2/3
     jsr enemies_vbi_blit        ; 6+ Budgeted single-line PMG erase+copy
+    .endif
+@chk_bullets
+    .ifdef BULLET_RAM_START
+    lda zp_bul_vbi_dirty        ; 3  Any bullet awaiting PMG_MISSILES RMW blit?
+    beq @static_exit            ; 2/3
+    jsr bullets_vbi_blit        ; 6+ RMW erase+draw preserving other missiles
     .endif
 @static_exit
     lda #0                      ; 2  Reset per-frame DLI index at top of VBLANK

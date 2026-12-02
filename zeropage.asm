@@ -30,6 +30,11 @@ zp_en_vbi_src       = $8F   ; Source pointer to pre-rendered sprite plane bytes 
 zp_en_vbi_tmp       = $91   ; VBI blitter scratch byte (vis_top / vis_len / old_top)
 zp_en_vbi_tmp2      = $92   ; VBI blitter scratch byte (src_off / plane flag)
 
+; --- Bullet VBI Missile Blitter ($93-$95, STATE_GAME only; VBI-safe, disjoint from main loop & enemy VBI) ---
+zp_bul_vbi_dirty    = $93   ; Non-zero while any bullet slot (M0/M1) awaits VBI PMG_MISSILES update
+zp_bul_vbi_slot     = $94   ; Current bullet slot index (0..1) in VBI pass
+zp_bul_vbi_tmp      = $95   ; VBI missile blitter scratch byte (RMW mask)
+
 ; --- PMG Text Renderer Pointers ($8E-$97, Title Screen only) ---
 zp_pmg_dst          = $8E   ; Wskaźnik docelowy w pamięci PMG (2 bajty: $8E-$8F)
 zp_pmg_src_text     = $90   ; Wskaźnik do ciągu znaków (2 bajty: $90-$91)

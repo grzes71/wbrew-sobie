@@ -160,6 +160,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"({esize} byte(s), MAX_ROOM_ENEMIES={labels.get('MAX_ROOM_ENEMIES', 0)}, "
                 f"MAX_ROOM_ENEMY_AREAS={labels.get('MAX_ROOM_ENEMY_AREAS', 0)})"
             )
+        if "BULLET_RAM_START" in labels and "BULLET_RAM_END" in labels:
+            bbase = labels["BULLET_RAM_START"]
+            bend = labels["BULLET_RAM_END"] - 1
+            bsize = labels["BULLET_RAM_END"] - bbase
+            print(
+                f"  Bullet runtime state (fixed RAM): ${bbase:04X}..${bend:04X} "
+                f"({bsize} byte(s), BULLET_MAX={labels.get('BULLET_MAX', 2)})"
+            )
     return 0
 
 

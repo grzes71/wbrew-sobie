@@ -247,24 +247,11 @@ stanów: `NORMAL ↔ NA_DRABINIE (stanie / wspinanie / schodzenie) ↔ SKOK`.
 
 ## 4. Broń i amunicja
 
-> **Stan bieżący (animacja + dźwięk strzału + zużycie amunicji):** w tym etapie
-> zaimplementowano bramkowanie strzału amunicją (`hero_ammo > 0`),
-> zużycie 1 naboju przy każdym strzale (`status_ammo_dec`), jednorazową
-> animację strzału (`HERO_STATE_SHOOTING`, zestawy `shoot-right` / `shoot-left`)
-> oraz krótki efekt dźwiękowy wystrzału na kanale POKEY CH4 (tylko przy
-> faktycznym rozpoczęciu strzału na podłożu; przy stanie amunicji 0 oraz w
-> ignorowanych stanach wciśnięcia `FIRE` pozostają całkowicie ciche i bez
-> efektu). Pocisk, jego lot oraz kolizje nie są jeszcze zaimplementowane.
+> **Stan bieżący (pociski M0/M1, kolizje i usuwanie przeciwników):** w pełni zaimplementowano strzelanie poziome na pociskach sprzętowych GTIA `M0`/`M1` (`engine/bullets.asm`), bramkowanie strzału amunicją (`hero_ammo > 0`), stanem życia bohatera i limitem 2 równoczesnych pocisków w locie, zużycie 1 naboju (`status_ammo_dec`), animację (`HERO_STATE_SHOOTING`) i dźwięk wystrzału (POKEY CH4), 3-etapowe rozszerzanie i przyspieszanie pocisku, zatrzymywanie na obiektach `blockable` i krawędziach ekranu (`0..159`), oraz detekcję trafień w przeciwników przez `M0PL`/`M1PL` (z rozstrzyganiem programowym i trwałym w obrębie pokoju usunięciem przeciwnika przez flagę `en_alive`).
 
 ### 4.1. Kierunek strzału
 
-Koval może strzelać wyłącznie w kierunku, w którym jest aktualnie
-zwrócony:
-
--   w lewo,
--   w prawo.
-
-Nie przewiduje się strzelania w górę ani w dół.
+Koval może strzelać wyłącznie poziomo w kierunku swojego aktualnego zwrotu (`zp_hero_facing`: `0 = PRAWO`, `1 = LEWO`, utrzymywanego przez animacje i ostatni ruch poziomy). Nie przewiduje się strzelania w górę ani w dół.
 
 ### 4.2. Amunicja
 
@@ -274,34 +261,24 @@ Nie przewiduje się strzelania w górę ani w dół.
 -   Licznik amunicji ma zakres od 0 do 999 (zmienna 16-bitowa `hero_ammo_lo`/`hero_ammo_hi`); na początku gry wynosi 0.
 -   Zebranie amunicji przy stanie 999 nie zwiększa zapasu.
 -   Oddanie strzału zużywa jeden nabój.
--   Przy stanie 0 Koval nie może strzelać (wciśnięcie `FIRE` na podłożu nic nie robi).
+-   Przy stanie 0, śmierci bohatera lub gdy oba sloty pocisków (`M0` i `M1`) są zajęte, wciśnięcie `FIRE` na podłożu nie uruchamia strzału.
 
-Początkowa ilość amunicji (0) jest ustalona; wielkość znajdowanych zapasów
-definiuje atrybut `amount` w `rooms.yaml`.
+Początkowa ilość amunicji (0) jest ustalona; wielkość znajdowanych zapasów definiuje atrybut `amount` w `rooms.yaml`.
 
-> *Uwaga:* wcześniejsza wersja dokumentu zakładała limit 99 (8-bitowy);
-> bieżąca implementacja (`engine/status.asm`) używa limitu 999 (16-bitowy).
+> *Uwaga:* wcześniejsza wersja dokumentu zakładała limit 99 (8-bitowy); bieżąca implementacja (`engine/status.asm`) używa limitu 999 (16-bitowy).
 
-### 4.3. Pociski
+### 4.3. Pociski (`engine/bullets.asm`, GTIA `M0` / `M1`)
 
--   W danym momencie może istnieć tylko **jeden aktywny pocisk Kovala**.
--   Kolejny strzał jest możliwy dopiero po zakończeniu ruchu poprzedniego pocisku, np. po trafieniu lub zniknięciu pocisku.
--   Pocisk porusza się poziomo w kierunku strzału.
--   Pocisk nie powinien przechodzić przez zamknięte drzwi ani ściany.
--   Pocisk nie opuszcza aktualnego pomieszczenia.
-
-Szczegółowe parametry prędkości, zasięgu i grafiki pocisku zostaną
-dobrane podczas implementacji.
-
-### 4.4. Ograniczenie liczby pocisków
-
-Ograniczenie do jednego aktywnego pocisku jest celowe. Upraszcza: -
-obsługę obiektu pocisku, - wykrywanie kolizji, - aktualizację pozycji, -
-zarządzanie stanem strzelania, - wykorzystanie pamięci i zasobów
-graficznych.
-
-Nie należy dodawać wielu jednocześnie aktywnych pocisków bez ponownej
-analizy kosztów i korzyści.
+-   W danym momencie w locie mogą znajdować się maksymalnie **dwa niezależne pociski Kovala** (`BULLET_MAX = 2`): slot 0 = `M0` (`COLPM0`), slot 1 = `M1` (`COLPM1`). Trzeci strzał jest blokowany aż do zwolnienia slotu.
+-   `GAME_PRIOR = $21` utrzymuje bit 4 wyzerowany (tryb 5. gracza wyłączony), dzięki czemu pociski zachowują kolory bohatera (`COLPM0`/`COLPM1`) i nie wywołują kolizji `COLPF3`. `GAME_DMACTL = $3E` (włączony Missile DMA) i `GAME_GRACTL = $03` (Players + Missiles).
+-   Pocisk pojawia się przy przedniej krawędzi Kovala (`BULLET_SPAWN_X_RIGHT = 8`, `BULLET_SPAWN_X_LEFT = 0`, `BULLET_SPAWN_Y_OFFSET = 7`, wysokość `BULLET_HEIGHT = 2` linie skanowania) i rośnie w 3 etapach wg przebytego dystansu (`BULLET_STAGE2_DIST = 24`, `BULLET_STAGE3_DIST = 56`):
+    -   Etap 1: szerokość 2 cc (`SIZEM %00`), prędkość `BULLET_SPEED_1 = 2` cc/klatkę;
+    -   Etap 2: szerokość 4 cc (`SIZEM %01`), prędkość `BULLET_SPEED_2 = 4` cc/klatkę;
+    -   Etap 3: szerokość 8 cc (`SIZEM %11`), prędkość `BULLET_SPEED_3 = 6` cc/klatkę.
+-   Pozycja jest śledzona przez krawędź czołową (brak przeskoku przy rozszerzaniu; `HPOSM` dla prawego = `48 + leading - width`, dla lewego = `48 + leading`).
+-   Zapisy do `PMG_MISSILES` (`$3B00..$3BFF`) odbywają się wyłącznie w VBI (`bullets_vbi_blit`) metodą RMW zachowującą bity drugiego pocisku i `M2`/`M3`; ruch poziomy aktualizuje wyłącznie `HPOSM0`/`HPOSM1` i `SIZEM`.
+-   Pocisk znika po wejściu w komórkę `blockable` (`room_block_map`, sprawdzane wszystkie przemiatanie kolumny i wiersze), po wyjściu poza `0..159` cc, po trafieniu przeciwnika lub przy zmianie pokoju / starcie / końcu gry / ekranie tytułowym.
+-   Trafienie przeciwnika wykrywa sprzętowo `M0PL`/`M1PL` (maska `BULLET_ENEMY_COL_MASK = $0C`, odczytywane w tym samym punkcie `hazard_update` co `P0PF`/`P1PF` i `P0PL`/`P1PL` przed pojedynczym `HITCLR`), a następnie rozstrzyga programowo wobec żywych przeciwników (`en_alive == 1`, najbliższy miejscu wystrzału przy wielu trafieniach). Trafiony przeciwnik zostaje oznaczony jako martwy (`en_alive = 0`), jego `HPOSP2`/`HPOSP3` i paski w `PMG_P2`/`PMG_P3` (oba dla przeciwnika 4-kolorowego) zostają wyczyszczone; martwy przeciwnik nie rusza się, nie rysuje i nie zadaje obrażeń. Stan `en_alive` resetuje się do 1 przy ponownym wejściu do pomieszczenia.
 
 ## 5. Przeciwnicy
 
@@ -366,6 +343,21 @@ prostokątnych obszarów zajmowanych przez postać, pocisk i przeciwnika.
     `HAZARD_DAMAGE = 2` co `HAZARD_TICK_FRAMES = 1` klatkę PAL (100 pkt/s,
     czyli 1 s od 100 do 0). Gdy energia osiągnie `0`, gra przechodzi do
     ekranu porażki (`STATE_GAME_OVER_FAILURE`).
+-   **Kontakt z przeciwnikiem (`P0PL` / `P1PL` bity 2..3 = `P2`/`P3`):**
+    ciągły pikselowy kontakt pikseli Kovala (`P0`/`P1`) z graczami
+    przeciwników (`P2`/`P3`, maska `HAZARD_ENEMY_COL_MASK = PL_COL_P2 |
+    PL_COL_P3 = $0C`) zmniejsza energię Kovala o `HAZARD_ENEMY_DAMAGE = 5`
+    co `HAZARD_ENEMY_TICK_FRAMES = 1` klatkę PAL przez tę samą procedurę
+    `status_energy_dec` (nasycenie na `0`, czerwone migotanie, przejście
+    do `STATE_GAME_OVER_FAILURE` przy `0`). Licznik ciągłych klatek
+    (`hazard_enemy_timer`) jest niezależny od `hazard_timer`, zeruje się
+    przy braku kontaktu, na starcie gry (`pickups_reset`) oraz przy
+    wejściu do komnaty. Jeżeli w tej samej klatce zajdzie zarówno
+    zagrożenie `COLPF3`, jak i kontakt z przeciwnikiem, oba obrażenia
+    sumują się. Wszystkie rejestry kolizji GTIA (`P0PF`/`P1PF` i
+    `P0PL`/`P1PL`) są odczytywane w jednym punkcie na początku VBLANK
+    (po wyrysowaniu całej klatki łącznie z pasmami DLI), po czym
+    następuje pojedynczy zapis `HITCLR`.
 -   **Wizualna sygnalizacja obrażeń (czerwone migotanie, bez dźwięku):**
     każde rzeczywiste zmniejszenie energii Kovala (`status_energy_dec`)
     uruchamia/przedłuża migotanie duszka na czerwono (`HERO_HURT_COLOR0 = $34`,
