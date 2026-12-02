@@ -511,3 +511,67 @@ def test_title_music_playback(emu: tuple[MPU, bytearray, dict[str, int]]) -> Non
     # All POKEY audio channels silenced
     assert all(mem[addr] == 0 for addr in audc_addrs)
 
+
+def test_gameover_antic2_centered_screen(emu: tuple[MPU, bytearray, dict[str, int]]) -> None:
+    """Verify GAME OVER screen sets ANTIC Mode 2, intro font & colors, and centered text."""
+    mpu, mem, labels = emu
+
+    for enter_label in ("GAMEOVER_FAILURE_ENTER", "GAMEOVER_SUCCESS_ENTER"):
+        # Pollute VRAM row and color/charset shadows to ensure enter resets them cleanly
+        vram = labels["SCREEN_VRAM"]
+        for i in range(40):
+            mem[vram + i] = 0xFF
+        mem[labels["COLOR1"]] = 0x00
+        mem[labels["COLOR2"]] = 0x00
+        mem[labels["COLOR4"]] = 0x00
+        mem[labels["CHBAS"]] = 0xE0
+
+        run_subroutine(mpu, labels[enter_label])
+
+        # Colors match STATE_INTRO
+        assert mem[labels["COLOR4"]] == labels["INTRO_COLBK"]
+        assert mem[labels["COLBK"]] == labels["INTRO_COLBK"]
+        assert mem[labels["COLOR2"]] == labels["INTRO_COLPF2"]
+        assert mem[labels["COLPF2"]] == labels["INTRO_COLPF2"]
+        assert mem[labels["COLOR1"]] == labels["INTRO_COLPF1"]
+        assert mem[labels["COLPF1"]] == labels["INTRO_COLPF1"]
+
+        # Font matches STATE_INTRO (title_charset_2)
+        expected_chbase = (labels["TITLE_CHARSET_2"] >> 8) & 0xFF
+        assert mem[labels["CHBAS"]] == expected_chbase
+        assert mem[labels["CHBASE"]] == expected_chbase
+
+        # Display List points to gameover_dlist (1KB-aligned, vertically centered ANTIC 2)
+        dlist = labels["GAMEOVER_DLIST"]
+        assert mem[labels["SDLSTL"]] == (dlist & 0xFF)
+        assert mem[labels["SDLSTH"]] == ((dlist >> 8) & 0xFF)
+        assert mem[labels["DLISTL"]] == (dlist & 0xFF)
+        assert mem[labels["DLISTH"]] == ((dlist >> 8) & 0xFF)
+        assert (dlist & 0xFC00) == ((dlist + labels["GAMEOVER_DLIST_LEN"] - 1) & 0xFC00)
+
+        # Verify Display List opcodes: 14x DL_BLANK8, DL_BLANK4, DL_MODE_2|DL_LMS, SCREEN_VRAM, DL_JVB
+        assert list(mem[dlist : dlist + 14]) == [labels["DL_BLANK8"]] * 14
+        assert mem[dlist + 14] == labels["DL_BLANK4"]
+        assert mem[dlist + 15] == (labels["DL_MODE_2"] | labels["DL_LMS"])
+        assert mem[dlist + 16] == (labels["SCREEN_VRAM"] & 0xFF)
+        assert mem[dlist + 17] == ((labels["SCREEN_VRAM"] >> 8) & 0xFF)
+        assert mem[dlist + 18] == labels["DL_JVB"]
+        assert mem[dlist + 19] == (dlist & 0xFF)
+        assert mem[dlist + 20] == ((dlist >> 8) & 0xFF)
+
+        # Normal playfield DMA, VBI only, PMG disabled
+        assert mem[labels["SDMCTL"]] == 0x22
+        assert mem[labels["DMACTL"]] == 0x22
+        assert mem[labels["NMIEN"]] == 0x40
+        assert mem[labels["GRACTL"]] == 0x00
+
+        # Horizontally centered "GAME OVER" in 40-column ANTIC 2 row using title_charset_2 encoding
+        space = labels["INTRO_SPACE_CODE"]
+        expected_row = [space] * 40
+        msg = "GAME OVER"
+        start_col = (40 - len(msg)) // 2
+        for idx, ch in enumerate(msg):
+            expected_row[start_col + idx] = space + (ord(ch) - 32)
+        assert list(mem[vram : vram + 40]) == expected_row
+
+

@@ -345,6 +345,6 @@ rooms:
   - name: bottom
     rows: [16, 21]
     enemies:
-    - {sprite: 1, x: 14, strategy: right-left, speed: fast, colors: [31]}
+    - {sprite: 1, x: 14, strategy: up-down, speed: fast, pause: 1, colors: [31]}
 teleports: []
 start: {room: 1, x: 1, y: 1}
