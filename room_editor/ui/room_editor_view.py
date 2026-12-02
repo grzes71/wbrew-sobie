@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -27,16 +28,30 @@ from room_editor.model.commands import (
     AddInstancesCommand,
     RemoveInstancesCommand,
     ReorderNonBlockableCommand,
+    ResizeEnemyAreaCommand,
     SetInstancesAmountCommand,
     SetRoomRowGroupsCommand,
     UndoStack,
+    UpdateEnemyCommand,
     ZOrderAction,
+)
+from room_editor.model.enemies import (
+    ENEMY_AREA_MAX_PLAYERS,
+    EnemyArea,
+    EnemySpriteDef,
+    compute_enemy_preview_geometry,
+    snap_enemy_x,
+    snap_enemy_y,
+    validate_area_resize_enemies,
+    validate_area_rows,
 )
 from room_editor.model.graph import compute_edge_passages, get_adjacent_rooms
 from room_editor.model.palette import PalPaletteTable
 from room_editor.model.project import (
+    ANTIC4_PIXEL_ASPECT_X,
     MAX_INSTANCE_AMOUNT,
     ROOM_HEIGHT,
+    ROOM_PIXEL_WIDTH,
     ROOM_WIDTH,
     GameObject,
     ObjectInstance,
@@ -49,6 +64,7 @@ from room_editor.model.tools import (
     compute_line_placements,
     compute_rect_placements,
 )
+from room_editor.ui.enemy_areas_panel import EnemyAreasPanel
 from room_editor.ui.rendering_qt import CHAR_PX_H, CHAR_PX_W, QtRenderer
 
 ToolName = Literal["stamp", "eraser", "fill", "line", "rect", "select"]
@@ -158,12 +174,21 @@ class RowGroupGutter(QWidget):
 
 
 class RoomGridCanvas(QWidget):
-    """40x24 interactive ANTIC 4 room layout canvas with tool previews and selection."""
+    """40x24 interactive ANTIC 4 room layout canvas with tool previews, enemy areas, and selection."""
 
     cursor_moved = Signal(int, int, int, str, str)  # (x, y, char_code, row_group, row_palette)
     zoom_changed = Signal(int)
     model_changed = Signal()
     selection_changed = Signal()
+    enemy_selection_changed = Signal(int, int)  # (area_idx, enemy_idx)
+
+    _AREA_BAND_COLORS = (
+        QColor(70, 195, 220),
+        QColor(235, 165, 55),
+        QColor(180, 110, 240),
+        QColor(95, 215, 130),
+        QColor(235, 100, 145),
+    )
 
     def __init__(self, renderer: QtRenderer, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -184,12 +209,32 @@ class RoomGridCanvas(QWidget):
         self._selected_indices: set[int] = set()
         self._clipboard: list[tuple[int, int, int, int]] = []  # (object_id, dx, dy, amount)
         self._frame_overrides: dict[int, int] = {}
+        self._enemy_frame_overrides: dict[int, int] = {}
+        self._selected_enemy_area: int = -1
+        self._selected_enemy_idx: int = -1
+        self._enemy_drag_mode: str | None = None
+        self._enemy_drag_area_idx: int = -1
+        self._enemy_drag_enemy_idx: int = -1
+        self._enemy_drag_preview_rows: tuple[int, int] | None = None
+        self._enemy_drag_preview_x: int | None = None
+        self._enemy_drag_preview_y: int | None = None
+        self._enemy_drag_x_offset: float = 0.0
+        self._enemy_drag_y_bottom_offset: float = 0.0
 
         self.setMouseTracking(True)
         self._update_size()
 
     def set_frame_overrides(self, overrides: Mapping[int, int] | None) -> None:
         self._frame_overrides = dict(overrides) if overrides else {}
+        self.update()
+
+    def set_enemy_frame_overrides(self, overrides: Mapping[int, int] | None) -> None:
+        self._enemy_frame_overrides = dict(overrides) if overrides else {}
+        self.update()
+
+    def set_selected_enemy_area_and_enemy(self, area_idx: int, enemy_idx: int) -> None:
+        self._selected_enemy_area = int(area_idx)
+        self._selected_enemy_idx = int(enemy_idx)
         self.update()
 
     def set_context(self, project: Project, undo_stack: UndoStack, room: Room | None) -> None:
@@ -199,6 +244,8 @@ class RoomGridCanvas(QWidget):
         if self._room is not room:
             selection_cleared = bool(self._selected_indices)
             self._selected_indices.clear()
+            self._selected_enemy_area = 0 if (room is not None and room.enemy_areas) else -1
+            self._selected_enemy_idx = -1
         self._room = room
         self.update()
         if selection_cleared:
@@ -378,6 +425,9 @@ class RoomGridCanvas(QWidget):
                 painter.setBrush(QBrush(QColor(90, 200, 255, 50)))
                 painter.drawRect(inst.x * cw, inst.y * ch, w_cells * cw, h_cells * ch)
 
+        # Enemy areas and enemy sprites (bottom-aligned to band bottom, clipped to band)
+        self._paint_enemy_areas(painter, ch)
+
         # Select marquee
         if self._tool == "select" and self._drag_start_cell and self._drag_current_cell:
             x0 = min(self._drag_start_cell[0], self._drag_current_cell[0])
@@ -405,6 +455,162 @@ class RoomGridCanvas(QWidget):
                 )
 
         painter.end()
+
+    def _paint_enemy_areas(self, painter: QPainter, ch: int) -> None:
+        if self._room is None:
+            return
+        px_scale_x = ANTIC4_PIXEL_ASPECT_X * self._zoom
+        px_scale_y = self._zoom
+        lbl_font = QFont(painter.font())
+        lbl_font.setPointSize(max(7, min(10, ch // 2)))
+        lbl_font.setBold(True)
+        painter.setFont(lbl_font)
+        fm = painter.fontMetrics()
+
+        for a_idx, area in enumerate(self._room.enemy_areas):
+            r0 = max(0, min(ROOM_HEIGHT - 1, area.first_row))
+            r1 = max(r0, min(ROOM_HEIGHT - 1, area.last_row))
+            band_top = r0 * ch
+            band_h = (r1 - r0 + 1) * ch
+            band_rect = QRect(0, band_top, self.width(), band_h)
+            base_col = self._AREA_BAND_COLORS[a_idx % len(self._AREA_BAND_COLORS)]
+            is_sel_area = a_idx == self._selected_enemy_area
+
+            fill_col = QColor(base_col.red(), base_col.green(), base_col.blue(), 55 if is_sel_area else 34)
+            painter.fillRect(band_rect, fill_col)
+
+            # Draw enemies clipped to band_rect, bottom-aligned at band bottom minus y
+            painter.save()
+            painter.setClipRect(band_rect)
+            for e_idx, enemy in enumerate(area.enemies):
+                is_dragging_this = (
+                    self._enemy_drag_mode == "enemy"
+                    and a_idx == self._enemy_drag_area_idx
+                    and e_idx == self._enemy_drag_enemy_idx
+                )
+                draw_x_clocks = (
+                    self._enemy_drag_preview_x
+                    if is_dragging_this and self._enemy_drag_preview_x is not None
+                    else enemy.x
+                )
+                draw_y_scanlines = (
+                    self._enemy_drag_preview_y
+                    if is_dragging_this and self._enemy_drag_preview_y is not None
+                    else (enemy.y if isinstance(enemy.y, int) and not isinstance(enemy.y, bool) else 0)
+                )
+                sdef = self._project.get_enemy_sprite(enemy.sprite_id)
+                if sdef is not None:
+                    geom = compute_enemy_preview_geometry(area, sdef.height, draw_y_scanlines)
+                    f_idx = self._enemy_frame_overrides.get(sdef.id, 0)
+                    qimg = self._renderer.enemy_frame_qimage(sdef, f_idx, enemy.colors)
+                    dst_rect = QRect(
+                        draw_x_clocks * px_scale_x,
+                        geom.sprite_top * px_scale_y,
+                        sdef.width * px_scale_x,
+                        sdef.height * px_scale_y,
+                    )
+                    if not qimg.isNull():
+                        painter.drawImage(dst_rect, qimg)
+                    if is_sel_area and e_idx == self._selected_enemy_idx:
+                        vis_rect = QRect(
+                            draw_x_clocks * px_scale_x,
+                            geom.visible_top * px_scale_y,
+                            sdef.width * px_scale_x,
+                            max(2, geom.visible_height * px_scale_y),
+                        )
+                        painter.setPen(QPen(QColor(255, 235, 80), 2))
+                        painter.setBrush(Qt.BrushStyle.NoBrush)
+                        painter.drawRect(vis_rect)
+                else:
+                    geom = compute_enemy_preview_geometry(area, 8, draw_y_scanlines)
+                    ph_rect = QRect(
+                        draw_x_clocks * px_scale_x,
+                        geom.sprite_top * px_scale_y,
+                        8 * px_scale_x,
+                        8 * px_scale_y,
+                    )
+                    painter.fillRect(ph_rect, QColor(220, 50, 50, 170))
+                    painter.setPen(QColor(255, 255, 255))
+                    painter.drawText(ph_rect, Qt.AlignmentFlag.AlignCenter, "?")
+            painter.restore()
+
+            # Band border + label pill
+            border_pen = QPen(base_col, 2 if is_sel_area else 1)
+            painter.setPen(border_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(band_rect.adjusted(0, 0, -1, -1))
+            if is_sel_area:
+                mid_x = self.width() // 2
+                painter.fillRect(mid_x - 14, band_top, 28, 3, base_col)
+                painter.fillRect(mid_x - 14, band_top + band_h - 3, 28, 3, base_col)
+
+            used = area.players_used(self._project.enemy_sprites)
+            pill_text = f" {area.name} ({used}/{ENEMY_AREA_MAX_PLAYERS}) "
+            pw = fm.horizontalAdvance(pill_text) + 4
+            ph = max(12, fm.height())
+            pill_rect = QRect(2, band_top + 1, pw, ph)
+            painter.fillRect(pill_rect, QColor(15, 18, 24, 195))
+            painter.setPen(base_col.lighter(130))
+            painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, pill_text)
+
+        # Edge-resize drag preview
+        if self._enemy_drag_mode in ("edge_top", "edge_bottom") and self._enemy_drag_preview_rows is not None:
+            pr0, pr1 = self._enemy_drag_preview_rows
+            ok, _ = validate_area_rows(
+                self._room.enemy_areas,
+                pr0,
+                pr1,
+                exclude_area_index=self._enemy_drag_area_idx,
+            )
+            if ok and 0 <= self._enemy_drag_area_idx < len(self._room.enemy_areas):
+                ok, _ = validate_area_resize_enemies(
+                    self._room.enemy_areas[self._enemy_drag_area_idx],
+                    pr0,
+                    pr1,
+                    self._project.enemy_sprites,
+                )
+            p_col = QColor(80, 235, 120) if ok else QColor(245, 70, 70)
+            p_rect = QRect(0, pr0 * ch, self.width() - 1, (pr1 - pr0 + 1) * ch - 1)
+            painter.setPen(QPen(p_col, 2, Qt.PenStyle.DashLine))
+            painter.setBrush(QBrush(QColor(p_col.red(), p_col.green(), p_col.blue(), 45)))
+            painter.drawRect(p_rect)
+
+    def _hit_test_enemy_edge(self, pos) -> tuple[int, str] | None:
+        if self._room is None:
+            return None
+        ch = self._cell_h()
+        tol = 5.0
+        for a_idx, area in enumerate(self._room.enemy_areas):
+            y_top = area.first_row * ch
+            y_bot = (area.last_row + 1) * ch
+            if abs(pos.y() - y_top) <= tol:
+                return a_idx, "edge_top"
+            if abs(pos.y() - y_bot) <= tol:
+                return a_idx, "edge_bottom"
+        return None
+
+    def _hit_test_enemy_sprite(self, pos) -> tuple[int, int] | None:
+        if self._room is None:
+            return None
+        px_scale_x = ANTIC4_PIXEL_ASPECT_X * self._zoom
+        px_scale_y = self._zoom
+        for a_idx, area in enumerate(self._room.enemy_areas):
+            for e_idx in range(len(area.enemies) - 1, -1, -1):
+                enemy = area.enemies[e_idx]
+                y_off = enemy.y if isinstance(enemy.y, int) and not isinstance(enemy.y, bool) else 0
+                sdef = self._project.get_enemy_sprite(enemy.sprite_id)
+                spr_w = sdef.width if sdef is not None else 8
+                spr_h = sdef.height if sdef is not None else 8
+                geom = compute_enemy_preview_geometry(area, spr_h, y_off)
+                rect = QRect(
+                    enemy.x * px_scale_x,
+                    geom.visible_top * px_scale_y,
+                    spr_w * px_scale_x,
+                    max(4, geom.visible_height * px_scale_y),
+                )
+                if rect.contains(int(pos.x()), int(pos.y())):
+                    return a_idx, e_idx
+        return None
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if self._room is None:
@@ -459,6 +665,41 @@ class RoomGridCanvas(QWidget):
                 )
                 self.model_changed.emit()
         elif self._tool in ("line", "rect", "select"):
+            if self._tool == "select":
+                edge_hit = self._hit_test_enemy_edge(event.position())
+                if edge_hit is not None:
+                    a_idx, mode = edge_hit
+                    area = self._room.enemy_areas[a_idx]
+                    self._enemy_drag_mode = mode
+                    self._enemy_drag_area_idx = a_idx
+                    self._enemy_drag_preview_rows = (area.first_row, area.last_row)
+                    self._selected_enemy_area = a_idx
+                    self._selected_enemy_idx = -1
+                    self.enemy_selection_changed.emit(a_idx, -1)
+                    self.update()
+                    return
+                enemy_hit = self._hit_test_enemy_sprite(event.position())
+                if enemy_hit is not None:
+                    a_idx, e_idx = enemy_hit
+                    area = self._room.enemy_areas[a_idx]
+                    enemy = area.enemies[e_idx]
+                    y_off = enemy.y if isinstance(enemy.y, int) and not isinstance(enemy.y, bool) else 0
+                    px_scale_x = ANTIC4_PIXEL_ASPECT_X * self._zoom
+                    px_scale_y = self._zoom
+                    self._enemy_drag_mode = "enemy"
+                    self._enemy_drag_area_idx = a_idx
+                    self._enemy_drag_enemy_idx = e_idx
+                    self._enemy_drag_preview_x = enemy.x
+                    self._enemy_drag_preview_y = y_off
+                    self._enemy_drag_x_offset = event.position().x() - enemy.x * px_scale_x
+                    self._enemy_drag_y_bottom_offset = (
+                        event.position().y() - (area.bottom_scanline - y_off) * px_scale_y
+                    )
+                    self._selected_enemy_area = a_idx
+                    self._selected_enemy_idx = e_idx
+                    self.enemy_selection_changed.emit(a_idx, e_idx)
+                    self.update()
+                    return
             self._drag_start_cell = (cx, cy)
             self._drag_current_cell = (cx, cy)
             self.update()
@@ -466,6 +707,47 @@ class RoomGridCanvas(QWidget):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._room is None:
             return
+        if self._enemy_drag_mode in ("edge_top", "edge_bottom"):
+            row = max(0, min(ROOM_HEIGHT - 1, int(event.position().y() // self._cell_h())))
+            area = self._room.enemy_areas[self._enemy_drag_area_idx]
+            if self._enemy_drag_mode == "edge_top":
+                self._enemy_drag_preview_rows = (min(row, area.last_row), area.last_row)
+            else:
+                self._enemy_drag_preview_rows = (area.first_row, max(row, area.first_row))
+            self.update()
+            return
+        if self._enemy_drag_mode == "enemy":
+            area = self._room.enemy_areas[self._enemy_drag_area_idx]
+            enemy = area.enemies[self._enemy_drag_enemy_idx]
+            sdef = self._project.get_enemy_sprite(enemy.sprite_id)
+            width = sdef.width if sdef is not None else 8
+            px_scale_x = ANTIC4_PIXEL_ASPECT_X * self._zoom
+            px_scale_y = self._zoom
+            raw_x = int(round((event.position().x() - self._enemy_drag_x_offset) / px_scale_x))
+            raw_y = int(
+                round(
+                    area.bottom_scanline
+                    - (event.position().y() - self._enemy_drag_y_bottom_offset) / px_scale_y
+                )
+            )
+            fine = bool(
+                event.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier)
+            )
+            self._enemy_drag_preview_x = snap_enemy_x(raw_x, width, snap_to_cell=not fine)
+            self._enemy_drag_preview_y = snap_enemy_y(raw_y, area.max_enemy_y, snap_to_cell=not fine)
+            self.update()
+            return
+
+        if self._tool == "select":
+            if self._hit_test_enemy_edge(event.position()) is not None:
+                self.setCursor(Qt.CursorShape.SizeVerCursor)
+            elif self._hit_test_enemy_sprite(event.position()) is not None:
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+            else:
+                self.unsetCursor()
+        else:
+            self.unsetCursor()
+
         cx, cy = self._point_to_cell(event.position())
         self._hover_cell = (cx, cy)
         if self._drag_start_cell is not None:
@@ -520,6 +802,58 @@ class RoomGridCanvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton or self._room is None:
             return
         self._last_stamp_cell = None
+        if self._enemy_drag_mode in ("edge_top", "edge_bottom"):
+            a_idx = self._enemy_drag_area_idx
+            rows = self._enemy_drag_preview_rows
+            self._enemy_drag_mode = None
+            self._enemy_drag_area_idx = -1
+            self._enemy_drag_preview_rows = None
+            if rows is not None and 0 <= a_idx < len(self._room.enemy_areas):
+                area = self._room.enemy_areas[a_idx]
+                if rows != (area.first_row, area.last_row):
+                    try:
+                        cmd = ResizeEnemyAreaCommand(
+                            self._room,
+                            a_idx,
+                            rows[0],
+                            rows[1],
+                            library=self._project.enemy_sprites,
+                        )
+                    except ValueError as exc:
+                        QMessageBox.warning(self, "Invalid Enemy Area Rows", str(exc))
+                        self.update()
+                        return
+                    self._undo_stack.push_and_execute(cmd)
+                    self._selected_enemy_area = cmd.result_index
+                    self.model_changed.emit()
+                    self.enemy_selection_changed.emit(self._selected_enemy_area, -1)
+            self.update()
+            return
+
+        if self._enemy_drag_mode == "enemy":
+            a_idx = self._enemy_drag_area_idx
+            e_idx = self._enemy_drag_enemy_idx
+            new_x = self._enemy_drag_preview_x
+            new_y = self._enemy_drag_preview_y
+            self._enemy_drag_mode = None
+            self._enemy_drag_area_idx = -1
+            self._enemy_drag_enemy_idx = -1
+            self._enemy_drag_preview_x = None
+            self._enemy_drag_preview_y = None
+            if new_x is not None and new_y is not None and 0 <= a_idx < len(self._room.enemy_areas):
+                area = self._room.enemy_areas[a_idx]
+                if 0 <= e_idx < len(area.enemies) and (
+                    area.enemies[e_idx].x != new_x or area.enemies[e_idx].y != new_y
+                ):
+                    cmd = UpdateEnemyCommand(
+                        self._project, self._room, a_idx, e_idx, x=new_x, y=new_y
+                    )
+                    if cmd.has_change:
+                        self._undo_stack.push_and_execute(cmd)
+                        self.model_changed.emit()
+            self.update()
+            return
+
         if not (self._drag_start_cell and self._drag_current_cell):
             return
 
@@ -746,6 +1080,8 @@ class RoomEditorView(QWidget):
         self._anim_counters: dict[int, int] = {}
         self._anim_frames: dict[int, int] = {}
         self._anim_passes: dict[int, int] = {}
+        self._enemy_anim_counters: dict[int, int] = {}
+        self._enemy_anim_frames: dict[int, int] = {}
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._on_anim_tick)
 
@@ -893,6 +1229,14 @@ class RoomEditorView(QWidget):
 
         root.addLayout(center, 3)
 
+        self._enemy_panel = EnemyAreasPanel(self._renderer, self._renderer.pal_table, self)
+        self._enemy_panel.model_changed.connect(self.model_changed)
+        self._enemy_panel.selection_changed.connect(
+            self._canvas.set_selected_enemy_area_and_enemy
+        )
+        self._canvas.enemy_selection_changed.connect(self._enemy_panel.select_area_enemy)
+        root.addWidget(self._enemy_panel, 1)
+
     def set_context(self, project: Project, undo_stack: UndoStack) -> None:
         self._project = project
         self._undo_stack = undo_stack
@@ -989,6 +1333,7 @@ class RoomEditorView(QWidget):
         )
         self._gutter.set_context(self._project, room)
         self._canvas.set_context(self._project, self._undo_stack, room)
+        self._enemy_panel.set_context(self._project, self._undo_stack, room)
         self._reset_anim_preview_state()
         self._sync_animate_timer()
         self._sync_preview_pal_combo()
@@ -1117,6 +1462,7 @@ class RoomEditorView(QWidget):
         )
         self._gutter.set_context(self._project, room)
         self._canvas.set_context(self._project, self._undo_stack, room)
+        self._enemy_panel.set_context(self._project, self._undo_stack, room)
         self._reset_anim_preview_state()
         self._sync_animate_timer()
         self._sync_amount_control()
@@ -1241,7 +1587,10 @@ class RoomEditorView(QWidget):
         self._anim_counters.clear()
         self._anim_frames.clear()
         self._anim_passes.clear()
+        self._enemy_anim_counters.clear()
+        self._enemy_anim_frames.clear()
         self._canvas.set_frame_overrides(None)
+        self._canvas.set_enemy_frame_overrides(None)
 
     def _active_room_anim_objects(self) -> list[GameObject]:
         if self._current_room_id is None:
@@ -1257,15 +1606,33 @@ class RoomEditorView(QWidget):
                 res.append(obj)
         return res
 
+    def _active_room_anim_enemies(self) -> list[EnemySpriteDef]:
+        if self._current_room_id is None:
+            return []
+        room = self._project.get_room(self._current_room_id)
+        if room is None:
+            return []
+        sprite_ids = sorted(
+            {enemy.sprite_id for area in room.enemy_areas for enemy in area.enemies}
+        )
+        res: list[EnemySpriteDef] = []
+        for sid in sprite_ids:
+            sdef = self._project.get_enemy_sprite(sid)
+            if sdef is not None and sdef.is_animated:
+                res.append(sdef)
+        return res
+
     def _sync_animate_timer(self) -> None:
         if not self._chk_animate.isChecked():
             self._anim_timer.stop()
             self._reset_anim_preview_state()
             return
         anim_objs = self._active_room_anim_objects()
-        if not anim_objs:
+        anim_enemies = self._active_room_anim_enemies()
+        if not anim_objs and not anim_enemies:
             self._anim_timer.stop()
             self._canvas.set_frame_overrides(None)
+            self._canvas.set_enemy_frame_overrides(None)
             return
         active_ids = {o.id for o in anim_objs}
         for stale in [oid for oid in self._anim_counters if oid not in active_ids]:
@@ -1278,6 +1645,17 @@ class RoomEditorView(QWidget):
                 self._anim_frames[obj.id] = 0
                 self._anim_passes[obj.id] = obj.initial_pass_counter()
         self._canvas.set_frame_overrides(self._anim_frames)
+
+        active_enemy_ids = {s.id for s in anim_enemies}
+        for stale in [sid for sid in self._enemy_anim_counters if sid not in active_enemy_ids]:
+            self._enemy_anim_counters.pop(stale, None)
+            self._enemy_anim_frames.pop(stale, None)
+        for sdef in anim_enemies:
+            if sdef.id not in self._enemy_anim_counters:
+                self._enemy_anim_counters[sdef.id] = sdef.frame_duration
+                self._enemy_anim_frames[sdef.id] = 0
+        self._canvas.set_enemy_frame_overrides(self._enemy_anim_frames)
+
         if not self._anim_timer.isActive():
             self._anim_timer.start(20)  # PAL 50 Hz ticks
 
@@ -1287,7 +1665,8 @@ class RoomEditorView(QWidget):
 
     def _on_anim_tick(self) -> None:
         anim_objs = self._active_room_anim_objects()
-        if not anim_objs or not self._chk_animate.isChecked():
+        anim_enemies = self._active_room_anim_enemies()
+        if (not anim_objs and not anim_enemies) or not self._chk_animate.isChecked():
             self._sync_animate_timer()
             return
         changed = False
@@ -1304,6 +1683,22 @@ class RoomEditorView(QWidget):
             self._anim_counters[obj.id] = cnt
         if changed:
             self._canvas.set_frame_overrides(self._anim_frames)
+
+        enemy_changed = False
+        for sdef in anim_enemies:
+            cur_f = self._enemy_anim_frames.get(sdef.id, 0)
+            cnt = self._enemy_anim_counters.get(sdef.id, sdef.frame_duration) - 1
+            if cnt <= 0:
+                if sdef.loop or cur_f + 1 < len(sdef.frames):
+                    next_f = (cur_f + 1) % len(sdef.frames)
+                else:
+                    next_f = cur_f
+                self._enemy_anim_frames[sdef.id] = next_f
+                cnt = sdef.frame_duration
+                enemy_changed = True
+            self._enemy_anim_counters[sdef.id] = cnt
+        if enemy_changed:
+            self._canvas.set_enemy_frame_overrides(self._enemy_anim_frames)
 
     def _set_zoom(self, zoom: int) -> None:
         self._canvas.set_zoom(zoom)

@@ -259,10 +259,21 @@ def test_room_display_list_alignment_and_uniform_style(
         run_subroutine(mpu, labels["ROOM_SETUP_DISPLAY"])
 
         expected_styles = _expected_row_styles(raw_yaml, mem, labels, room.id)
+        room_doc = next(r for r in raw_yaml["rooms"] if int(r["id"]) == room.id)
+        sorted_areas = sorted(
+            room_doc.get("enemy_areas") or [],
+            key=lambda a: (int(a["rows"][0]), int(a["rows"][1]), str(a["name"])),
+        )
+        expected_en_rows = [0xFF] * ROOM_HEIGHT
+        for a_idx, area in enumerate(sorted_areas):
+            for r_i in range(int(area["rows"][0]), int(area["rows"][1]) + 1):
+                expected_en_rows[r_i] = a_idx
+
         expected_transitions = [
             expected_styles[r + 1]
             for r in range(ROOM_HEIGHT - 1)
             if expected_styles[r + 1] != expected_styles[r]
+            or expected_en_rows[r + 1] != expected_en_rows[r]
         ]
         # DLI #0 (status line -> row 0) always restores cur_row_style[0]
         expected_dli_styles = [expected_styles[0]] + expected_transitions
@@ -282,12 +293,14 @@ def test_room_display_list_alignment_and_uniform_style(
         assert (mem[dlist_addr + 4] | (mem[dlist_addr + 5] << 8)) == status_vram_addr
         assert mem[dlist_addr + 6] == 0x00  # DL_BLANK1 separator below status line
 
-        row0_expected = 0x44 | (0x80 if expected_styles[1] != expected_styles[0] else 0x00)
+        row0_needs_dli = (expected_styles[1] != expected_styles[0]) or (expected_en_rows[1] != expected_en_rows[0])
+        row0_expected = 0x44 | (0x80 if row0_needs_dli else 0x00)
         assert mem[dlist_addr + 7] == row0_expected
         assert (mem[dlist_addr + 8] | (mem[dlist_addr + 9] << 8)) == vram_addr
 
         for r in range(1, ROOM_HEIGHT - 1):
-            expected_op = 0x04 | (0x80 if expected_styles[r + 1] != expected_styles[r] else 0x00)
+            needs_dli = (expected_styles[r + 1] != expected_styles[r]) or (expected_en_rows[r + 1] != expected_en_rows[r])
+            expected_op = 0x04 | (0x80 if needs_dli else 0x00)
             assert mem[dlist_addr + 9 + r] == expected_op, f"Row {r} DLIST byte mismatch"
 
         # Row 23 never schedules a DLI

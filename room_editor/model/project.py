@@ -6,6 +6,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from room_editor.model.enemies import (
+    EnemyArea,
+    EnemySpriteDef,
+    EnemySpriteLibrary,
+    EnemySpritesStatus,
+    sanitize_strategy_identifier,
+)
 from room_editor.model.glyphs import (
     DEFAULT_PIXEL_MAPPING,
     EMPTY_GLYPH_BYTES,
@@ -34,7 +41,7 @@ from room_editor.model.palette import (
     Palette,
 )
 
-PROJECT_VERSION = 5
+PROJECT_VERSION = 8
 ROOM_WIDTH = 40
 ROOM_HEIGHT = 24
 ANTIC4_PIXEL_ASPECT_X = 2
@@ -55,6 +62,7 @@ class Settings:
     """Global project settings."""
 
     default_palette: Palette = field(default_factory=Palette)
+    enemy_sprites_path: str = ""
 
 
 @dataclass
@@ -387,7 +395,7 @@ class RowAssignment:
 
 @dataclass
 class Room:
-    """A 40x24 ANTIC 4 room storing row (group, palette) assignments and object instances."""
+    """A 40x24 ANTIC 4 room storing row (group, palette) assignments, object instances, and enemy areas."""
 
     id: int
     name: str
@@ -396,6 +404,7 @@ class Room:
         default_factory=lambda: [RowAssignment() for _ in range(ROOM_HEIGHT)]
     )
     instances: list[ObjectInstance] = field(default_factory=list)
+    enemy_areas: list[EnemyArea] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.id = int(self.id)
@@ -411,6 +420,40 @@ class Room:
             self.row_groups = padded
         else:
             self.row_groups = coerced
+        self.enemy_areas = [
+            ea if isinstance(ea, EnemyArea) else EnemyArea(**ea)
+            for ea in self.enemy_areas
+        ]
+
+    def get_enemy_area(self, name: str) -> EnemyArea | None:
+        """Look up an EnemyArea in this room by exact name."""
+        for area in self.enemy_areas:
+            if area.name == name:
+                return area
+        return None
+
+    def next_free_enemy_area_name(self, base: str = "area") -> str:
+        """Return a unique enemy area name within this room."""
+        used = {a.name for a in self.enemy_areas}
+        if base not in used:
+            return base
+        idx = 2
+        while f"{base}_{idx}" in used:
+            idx += 1
+        return f"{base}_{idx}"
+
+    def find_free_enemy_area_row(self) -> int | None:
+        """Return the first row index in 0..ROOM_HEIGHT-1 not covered by any enemy area, or None."""
+        covered = [False] * ROOM_HEIGHT
+        for area in self.enemy_areas:
+            lo = max(0, area.first_row)
+            hi = min(ROOM_HEIGHT - 1, area.last_row)
+            for r in range(lo, hi + 1):
+                covered[r] = True
+        for r in range(ROOM_HEIGHT):
+            if not covered[r]:
+                return r
+        return None
 
     def set_all_row_groups(self, group_name: str, palette_name: str = "") -> None:
         """Assign the same (group, palette) pair to all ROOM_HEIGHT rows."""
@@ -710,13 +753,22 @@ class Project:
     version: int = PROJECT_VERSION
     settings: Settings = field(default_factory=Settings)
     tags: list[str] = field(default_factory=list)
+    strategies: list[str] = field(default_factory=list)
     object_groups: list[ObjectGroup] = field(default_factory=list)
     objects: list[GameObject] = field(default_factory=list)
     rooms: list[Room] = field(default_factory=list)
     teleports: list[Teleport] = field(default_factory=list)
     start: StartPosition | None = None
+    enemy_sprites: EnemySpriteLibrary | None = field(default=None, repr=False, compare=False)
+    enemy_sprites_status: EnemySpritesStatus = field(default="none", repr=False, compare=False)
+    enemy_sprites_error: str = field(default="", repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if self.enemy_sprites is not None:
+            self.enemy_sprites_status = "ok"
+            self.enemy_sprites_error = ""
+        elif self.enemy_sprites_status == "none" and self.settings.enemy_sprites_path:
+            self.enemy_sprites_status = "missing"
         self.resolve_row_assignments()
         self.rebuild_glyph_tables()
 
@@ -773,6 +825,7 @@ class Project:
             self.version != other.version
             or self.settings != other.settings
             or self.tags != other.tags
+            or self.strategies != other.strategies
             or self.object_groups != other.object_groups
             or self.objects != other.objects
             or self.teleports != other.teleports
@@ -789,6 +842,8 @@ class Project:
                 or ra.name != rb.name
                 or ra.pos != rb.pos
                 or ra.row_groups != rb.row_groups
+                or sorted(ra.enemy_areas, key=lambda a: (a.first_row, a.last_row, a.name))
+                != sorted(rb.enemy_areas, key=lambda a: (a.first_row, a.last_row, a.name))
             ):
                 return False
             block_a: list[ObjectInstance] = []
@@ -843,6 +898,40 @@ class Project:
         for room in self.rooms:
             if room.pos == (gx, gy):
                 return room
+        return None
+
+    def get_enemy_sprite(self, sprite_id: int) -> EnemySpriteDef | None:
+        """Look up an EnemySpriteDef by numeric ID in the loaded enemy sprite library."""
+        if self.enemy_sprites is None:
+            return None
+        return self.enemy_sprites.get(sprite_id)
+
+    def find_strategy_usage(self, strategy_name: str) -> list[tuple[int, str, str, int]]:
+        """Return [(room_id, room_name, area_name, enemy_idx), ...] referencing strategy_name."""
+        usages: list[tuple[int, str, str, int]] = []
+        for room in self.rooms:
+            for area in room.enemy_areas:
+                for idx, enemy in enumerate(area.enemies):
+                    if enemy.strategy == strategy_name:
+                        usages.append((room.id, room.name, area.name, idx))
+        return usages
+
+    def find_strategy_conflict(
+        self,
+        name: str,
+        *,
+        exclude: str | None = None,
+    ) -> str | None:
+        """Return an existing strategy name conflicting case-insensitively or by sanitized identifier."""
+        cand_low = str(name).strip().lower()
+        cand_ident = sanitize_strategy_identifier(name)
+        for existing in self.strategies:
+            if exclude is not None and existing == exclude:
+                continue
+            if existing.strip().lower() == cand_low:
+                return existing
+            if cand_ident and sanitize_strategy_identifier(existing) == cand_ident:
+                return existing
         return None
 
     def next_free_room_id(self) -> int | None:

@@ -35,11 +35,11 @@
   - `$3000..$33BF`: `SCREEN_VRAM` (`960` B, `40×24` ANTIC Mode 4).
   - `$33C0..$33FE`: `STATUS_LINE_VRAM` (`40` B, `$33C0..$33E7` ANTIC Mode 2 status bar), `hero_energy` (`$33E8`), `hero_ammo` (`$33E9..$33EA`), `status_tmp`/`status_tmp2` (`$33EB..$33EC`), `hazard_timer` (`$33ED`), `room_cur_pick_idx` (`$33EE`), `pickup_hx1..pickup_tmp` (`$33EF..$33F5`), `hazard_grace` (`$33F6`), `hero_prev_up` (`$33F7`), `game_consol_prev` (`$33F8`), `sfx_shot_idx` (`$33F9`), `sfx_pickup_idx` (`$33FA`), `sfx_step_idx` (`$33FB`), `sfx_jump_idx` (`$33FC`), `hero_hurt_timer` (`$33FD`), `hero_hurt_phase` (`$33FE`).
   - `$3440..$3499` + `$349A..`: `room_dlist` (`$3440..$3463`, `36` B), `cur_row_style` (`$3468..$347F`), `room_dli_style` (`$3480..$3497`, `24` B), `room_dli_count` (`$3498`, `1..24`), `cur_room_id` (`$3499`), `pickup_collected_bits` (`$349A..`, `PICKUP_BITMAP_CAP` B persistent collected-pickables bitmap, guarded `< $34E0`).
-  - `$34E0..`: room animation runtime state, followed immediately by local rectangle repair scratch (`rect_x..rect_buf_row`, `10` B) and `rect_repair_buf` (`RECT_REPAIR_BUF_CAP = MAX_OBJ_CELLS` B, `30` B on `rooms.yaml`, guarded `< $3700`); `$3700..$37EF`: `room_block_map` / `room_ladder_map`; `$3800..$3FFF`: 2 KB single-line PMG buffer.
+  - `$34E0..`: room animation runtime state, followed by local rectangle repair scratch (`rect_x..rect_buf_row`, `10` B) and `rect_repair_buf` (`RECT_REPAIR_BUF_CAP = MAX_OBJ_CELLS` B), followed by enemy DLI & runtime state SoA (`ENEMY_RAM_START..ENEMY_RAM_END`: `room_dli_flags`, `room_dli_en_area`, `cur_row_en_area`, `en_area_hpos2/3`, `en_area_col2/3`, `en_rng_vec`, and per-enemy state sized by `MAX_ROOM_ENEMIES` / `MAX_ROOM_ENEMY_AREAS`, guarded `< $3700`); `$3700..$37EF`: `room_block_map` / `room_ladder_map`; `$3800..$3FFF`: 2 KB single-line PMG buffer (`PMG_P0`/`PMG_P1` hero, `PMG_P2`/`PMG_P3` enemies).
 - `main.asm` includes in strictly ascending `org` order (no location-counter backtracking):
   - `$2000`: `lib/rle.asm`, `lib/pmg.asm`, `engine/input.asm`, `engine/dli.asm`, `scenes/title.asm`, title screen data (`$3400`, `$4000`).
   - `$5000`: `lib/player.asm` (POKEY music player), `gen/title_music.asm`.
-  - `$6000`: `gen/charsets.asm`, `status_font` (1 KB aligned `fonts/font.fnt`), `gen/*` data (styles, objects, rooms, teleports, animations, intro text, hero sprites), then `engine/room.asm`, `engine/anim.asm`, `engine/hero.asm`, `engine/status.asm`, `engine/pickups.asm`, `scenes/intro.asm`, `scenes/game.asm`, `scenes/gameover.asm`.
+  - `$6000`: `gen/charsets.asm`, `status_font` (1 KB aligned `fonts/font.fnt`), `gen/*` data (styles, objects, rooms, teleports, animations, intro text, hero sprites, enemies), then `engine/room.asm`, `engine/anim.asm`, `engine/hero.asm`, `engine/enemies.asm`, `engine/sfx.asm`, `engine/status.asm`, `engine/pickups.asm`, `scenes/intro.asm`, `scenes/game.asm`, `scenes/gameover.asm`.
 - Keep audio player code and song data isolated from dynamic buffers, sprite tables and graphics data.
 - `scripts/check_memory.py` is the single source of truth for segment bounds and headroom. It runs in `make all`.
 - Do not keep the whole world in RAM: load the current room only (see `MECHANIKA.md` §8.2).
@@ -53,7 +53,7 @@
 | `main.asm` | Entry point; includes all modules in ascending `org` order |
 | `hardware.asm`, `colors.asm` | Hardware equates (ANTIC/GTIA/POKEY/PIA) and color constants |
 | `zeropage.asm` | Zero-page allocations (`$80`–`$FF` only) |
-| `engine/` | `input.asm`, `dli.asm`, `room.asm` (room rendering/logic & pickup bitmap helpers), `anim.asm` (object animations), `hero.asm` (hero movement/state/sprites), `status.asm` (ANTIC 2 status bar energy/ammo), `pickups.asm` (persistent pickups & COLPF3 hazard damage) |
+| `engine/` | `input.asm`, `dli.asm`, `room.asm` (room rendering/logic & pickup bitmap helpers), `anim.asm` (object animations), `hero.asm` (hero movement/state/sprites), `enemies.asm` (enemy strategies, animation & VBI PMG P2/P3 blitter), `sfx.asm` (4-channel POKEY SFX), `status.asm` (ANTIC 2 status bar energy/ammo), `pickups.asm` (persistent pickups & COLPF3 hazard damage) |
 | `lib/` | `rle.asm` (RLE decompressor), `pmg.asm` (PMG helpers), `player.asm` (POKEY music player) |
 | `scenes/` | `title.asm`, `intro.asm`, `game.asm`, `gameover.asm` |
 | `gen/` | Generated ASM/data/`.lab`/`.lst` — **never edit by hand**; recreated by `make` |
@@ -62,7 +62,7 @@
 | `music/` | `title.dsl`, `title.arrangement.json` (music SSOT) |
 | `texts/intro.txt` | Intro text SSOT |
 | `images/`, `fonts/` | `title.png`, `castle.png`; `font.fnt` (game charset) |
-| `scripts/` | Compilers and tools: `rooms_compile.py`, `compile_hero_sprites.py`, `compile_title_screen.py`, `compile_intro.py`, `compile_music.py`, `png_to_charset.py`, `check_memory.py` |
+| `scripts/` | Compilers and tools: `rooms_compile.py`, `compile_enemies.py`, `compile_hero_sprites.py`, `compile_title_screen.py`, `compile_intro.py`, `compile_music.py`, `png_to_charset.py`, `check_memory.py` |
 | `room_editor/` | PySide6 room editor; writes `rooms.yaml` |
 | `sprite_studio/` | PySide6 sprite/animation editor; writes `sprites/project.sprite.json` |
 | `tools/` | `render_room_png.py` |

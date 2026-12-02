@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+
+from room_editor.model.enemies import EnemySpriteDef
 
 from room_editor.model.glyphs import (
     EMPTY_GLYPH_BYTES,
@@ -42,10 +44,15 @@ class QtRenderer:
             tuple[bytes, int, int, tuple[int, ...], tuple[int, ...], bool, bool],
             QImage,
         ] = {}
+        self._enemy_cache: dict[
+            tuple[int, int, tuple[int, ...], tuple[str, ...]],
+            QImage,
+        ] = {}
 
     def clear_cache(self) -> None:
         self._glyph_cache.clear()
         self._image_cache.clear()
+        self._enemy_cache.clear()
 
     @staticmethod
     def _pal_key(palette: Palette) -> tuple[int, ...]:
@@ -247,6 +254,53 @@ class QtRenderer:
         painter.end()
         return pix
 
+    def enemy_frame_qimage(
+        self,
+        sdef: EnemySpriteDef,
+        frame_idx: int,
+        colors: Sequence[int],
+    ) -> QImage:
+        """Return a (width*2) x height RGBA8888 QImage (2:1 ANTIC aspect) for an enemy frame."""
+        if not sdef.frames or sdef.width <= 0 or sdef.height <= 0:
+            return QImage()
+        idx = frame_idx % len(sdef.frames)
+        color_key = tuple(int(c) & 0xFE for c in colors)
+        key = (sdef.id, idx, color_key, sdef.frames[idx].pixels)
+        cached = self._enemy_cache.get(key)
+        if cached is not None:
+            return cached
+        rgba = sdef.render_frame_rgba_2x1(idx, colors, self.pal_table)
+        w2x = sdef.width * ANTIC4_PIXEL_ASPECT_X
+        qimg = QImage(
+            rgba, w2x, sdef.height, w2x * 4, QImage.Format.Format_RGBA8888
+        ).copy()
+        self._enemy_cache[key] = qimg
+        return qimg
+
+    def render_enemy_sprite_pixmap(
+        self,
+        sdef: EnemySpriteDef,
+        colors: Sequence[int] | None = None,
+        scale: int = 2,
+    ) -> QPixmap:
+        """Render frame 0 of an EnemySpriteDef as a scaled QPixmap for choosers/lists."""
+        use_colors = colors if colors is not None else sdef.default_colors
+        qimg = self.enemy_frame_qimage(sdef, 0, use_colors)
+        w_px = max(1, sdef.width * ANTIC4_PIXEL_ASPECT_X * scale)
+        h_px = max(1, sdef.height * scale)
+        if qimg.isNull():
+            pix = QPixmap(w_px, h_px)
+            pix.fill(QColor(140, 60, 60))
+            return pix
+        return QPixmap.fromImage(
+            qimg.scaled(
+                w_px,
+                h_px,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.FastTransformation,
+            )
+        )
+
     def render_object_pixmap(
         self,
         obj: GameObject,
@@ -306,3 +360,50 @@ class QtRenderer:
 
         painter.end()
         return pix
+
+    def enemy_frame_qimage(
+        self,
+        sdef: EnemySpriteDef,
+        frame_idx: int,
+        colors: Sequence[int],
+    ) -> QImage:
+        """Return a (width*2) x height RGBA8888 QImage (2:1 ANTIC aspect) for an enemy frame."""
+        if not sdef.frames or sdef.width <= 0 or sdef.height <= 0:
+            return QImage()
+        idx = frame_idx % len(sdef.frames)
+        color_key = tuple(int(c) & 0xFE for c in colors)
+        key = (sdef.id, idx, color_key, sdef.frames[idx].pixels)
+        cached = self._enemy_cache.get(key)
+        if cached is not None:
+            return cached
+        rgba = sdef.render_frame_rgba_2x1(idx, colors, self.pal_table)
+        w2x = sdef.width * ANTIC4_PIXEL_ASPECT_X
+        qimg = QImage(
+            rgba, w2x, sdef.height, w2x * 4, QImage.Format.Format_RGBA8888
+        ).copy()
+        self._enemy_cache[key] = qimg
+        return qimg
+
+    def render_enemy_sprite_pixmap(
+        self,
+        sdef: EnemySpriteDef,
+        colors: Sequence[int] | None = None,
+        scale: int = 2,
+    ) -> QPixmap:
+        """Render frame 0 of an EnemySpriteDef as a scaled QPixmap for choosers/lists."""
+        use_colors = colors if colors is not None else sdef.default_colors
+        qimg = self.enemy_frame_qimage(sdef, 0, use_colors)
+        w_px = max(1, sdef.width * ANTIC4_PIXEL_ASPECT_X * scale)
+        h_px = max(1, sdef.height * scale)
+        if qimg.isNull():
+            pix = QPixmap(w_px, h_px)
+            pix.fill(QColor(140, 60, 60))
+            return pix
+        return QPixmap.fromImage(
+            qimg.scaled(
+                w_px,
+                h_px,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.FastTransformation,
+            )
+        )

@@ -1,7 +1,9 @@
-version: 5
+version: 8
 settings:
   default_palette: {colbk: 0, colpf0: 40, colpf1: 202, colpf2: 148, colpf3: 15}
+  enemy_sprites: sprites/enemies.sprite.json
 tags: [ladder, energy, ammo]
+strategies: [left-right, up-down, random, right-left, down-up]
 object_groups:
 - name: castle
   image: images/castle.png
@@ -288,6 +290,11 @@ rooms:
   - {object: 11, x: 33, y: 20}
   - {object: 17, x: 13, y: 9}
   - {object: 10, x: 34, y: 11}
+  enemy_areas:
+  - name: area
+    rows: [0, 21]
+    enemies:
+    - {sprite: 2, x: 128, y: 96, strategy: random, speed: fast, colors: [79]}
 - id: 4
   name: K4
   pos: [-2, 0]
@@ -326,5 +333,18 @@ rooms:
   - {object: 26, x: 11, y: 19}
   - {object: 26, x: 9, y: 18}
   - {object: 26, x: 16, y: 4}
+  enemy_areas:
+  - name: top
+    rows: [0, 5]
+    enemies:
+    - {sprite: 1, x: 108, strategy: left-right, speed: slow, colors: [31]}
+  - name: middle
+    rows: [8, 13]
+    enemies:
+    - {sprite: 1, x: 64, strategy: left-right, colors: [31]}
+  - name: bottom
+    rows: [16, 21]
+    enemies:
+    - {sprite: 1, x: 14, strategy: right-left, speed: fast, colors: [31]}
 teleports: []
 start: {room: 1, x: 1, y: 1}

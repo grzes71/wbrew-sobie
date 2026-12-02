@@ -542,7 +542,7 @@ def test_yaml_v5_roundtrip_consistency_and_errors(tmp_path: Path) -> None:
     yfile = tmp_path / "proj.yaml"
     save_project(proj, yfile)
     doc = yaml.safe_load(yfile.read_text(encoding="utf-8"))
-    assert doc["version"] == PROJECT_VERSION == 5
+    assert doc["version"] == PROJECT_VERSION == 8
 
     anim_doc = [o for o in doc["objects"] if o["id"] == 2][0]
     assert anim_doc["animation_speed"] == 10
@@ -565,13 +565,13 @@ def test_yaml_v5_roundtrip_consistency_and_errors(tmp_path: Path) -> None:
     res_bad_fd = load_project(y_bad_fd)
     assert any(g == "g" for g, _ in res_bad_fd.glyph_table_mismatches)
 
-    # Version != 5 rejected cleanly
-    doc["version"] = 4
+    # Version != PROJECT_VERSION rejected cleanly
+    doc["version"] = 5
     with pytest.raises(UnsupportedVersionError):
         deserialize_project_from_yaml(yaml.safe_dump(doc, sort_keys=False), base_dir=tmp_path)
 
     # >16 frames rejected cleanly
-    doc["version"] = 5
+    doc["version"] = PROJECT_VERSION
     doc["objects"][1]["frames"] = [{"x": 0, "y": 0, "w": 2, "h": 1}] * 17
     with pytest.raises(ProjectIOError, match="16"):
         deserialize_project_from_yaml(yaml.safe_dump(doc, sort_keys=False), base_dir=tmp_path)

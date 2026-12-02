@@ -5,6 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from room_editor.model.enemies import (
+    ENEMY_AREA_MAX_PLAYERS,
+    MAX_ENEMY_PAUSE,
+    EnemySpeed,
+    is_valid_enemy_pause,
+    is_valid_enemy_y,
+    is_valid_strategy_name,
+    sanitize_strategy_identifier,
+)
 from room_editor.model.glyphs import (
     MAX_ANIMATION_SPEED,
     MAX_FRAME_DURATION,
@@ -24,6 +33,7 @@ from room_editor.model.project import (
     MAX_OBJECTS,
     MAX_ROOMS,
     ROOM_HEIGHT,
+    ROOM_PIXEL_WIDTH,
     ROOM_WIDTH,
     Project,
 )
@@ -69,6 +79,65 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                 target_type="project",
             )
         )
+
+    # --- Enemy sprites file & movement strategies ---
+    if project.enemy_sprites_status == "invalid":
+        issues.append(
+            ValidationIssue(
+                severity="error",
+                code="ENEMY_SPRITES_INVALID",
+                message=(
+                    f"Enemy sprites file '{project.settings.enemy_sprites_path}' is invalid: "
+                    f"{project.enemy_sprites_error or 'validation failed'}."
+                ),
+                target_type="settings",
+                target_id="enemy_sprites",
+            )
+        )
+    elif project.enemy_sprites_status == "missing":
+        issues.append(
+            ValidationIssue(
+                severity="warning",
+                code="ENEMY_SPRITES_MISSING",
+                message=(
+                    f"Enemy sprites file is missing on disk: '{project.settings.enemy_sprites_path}'."
+                ),
+                target_type="settings",
+                target_id="enemy_sprites",
+            )
+        )
+
+    valid_strategies: set[str] = set()
+    seen_strat_lower: set[str] = set()
+    seen_strat_idents: set[str] = set()
+    for strat in project.strategies:
+        if not is_valid_strategy_name(strat):
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_STRATEGY_NAME",
+                    message=f"Movement strategy '{strat}' is empty or produces no valid identifier.",
+                    target_type="settings",
+                    target_id=strat,
+                )
+            )
+            continue
+        low = strat.strip().lower()
+        ident = sanitize_strategy_identifier(strat)
+        if low in seen_strat_lower or ident in seen_strat_idents:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="DUPLICATE_STRATEGY_NAME",
+                    message=f"Duplicate movement strategy name '{strat}' (identifier '{ident}').",
+                    target_type="settings",
+                    target_id=strat,
+                )
+            )
+        else:
+            seen_strat_lower.add(low)
+            seen_strat_idents.add(ident)
+            valid_strategies.add(strat)
 
     # --- Object groups ---
     seen_group_names: set[str] = set()
@@ -543,6 +612,7 @@ def validate_project(project: Project) -> list[ValidationIssue]:
     used_object_ids: set[int] = set()
     used_group_names: set[str] = {o.group for o in project.objects if o.group in groups_by_name}
     used_palettes: set[tuple[str, str]] = set()
+    used_strategies: set[str] = set()
 
     for room in project.rooms:
         if not (1 <= room.id <= MAX_ROOMS):
@@ -847,6 +917,232 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                     )
                 )
 
+        # Enemy areas
+        seen_area_names: set[str] = set()
+        valid_row_areas = []
+        for area in room.enemy_areas:
+            safe_y = max(0, min(ROOM_HEIGHT - 1, area.first_row))
+            if not area.name.strip():
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="ENEMY_AREA_EMPTY_NAME",
+                        message=f"Room '{room.name}' (ID {room.id}) has an enemy area with an empty name.",
+                        target_type="room",
+                        target_id=room.id,
+                        y=safe_y,
+                    )
+                )
+            elif area.name in seen_area_names:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="ENEMY_AREA_DUPLICATE_NAME",
+                        message=(
+                            f"Room '{room.name}' (ID {room.id}) has duplicate enemy area name '{area.name}'."
+                        ),
+                        target_type="room",
+                        target_id=room.id,
+                        y=safe_y,
+                    )
+                )
+            else:
+                seen_area_names.add(area.name)
+
+            rows_valid = (
+                0 <= area.first_row < ROOM_HEIGHT
+                and 0 <= area.last_row < ROOM_HEIGHT
+                and area.first_row <= area.last_row
+            )
+            if not rows_valid:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="ENEMY_AREA_INVALID_ROWS",
+                        message=(
+                            f"Enemy area '{area.name}' in room '{room.name}' has invalid rows "
+                            f"[{area.first_row}..{area.last_row}] (must be 0..{ROOM_HEIGHT - 1} with first <= last)."
+                        ),
+                        target_type="room",
+                        target_id=room.id,
+                        y=safe_y,
+                    )
+                )
+            else:
+                valid_row_areas.append(area)
+
+            if not area.enemies:
+                issues.append(
+                    ValidationIssue(
+                        severity="warning",
+                        code="ENEMY_AREA_EMPTY",
+                        message=f"Enemy area '{area.name}' in room '{room.name}' has no enemies.",
+                        target_type="room",
+                        target_id=room.id,
+                        y=safe_y,
+                    )
+                )
+
+            players = area.players_used(project.enemy_sprites)
+            if players > ENEMY_AREA_MAX_PLAYERS:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="ENEMY_AREA_BUDGET_EXCEEDED",
+                        message=(
+                            f"Enemy area '{area.name}' in room '{room.name}' uses {players} hardware players "
+                            f"(maximum is {ENEMY_AREA_MAX_PLAYERS})."
+                        ),
+                        target_type="room",
+                        target_id=room.id,
+                        y=safe_y,
+                    )
+                )
+
+            for enemy in area.enemies:
+                y_bad_type_or_neg = (
+                    isinstance(enemy.y, bool) or not isinstance(enemy.y, int) or enemy.y < 0
+                )
+                if y_bad_type_or_neg or (rows_valid and not is_valid_enemy_y(enemy.y, area)):
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            code="ENEMY_Y_OUT_OF_BOUNDS",
+                            message=(
+                                f"Enemy in area '{area.name}' (room '{room.name}') has invalid y={enemy.y!r}; "
+                                f"must be an integer in 0..{area.max_enemy_y}."
+                            ),
+                            target_type="room",
+                            target_id=room.id,
+                            y=safe_y,
+                        )
+                    )
+                if not isinstance(enemy.speed, EnemySpeed) and enemy.speed not in (
+                    EnemySpeed.SLOW.value,
+                    EnemySpeed.MEDIUM.value,
+                    EnemySpeed.FAST.value,
+                ):
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            code="ENEMY_INVALID_SPEED",
+                            message=(
+                                f"Enemy in area '{area.name}' (room '{room.name}') has invalid "
+                                f"speed {enemy.speed!r} (must be slow, medium, or fast)."
+                            ),
+                            target_type="room",
+                            target_id=room.id,
+                            y=safe_y,
+                        )
+                    )
+                if enemy.pause is not None and not is_valid_enemy_pause(enemy.pause):
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            code="ENEMY_INVALID_PAUSE",
+                            message=(
+                                f"Enemy in area '{area.name}' (room '{room.name}') has invalid "
+                                f"pause {enemy.pause!r} (must be an integer in 0..{MAX_ENEMY_PAUSE})."
+                            ),
+                            target_type="room",
+                            target_id=room.id,
+                            y=safe_y,
+                        )
+                    )
+                if enemy.strategy:
+                    if enemy.strategy in valid_strategies:
+                        used_strategies.add(enemy.strategy)
+                    else:
+                        issues.append(
+                            ValidationIssue(
+                                severity="error",
+                                code="ENEMY_UNKNOWN_STRATEGY",
+                                message=(
+                                    f"Enemy in area '{area.name}' (room '{room.name}') references "
+                                    f"unknown strategy '{enemy.strategy}'."
+                                ),
+                                target_type="room",
+                                target_id=room.id,
+                                y=safe_y,
+                            )
+                        )
+
+                sdef = project.get_enemy_sprite(enemy.sprite_id)
+                if sdef is None:
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            code="ENEMY_UNKNOWN_SPRITE",
+                            message=(
+                                f"Enemy in area '{area.name}' (room '{room.name}') references "
+                                f"unknown sprite ID {enemy.sprite_id}."
+                            ),
+                            target_type="room",
+                            target_id=room.id,
+                            y=safe_y,
+                        )
+                    )
+                    if not (0 <= enemy.x < ROOM_PIXEL_WIDTH):
+                        issues.append(
+                            ValidationIssue(
+                                severity="error",
+                                code="ENEMY_X_OUT_OF_BOUNDS",
+                                message=(
+                                    f"Enemy (sprite {enemy.sprite_id}) in area '{area.name}' (room '{room.name}') "
+                                    f"has x={enemy.x} outside 0..{ROOM_PIXEL_WIDTH - 1}."
+                                ),
+                                target_type="room",
+                                target_id=room.id,
+                                y=safe_y,
+                            )
+                        )
+                else:
+                    if not (0 <= enemy.x <= sdef.max_x):
+                        issues.append(
+                            ValidationIssue(
+                                severity="error",
+                                code="ENEMY_X_OUT_OF_BOUNDS",
+                                message=(
+                                    f"Enemy '{sdef.name}' (ID {sdef.id}) in area '{area.name}' (room '{room.name}') "
+                                    f"has x={enemy.x} outside 0..{sdef.max_x}."
+                                ),
+                                target_type="room",
+                                target_id=room.id,
+                                y=safe_y,
+                            )
+                        )
+                    if len(enemy.colors) != sdef.players_used:
+                        issues.append(
+                            ValidationIssue(
+                                severity="error",
+                                code="ENEMY_INVALID_COLORS",
+                                message=(
+                                    f"Enemy '{sdef.name}' (ID {sdef.id}) in area '{area.name}' (room '{room.name}') "
+                                    f"has {len(enemy.colors)} color(s); expected {sdef.players_used}."
+                                ),
+                                target_type="room",
+                                target_id=room.id,
+                                y=safe_y,
+                            )
+                        )
+
+        sorted_areas = sorted(valid_row_areas, key=lambda a: (a.first_row, a.last_row, a.name))
+        for prev_a, cur_a in zip(sorted_areas, sorted_areas[1:]):
+            if prev_a.overlaps_rows(cur_a.first_row, cur_a.last_row):
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="ENEMY_AREA_OVERLAP",
+                        message=(
+                            f"Enemy areas '{prev_a.name}' ({prev_a.first_row}..{prev_a.last_row}) and "
+                            f"'{cur_a.name}' ({cur_a.first_row}..{cur_a.last_row}) overlap in room '{room.name}'."
+                        ),
+                        target_type="room",
+                        target_id=room.id,
+                        y=cur_a.first_row,
+                    )
+                )
+
     # --- Start position ---
     if project.start is None:
         issues.append(
@@ -994,6 +1290,18 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                         target_id=grp.name,
                     )
                 )
+
+    for strat in sorted(valid_strategies):
+        if strat not in used_strategies:
+            issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    code="UNUSED_STRATEGY",
+                    message=f"Movement strategy '{strat}' is not assigned to any enemy.",
+                    target_type="settings",
+                    target_id=strat,
+                )
+            )
 
     issues.sort(key=lambda i: 0 if i.severity == "error" else 1)
     return issues

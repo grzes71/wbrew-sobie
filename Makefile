@@ -27,15 +27,16 @@ TITLE_MUSIC_JSON    := $(GEN_DIR)/title_music.json
 TITLE_MUSIC_ASM     := $(GEN_DIR)/title_music.asm
 
 ROOMS_YAML          := rooms.yaml
-ROOMS_COMPILER      := scripts/rooms_compile.py
-ROOMS_PNGS          := $(if $(wildcard $(ROOMS_YAML)),$(shell $(PYTHON) $(ROOMS_COMPILER) --list-deps $(ROOMS_YAML)),)
+ROOMS_COMPILER      := scripts/rooms_compile.py scripts/compile_enemies.py
+ROOMS_PNGS          := $(if $(wildcard $(ROOMS_YAML)),$(shell $(PYTHON) scripts/rooms_compile.py --list-deps $(ROOMS_YAML)),)
 ROOMS_ASM_FILES     := $(GEN_DIR)/rooms_defs.asm \
                        $(GEN_DIR)/charsets.asm \
                        $(GEN_DIR)/styles.asm \
                        $(GEN_DIR)/objects.asm \
                        $(GEN_DIR)/rooms.asm \
                        $(GEN_DIR)/teleports.asm \
-                       $(GEN_DIR)/animations.asm
+                       $(GEN_DIR)/animations.asm \
+                       $(GEN_DIR)/enemies.asm
 
 INTRO_TXT           := texts/intro.txt
 INTRO_COMPILER      := scripts/compile_intro.py
@@ -47,7 +48,7 @@ HERO_ASM_FILES      := $(GEN_DIR)/hero_defs.asm \
                        $(GEN_DIR)/hero_sprites.asm
 
 ASM_SRCS        := main.asm hardware.asm colors.asm zeropage.asm \
-                   lib/rle.asm lib/pmg.asm lib/player.asm engine/input.asm engine/dli.asm engine/room.asm engine/anim.asm engine/hero.asm engine/status.asm engine/pickups.asm \
+                   lib/rle.asm lib/pmg.asm lib/player.asm engine/input.asm engine/dli.asm engine/room.asm engine/anim.asm engine/hero.asm engine/enemies.asm engine/sfx.asm engine/status.asm engine/pickups.asm \
                    scenes/title.asm scenes/intro.asm scenes/game.asm scenes/gameover.asm
 
 .PHONY: all assets data audio xex tests test check_memory run clean
@@ -74,7 +75,7 @@ $(TITLE_DATA_ASM): $(TITLE_JSON) scripts/compile_title_screen.py
 
 $(ROOMS_ASM_FILES) &: $(ROOMS_YAML) $(ROOMS_PNGS) $(ROOMS_COMPILER)
 	@$(MKDIR) $(GEN_DIR)
-	$(PYTHON) $(ROOMS_COMPILER) $(ROOMS_YAML) --out $(GEN_DIR)
+	$(PYTHON) scripts/rooms_compile.py $(ROOMS_YAML) --out $(GEN_DIR)
 
 $(INTRO_DATA_ASM): $(INTRO_TXT) $(INTRO_COMPILER)
 	@$(MKDIR) $(GEN_DIR)

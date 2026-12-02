@@ -174,7 +174,7 @@ def _build_synthetic_pickup_xex(tmp_path: Path) -> tuple[Path, Path, dict[str, A
     #  6: p_tagless (blockable, pickable, colpf3=True, tag=[]) 1x2
     #  7: hazard_obj (non-blockable, non-pickable, colpf3=True) 2x2
     doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "tags": ["ladder", "energy", "ammo"],
         "object_groups": [
             {
@@ -432,7 +432,7 @@ def test_compiler_pickables_soa_tables_and_limit_validation(tmp_path: Path) -> N
     overflow_dir.mkdir()
     _write_synthetic_png(overflow_dir / "t.png", 2, 1)
     bad_doc = {
-        "version": 5,
+        "version": 6,
         "tags": ["ammo"],
         "object_groups": [
             {
@@ -894,7 +894,7 @@ def test_animated_pickable_compile_and_py65_runtime(tmp_path: Path) -> None:
     proj_dir.mkdir()
     _write_synthetic_png(proj_dir / "t.png", 5, 1)
     doc = {
-        "version": 5,
+        "version": 6,
         "tags": ["ammo"],
         "object_groups": [
             {
@@ -1218,7 +1218,7 @@ def test_py65_rect_repair_synthetic_edge_cases_and_no_out_of_bounds_writes(tmp_p
     #  5: pick_nb_a (NB, pickable, tag=ammo) 2x2 — overlaps pick_nb_b and ladder!
     #  6: pick_nb_b (NB, pickable, tag=ammo) 1x1 — overlaps pick_nb_a, also placed at all 4 screen corners + repeat-xy
     doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "tags": ["ladder", "energy", "ammo"],
         "object_groups": [
             {

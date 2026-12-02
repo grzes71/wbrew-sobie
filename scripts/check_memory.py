@@ -151,6 +151,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"  Rect repair scratch (fixed RAM): ${rbase:04X}..${rend:04X} "
                 f"({rcap} byte(s), MAX_OBJ_CELLS={labels.get('MAX_OBJ_CELLS', rcap)})"
             )
+        if "ENEMY_RAM_START" in labels and "ENEMY_RAM_END" in labels:
+            ebase = labels["ENEMY_RAM_START"]
+            eend = labels["ENEMY_RAM_END"] - 1
+            esize = labels["ENEMY_RAM_END"] - ebase
+            print(
+                f"  Enemy runtime & DLI state (fixed RAM): ${ebase:04X}..${eend:04X} "
+                f"({esize} byte(s), MAX_ROOM_ENEMIES={labels.get('MAX_ROOM_ENEMIES', 0)}, "
+                f"MAX_ROOM_ENEMY_AREAS={labels.get('MAX_ROOM_ENEMY_AREAS', 0)})"
+            )
     return 0
 
 

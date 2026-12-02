@@ -1486,7 +1486,47 @@ col_bit_mask
     bpl @copy_mixed
 
 @build_dlist
-    ; 2. Populate room_dlist (36 bytes: $3440..$3463) & room_dli_style
+    ; 1b. Populate per-row enemy area map cur_row_en_area[0..23] ($FF = no area)
+    .ifdef ENEMY_RAM_START
+    lda #$FF
+    ldy #(ROOM_HEIGHT - 1)
+@clr_en_rows
+    sta cur_row_en_area,y
+    dey
+    bpl @clr_en_rows
+
+        .if ENEMY_AREA_COUNT > 0
+        ldx cur_room_id
+        lda room_enemy_area_count,x
+        beq @en_rows_done
+        sta zp_room_inst_cnt        ; Local area count
+        lda room_enemy_area_start,x
+        sta zp_room_inst_idx        ; Global area cursor
+        lda #0
+        sta zp_room_rep_idx         ; Local area index (0..count-1)
+@fill_en_area_loop
+        ldx zp_room_inst_idx
+        ldy earea_first_row,x
+        lda earea_last_row,x
+        sta zp_room_draw_y          ; Inclusive last_row
+        lda zp_room_rep_idx         ; Local area index
+@fill_en_row_inner
+        sta cur_row_en_area,y
+        cpy zp_room_draw_y
+        beq @fill_en_area_next
+        iny
+        bne @fill_en_row_inner
+@fill_en_area_next
+        inc zp_room_inst_idx
+        inc zp_room_rep_idx
+        lda zp_room_rep_idx
+        cmp zp_room_inst_cnt
+        bcc @fill_en_area_loop
+@en_rows_done
+        .endif
+    .endif
+
+    ; 2. Populate room_dlist (36 bytes: $3440..$3463) & merged style/enemy DLI tables
     ;    Top lines above row 0: 8 + 8 + 4 blank + 8 status + 1 blank = 29
     lda #DL_BLANK8
     sta room_dlist+0
@@ -1515,39 +1555,92 @@ col_bit_mask
     ; DLI #0 (status line -> row 0) always restores cur_row_style[0]
     lda cur_row_style+0
     sta room_dli_style+0
+    .ifdef ENEMY_RAM_START
+    lda cur_row_en_area+0
+    sta room_dli_en_area+0
+    bmi @dli0_no_en
+    lda #DLI_MODE_STYLE_EN_PRE  ; Row 0 starts an enemy band: set P2/P3 pre-WSYNC on status line 7
+    bne @dli0_store_flag        ; Unconditional (non-zero)
+@dli0_no_en
+    lda #DLI_MODE_STYLE_ONLY
+@dli0_store_flag
+    sta room_dli_flags+0
+    .endif
     ldy #1                      ; Y = number of scheduled DLIs (starts at 1)
 
-    ; Row 0 instruction (offset 7): DL_MODE_4 | DL_LMS [| DL_DLI]
-    lda cur_row_style+0
-    cmp cur_row_style+1
-    beq @row0_no_dli
-    lda cur_row_style+1
-    sta room_dli_style,y
-    iny
-    lda #(DL_MODE_4 | DL_LMS | DL_DLI)
-    bne @row0_store             ; Unconditional (non-zero)
-@row0_no_dli
-    lda #(DL_MODE_4 | DL_LMS)
-@row0_store
-    sta room_dlist+7
-
-    ; Rows 1..22 (offsets 10..31 = room_dlist + 9 + X)
-    ldx #1
+    ; Rows 0..22: schedule DLI on row X whenever style[X+1] != style[X] OR en_area[X+1] != en_area[X]
+    ldx #0
 @dl_row_loop
+    lda #0
+    sta zp_room_obj_nb          ; Bit 0 = style changed, Bit 1 = enemy area changed
     lda cur_row_style,x
     cmp cur_row_style+1,x
+    beq @chk_en_change
+    inc zp_room_obj_nb          ; Bit 0 = 1 (style changed)
+@chk_en_change
+    .ifdef ENEMY_RAM_START
+    lda cur_row_en_area,x
+    cmp cur_row_en_area+1,x
+    beq @decide_row_dli
+    lda zp_room_obj_nb
+    ora #$02                    ; Bit 1 = 1 (enemy band changed)
+    sta zp_room_obj_nb
+    .endif
+@decide_row_dli
+    lda zp_room_obj_nb
     beq @row_no_dli
+
+    ; Record merged DLI transition entry Y for next row (X+1)
     lda cur_row_style+1,x
     sta room_dli_style,y
+    .ifdef ENEMY_RAM_START
+    lda cur_row_en_area+1,x
+    sta room_dli_en_area,y
+    lda zp_room_obj_nb
+    cmp #$01
+    beq @flag_style_only
+    cmp #$02
+    beq @flag_en_only
+    ; Both style AND enemy band changed: PRE if leaving gap ($FF -> area), else POST
+    lda cur_row_en_area,x
+    bpl @flag_style_en_post     ; Previous row had an enemy band -> must write P2/P3 post-WSYNC
+    lda #DLI_MODE_STYLE_EN_PRE
+    bne @store_dli_flag         ; Unconditional
+@flag_style_only
+    lda #DLI_MODE_STYLE_ONLY
+    beq @store_dli_flag         ; Unconditional
+@flag_en_only
+    lda #DLI_MODE_ENEMY_ONLY
+    bne @store_dli_flag         ; Unconditional
+@flag_style_en_post
+    lda #DLI_MODE_STYLE_EN_POST
+@store_dli_flag
+    sta room_dli_flags,y
+    .endif
     iny
+    cpx #0
+    bne @row_dli_mid
+    lda #(DL_MODE_4 | DL_LMS | DL_DLI)
+    sta room_dlist+7
+    bne @row_next               ; Unconditional
+@row_dli_mid
     lda #(DL_MODE_4 | DL_DLI)
-    bne @row_store              ; Unconditional (non-zero)
-@row_no_dli
-    lda #DL_MODE_4
-@row_store
     sta room_dlist+9,x
+    bne @row_next               ; Unconditional
+
+@row_no_dli
+    cpx #0
+    bne @row_plain_mid
+    lda #(DL_MODE_4 | DL_LMS)
+    sta room_dlist+7
+    bne @row_next               ; Unconditional
+@row_plain_mid
+    lda #DL_MODE_4
+    sta room_dlist+9,x
+
+@row_next
     inx
-    cpx #ROOM_HEIGHT-1          ; 23
+    cpx #(ROOM_HEIGHT - 1)      ; 23
     bcc @dl_row_loop
 
     ; Row 23 (offset 32): final row never schedules a DLI

@@ -14,12 +14,23 @@ zp_trig_prev        = $86   ; Poprzedni stan przycisku FIRE
 zp_fire_pressed     = $87   ; Flaga nowego wciśnięcia FIRE w bieżącej klatce (0/1)
 zp_title_timer      = $88   ; Licznik animacji na ekranie tytułowym (miganie napisu)
 
-; --- RLE Decompressor Pointers ($89-$8D) ---
+; --- RLE Decompressor Pointers ($89-$8D, Title Screen only) ---
 zp_rle_src          = $89   ; Wskaźnik źródłowy RLE (2 bajty: $89-$8A)
 zp_rle_dst          = $8B   ; Wskaźnik docelowy RLE (2 bajty: $8B-$8C)
 zp_rle_cnt          = $8D   ; Licznik bajtów przebiegu RLE (1 bajt)
 
-; --- PMG Text Renderer Pointers ($8E-$96) ---
+; --- Enemy VBI PMG Blitter ($89-$92, STATE_GAME only; VBI-safe, disjoint from main loop) ---
+zp_en_vbi_active    = $89   ; Non-zero while current room has active enemies for VBI blit
+zp_en_vbi_dirty     = $8A   ; Non-zero while any enemy awaits VBI PMG redraw
+zp_en_vbi_idx       = $8B   ; Current local enemy index in VBI blit pass
+zp_en_vbi_rem       = $8C   ; Remaining enemies to inspect in VBI pass
+zp_en_vbi_cursor    = $8D   ; Round-robin start index for VBI cycle-budget fairness
+zp_en_vbi_budget    = $8E   ; Remaining scanline copy budget in current VBI tick
+zp_en_vbi_src       = $8F   ; Source pointer to pre-rendered sprite plane bytes (2 bytes: $8F-$90)
+zp_en_vbi_tmp       = $91   ; VBI blitter scratch byte (vis_top / vis_len / old_top)
+zp_en_vbi_tmp2      = $92   ; VBI blitter scratch byte (src_off / plane flag)
+
+; --- PMG Text Renderer Pointers ($8E-$97, Title Screen only) ---
 zp_pmg_dst          = $8E   ; Wskaźnik docelowy w pamięci PMG (2 bajty: $8E-$8F)
 zp_pmg_src_text     = $90   ; Wskaźnik do ciągu znaków (2 bajty: $90-$91)
 zp_pmg_char_ptr     = $92   ; Wskaźnik do definicji znaku w foncie (2 bajty: $92-$93)
@@ -74,7 +85,7 @@ zp_room_blk_row     = $CD   ; Offset wiersza w room_block_map (zp_room_draw_y * 
 zp_room_col_save    = $CE   ; Zapisany indeks kolumny podczas aktualizacji bitów
 zp_hero_walk_sub    = $CF   ; Grounded walk sub-step countdown (0 = move on next walk frame)
 
-; --- Intro Screen Typewriter State ($D0-$D9) ---
+; --- Intro Screen Typewriter State ($D0-$D9, STATE_INTRO only) ---
 zp_intro_src        = $D0   ; Wskaźnik źródłowy wiersza intro_screen_data (2 bajty: $D0-$D1)
 zp_intro_dst        = $D2   ; Wskaźnik docelowy wiersza w SCREEN_VRAM (2 bajty: $D2-$D3)
 zp_intro_row        = $D4   ; Bieżący wiersz efektu maszyny do pisania (0..INTRO_LINES)
@@ -83,6 +94,18 @@ zp_intro_timer      = $D6   ; Licznik klatek opóźnienia kolejnego znaku
 zp_intro_sfx_timer  = $D7   ; Licznik czasu zanikania kliku POKEY (0..2 klatki)
 zp_intro_done       = $D8   ; Flaga zakończenia pisania tekstu (0=pisze, 1=cały tekst)
 zp_intro_wait_rel   = $D9   ; Flaga oczekiwania na puszczenie FIRE po pominięciu intro (0/1)
+
+; --- Enemy Main-Loop Update Scratch ($D0-$D9, STATE_GAME only; disjoint from VBI) ---
+zp_en_idx           = $D0   ; Current local enemy index (0..en_room_count-1)
+zp_en_gidx          = $D1   ; Current global enemy index (0..ENEMY_COUNT-1)
+zp_en_spr           = $D2   ; Current enemy sprite ID (1..ENEMY_SPRITE_MAX_ID)
+zp_en_tmp           = $D3   ; Enemy logic scratch byte (cand_x / row_top / valid count)
+zp_en_tmp2          = $D4   ; Enemy logic scratch byte (cand_y / row_bot)
+zp_en_tmp3          = $D5   ; Enemy logic scratch byte (col_left / cur_col / pause)
+zp_en_tmp4          = $D6   ; Enemy logic scratch byte (col_right / retry cnt)
+zp_en_step_cnt      = $D7   ; Integer pixel steps remaining for current frame (0..2)
+zp_en_moved         = $D8   ; Non-zero if enemy moved at least 1 px this frame
+zp_en_mask          = $D9   ; Valid-direction bitmask for random strategy (bits 0..3)
 
 ; --- Hero Engine Pointers & Draw Tracking ($DA-$DF) ---
 zp_hero_fall_idx    = $DA   ; Index into hero_fall_steps table

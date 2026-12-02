@@ -261,7 +261,7 @@ def _build_synthetic_hero_env(
         objects.extend(extra_objects)
 
     doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",

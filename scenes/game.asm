@@ -13,6 +13,8 @@
     sta DMACTL
     sta zp_anim_active
     sta zp_anim_pending
+    sta zp_en_vbi_active
+    sta zp_en_vbi_dirty
     rts
 .endp
 
@@ -58,10 +60,15 @@
 .proc game_leave
     sta zp_next_state
     jsr sfx_stop
+    .ifdef ENEMY_RAM_START
+    jsr enemies_disable
+    .endif
     jsr hero_pmg_disable
     lda #$00
     sta zp_anim_active
     sta zp_anim_pending
+    sta zp_en_vbi_active
+    sta zp_en_vbi_dirty
     sta NMIEN
     lda #<XITVBV
     sta VVBLKD
@@ -96,15 +103,22 @@
     sta GRAFP3
     sta GRAFM
     jsr pickups_reset           ; Clear persistent collected-pickables bitmap & hazard_timer
+    .ifdef ENEMY_RAM_START
+    jsr enemies_reset_rng       ; Install default POKEY RANDOM handler into en_rng_vec
+    .endif
 
     ; 3. Render START_ROOM into SCREEN_VRAM ($3000), build Display List,
-    ;    init animations, place Hero at (START_X, START_Y), and init status bar
+    ;    init animations, init enemies, place Hero at (START_X, START_Y), and init status bar
     ldx #START_ROOM
     jsr room_draw
     ldx #START_ROOM
     jsr room_setup_display
     ldx #START_ROOM
     jsr room_anim_init
+    .ifdef ENEMY_RAM_START
+    ldx #START_ROOM
+    jsr enemies_init
+    .endif
     ldx #START_X
     ldy #START_Y
     jsr hero_init
@@ -240,6 +254,10 @@
     jsr room_setup_display
     ldx zp_room_edge_hit
     jsr room_anim_init
+    .ifdef ENEMY_RAM_START
+    ldx zp_room_edge_hit
+    jsr enemies_init
+    .endif
 
     lda zp_room_change_req
     cmp #ROOM_EDGE_RIGHT
@@ -323,6 +341,14 @@
     jsr hero_update
     lda zp_hero_fell_out
     bne @failure
+
+    ; 1b. Enemies: movement strategies, speed accumulator, pause, anim & DLI HPOS update
+    ;     (PMG RAM writes deferred to game_vbi_deferred -> enemies_vbi_blit)
+    .ifdef ENEMY_RAM_START
+    jsr enemies_update
+    ; HOOK: enemy-hero collision / damage check (out of scope; check P0PL/P1PL or AABB here)
+    ; HOOK: hero shot / projectile vs enemy check (out of scope)
+    .endif
 
     ; 2. Pickup test: collect touched pickables, update ammo/energy, repair rect in place
     jsr pickups_update

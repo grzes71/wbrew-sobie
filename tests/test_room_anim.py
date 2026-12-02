@@ -247,7 +247,7 @@ def test_py65_minimal_copies_both_forms_sharing_constant_and_wrap(tmp_path: Path
     tiles[(11, 0)] = _pat(2)
 
     doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -454,7 +454,7 @@ def test_py65_budget_deferral_both_forms_and_split_pool(tmp_path: Path) -> None:
             tiles[(18 + k, dy)] = row[dy]
 
     doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -569,7 +569,7 @@ def test_py65_per_frame_durations_uniform_mixed_extreme_budget_and_reentry(tmp_p
         tiles[(i, 2)] = f3_1[i]
 
     doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -745,7 +745,7 @@ def test_py65_wide_duration_table_lookup(tmp_path: Path) -> None:
         )
         placed.append({"object": i + 1, "x": i, "y": 0})
     doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -830,7 +830,7 @@ def test_py65_frame_groups_example_positions_repeats_durations_and_both_forms(
         tiles[(4 + i, 8)] = p
 
     doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -1064,7 +1064,7 @@ def test_py65_frame_groups_loopback_deferral_and_two_object_speeds(tmp_path: Pat
     tiles[(1, 17)] = peer_pats[1]
 
     doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",

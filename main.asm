@@ -135,10 +135,56 @@ rect_buf_row            = ANIM_RAM_END + 9  ; 1 B: current row offset inside rec
 rect_repair_buf         = ANIM_RAM_END + 10 ; RECT_REPAIR_BUF_CAP B: composed cell values
 RECT_REPAIR_RAM_END     = rect_repair_buf + RECT_REPAIR_BUF_CAP
 
+; --- Enemy DLI Tables & Per-Room Runtime State SoA (RECT_REPAIR_RAM_END+, below room_block_map=$3700) ---
+    .if MAX_ROOM_ENEMY_AREAS > 0
+ENEMY_AREA_CAP          = MAX_ROOM_ENEMY_AREAS
+    .else
+ENEMY_AREA_CAP          = 1
+    .endif
+    .if MAX_ROOM_ENEMIES > 0
+ENEMY_STATE_CAP         = MAX_ROOM_ENEMIES
+    .else
+ENEMY_STATE_CAP         = 1
+    .endif
+
+ENEMY_RAM_START         = RECT_REPAIR_RAM_END
+room_dli_flags          = ENEMY_RAM_START                         ; 24 B: DLI_MODE_* per DLI transition
+room_dli_en_area        = room_dli_flags + ROOM_HEIGHT            ; 24 B: local enemy area index (0..N-1) or $FF
+cur_row_en_area         = room_dli_en_area + ROOM_HEIGHT          ; 24 B: per-row local enemy area index or $FF
+en_area_hpos2           = cur_row_en_area + ROOM_HEIGHT           ; ENEMY_AREA_CAP B: live HPOSP2 per area
+en_area_hpos3           = en_area_hpos2 + ENEMY_AREA_CAP          ; ENEMY_AREA_CAP B: live HPOSP3 per area
+en_area_col2            = en_area_hpos3 + ENEMY_AREA_CAP          ; ENEMY_AREA_CAP B: COLPM2 per area
+en_area_col3            = en_area_col2 + ENEMY_AREA_CAP           ; ENEMY_AREA_CAP B: COLPM3 per area
+en_room_count           = en_area_col3 + ENEMY_AREA_CAP           ; 1 B: active enemies in current room
+en_area_count           = en_room_count + 1                       ; 1 B: active enemy areas in current room
+en_rng_vec              = en_area_count + 1                       ; 2 B: injectable RNG routine address (default en_rng_pokey)
+en_valid_dirs           = en_rng_vec + 2                          ; 4 B: scratch list of valid directions for random strategy
+en_gidx                 = en_valid_dirs + 4                       ; ENEMY_STATE_CAP B: global enemy index
+en_sprite               = en_gidx + ENEMY_STATE_CAP               ; ENEMY_STATE_CAP B: sprite ID
+en_larea                = en_sprite + ENEMY_STATE_CAP             ; ENEMY_STATE_CAP B: local area index
+en_slot                 = en_larea + ENEMY_STATE_CAP              ; ENEMY_STATE_CAP B: 0=P2, 1=P3, 2=P2+P3 (4c)
+en_x                    = en_slot + ENEMY_STATE_CAP               ; ENEMY_STATE_CAP B: current X (0..152 cc)
+en_y                    = en_x + ENEMY_STATE_CAP                  ; ENEMY_STATE_CAP B: current Y above band bottom (scanlines)
+en_sub                  = en_y + ENEMY_STATE_CAP                  ; ENEMY_STATE_CAP B: 8.8 fixed-point fractional accumulator
+en_band_top             = en_sub + ENEMY_STATE_CAP                ; ENEMY_STATE_CAP B: band top in PF scanlines
+en_clip_top             = en_band_top + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: visible top in PF scanlines (band_top or +1 guard)
+en_band_bot             = en_clip_top + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: band bottom exclusive in PF scanlines
+en_max_y                = en_band_bot + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: max(0, band_h - sprite_h)
+en_dir                  = en_max_y + ENEMY_STATE_CAP              ; ENEMY_STATE_CAP B: current direction (ENEMY_DIR_*)
+en_phase                = en_dir + ENEMY_STATE_CAP                ; ENEMY_STATE_CAP B: alternating phase toggle (0/1)
+en_pause_sec            = en_phase + ENEMY_STATE_CAP              ; ENEMY_STATE_CAP B: remaining pause seconds (0=active)
+en_pause_tick           = en_pause_sec + ENEMY_STATE_CAP          ; ENEMY_STATE_CAP B: remaining ticks in current pause second (1..50)
+en_anim_frame           = en_pause_tick + ENEMY_STATE_CAP         ; ENEMY_STATE_CAP B: current animation frame index
+en_anim_timer           = en_anim_frame + ENEMY_STATE_CAP         ; ENEMY_STATE_CAP B: ticks until next animation frame
+en_dirty                = en_anim_timer + ENEMY_STATE_CAP         ; ENEMY_STATE_CAP B: non-zero when VBI PMG redraw needed
+en_draw_top             = en_dirty + ENEMY_STATE_CAP              ; ENEMY_STATE_CAP B: last drawn clipped PMG Y top
+en_draw_len             = en_draw_top + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: last drawn clipped PMG line count
+ENEMY_RAM_END           = en_draw_len + ENEMY_STATE_CAP
+
 room_block_map          = $3700                             ; 120 B ($3700..$3777): 40x24 cell blocking bitmap
 room_ladder_map         = $3778                             ; 120 B ($3778..$37EF): 40x24 cell ladder bitmap
-    .if RECT_REPAIR_RAM_END > room_block_map
-        .error "Animation + rect repair RAM overflows into room_block_map ($3700)!"
+    .if ENEMY_RAM_END > room_block_map
+        .error "Animation + rect repair + enemy RAM overflows into room_block_map ($3700)!"
     .endif
 
 PMG_BASE                = $3800     ; 2 KB PMG single-line buffer ($3800..$3FFF)
@@ -190,6 +236,8 @@ PMG_P3                  = PMG_BASE + $700 ; Player 3 buffer ($3F00..$3FFF)
     lda #0
     sta zp_anim_active
     sta zp_anim_pending
+    sta zp_en_vbi_active
+    sta zp_en_vbi_dirty
     lda #STATE_NONE
     sta zp_current_state
     lda #STATE_TITLE_SCREEN
@@ -305,9 +353,11 @@ status_font
     icl 'gen/animations.asm'
     icl 'gen/intro_text.asm'
     icl 'gen/hero_sprites.asm'
+    icl 'gen/enemies.asm'
     icl 'engine/room.asm'
     icl 'engine/anim.asm'
     icl 'engine/hero.asm'
+    icl 'engine/enemies.asm'
     icl 'engine/sfx.asm'
     icl 'engine/status.asm'
     icl 'engine/pickups.asm'

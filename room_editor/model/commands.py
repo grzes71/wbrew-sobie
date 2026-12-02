@@ -7,6 +7,22 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from typing import Literal
 
+from room_editor.model.enemies import (
+    ENEMY_AREA_MAX_PLAYERS,
+    MAX_ENEMY_PAUSE,
+    EnemyArea,
+    EnemyPlacement,
+    EnemySpeed,
+    EnemySpriteLibrary,
+    EnemySpritesStatus,
+    check_area_enemy_budget,
+    is_valid_enemy_pause,
+    is_valid_enemy_y,
+    is_valid_strategy_name,
+    validate_area_resize_enemies,
+    validate_area_rows,
+    validate_new_enemy_area,
+)
 from room_editor.model.glyphs import (
     MAX_ANIMATION_SPEED,
     MAX_FRAME_DURATION,
@@ -16,9 +32,10 @@ from room_editor.model.glyphs import (
     IndexedImage,
     StampRegion,
 )
-from room_editor.model.palette import NamedPalette, Palette
+from room_editor.model.palette import NamedPalette, Palette, clamp_atari_color
 from room_editor.model.project import (
     MAX_INSTANCE_AMOUNT,
+    ROOM_PIXEL_WIDTH,
     GameObject,
     ImageStatus,
     ObjectGroup,
@@ -1419,3 +1436,497 @@ class UpdateDefaultPaletteCommand(Command):
 
     def undo(self) -> None:
         self._project.settings.default_palette = self._old_palette.copy()
+
+
+# ---------------------------------------------------------------------------
+# Strategy, Enemy Sprites, Enemy Area & Enemy Placement commands
+# ---------------------------------------------------------------------------
+
+
+class AddStrategyCommand(Command):
+    """Add a movement strategy to the global project list."""
+
+    def __init__(self, project: Project, strategy: str) -> None:
+        strat = str(strategy).strip()
+        if not is_valid_strategy_name(strat):
+            raise ValueError(f"Invalid strategy name {strategy!r}.")
+        conflict = project.find_strategy_conflict(strat)
+        if conflict is not None:
+            raise ValueError(f"Strategy '{strat}' conflicts with existing strategy '{conflict}'.")
+        self.description = f"Add strategy '{strat}'"
+        self._project = project
+        self._strategy = strat
+
+    def execute(self) -> None:
+        if self._strategy not in self._project.strategies:
+            self._project.strategies.append(self._strategy)
+
+    def undo(self) -> None:
+        if self._strategy in self._project.strategies:
+            self._project.strategies.remove(self._strategy)
+
+
+class RenameStrategyCommand(Command):
+    """Rename a global movement strategy and update all enemy references."""
+
+    def __init__(self, project: Project, old_name: str, new_name: str) -> None:
+        new_clean = str(new_name).strip()
+        if not is_valid_strategy_name(new_clean):
+            raise ValueError(f"Invalid strategy name {new_name!r}.")
+        conflict = project.find_strategy_conflict(new_clean, exclude=old_name)
+        if conflict is not None:
+            raise ValueError(f"Strategy '{new_clean}' conflicts with existing strategy '{conflict}'.")
+        self.description = f"Rename strategy '{old_name}' -> '{new_clean}'"
+        self._project = project
+        self._old_name = old_name
+        self._new_name = new_clean
+        self._old_strategies = list(project.strategies)
+        self._old_enemy_strategies: list[tuple[int, int, int, str]] = []
+
+    def execute(self) -> None:
+        self._old_strategies = list(self._project.strategies)
+        self._old_enemy_strategies = []
+        self._project.strategies = [
+            self._new_name if s == self._old_name else s for s in self._project.strategies
+        ]
+        for r_idx, room in enumerate(self._project.rooms):
+            for a_idx, area in enumerate(room.enemy_areas):
+                for e_idx, enemy in enumerate(area.enemies):
+                    if enemy.strategy == self._old_name:
+                        self._old_enemy_strategies.append((r_idx, a_idx, e_idx, enemy.strategy))
+                        enemy.strategy = self._new_name
+
+    def undo(self) -> None:
+        self._project.strategies = list(self._old_strategies)
+        for r_idx, a_idx, e_idx, old_strat in self._old_enemy_strategies:
+            self._project.rooms[r_idx].enemy_areas[a_idx].enemies[e_idx].strategy = old_strat
+
+
+class DeleteStrategyCommand(Command):
+    """Delete a global movement strategy and clear references on affected enemies."""
+
+    def __init__(self, project: Project, strategy: str) -> None:
+        self.description = f"Delete strategy '{strategy}'"
+        self._project = project
+        self._strategy = strategy
+        self._old_strategies = list(project.strategies)
+        self._old_enemy_strategies: list[tuple[int, int, int, str]] = []
+
+    def execute(self) -> None:
+        self._old_strategies = list(self._project.strategies)
+        self._old_enemy_strategies = []
+        self._project.strategies = [s for s in self._project.strategies if s != self._strategy]
+        for r_idx, room in enumerate(self._project.rooms):
+            for a_idx, area in enumerate(room.enemy_areas):
+                for e_idx, enemy in enumerate(area.enemies):
+                    if enemy.strategy == self._strategy:
+                        self._old_enemy_strategies.append((r_idx, a_idx, e_idx, enemy.strategy))
+                        enemy.strategy = ""
+
+    def undo(self) -> None:
+        self._project.strategies = list(self._old_strategies)
+        for r_idx, a_idx, e_idx, old_strat in self._old_enemy_strategies:
+            self._project.rooms[r_idx].enemy_areas[a_idx].enemies[e_idx].strategy = old_strat
+
+
+class SetEnemySpritesCommand(Command):
+    """Undoably change the linked enemy sprites file path and runtime library."""
+
+    def __init__(
+        self,
+        project: Project,
+        path: str,
+        library: EnemySpriteLibrary | None,
+        status: EnemySpritesStatus,
+        error: str = "",
+    ) -> None:
+        self.description = "Update enemy sprites file"
+        self._project = project
+        self._old_path = project.settings.enemy_sprites_path
+        self._old_lib = project.enemy_sprites
+        self._old_status = project.enemy_sprites_status
+        self._old_error = project.enemy_sprites_error
+        self._new_path = str(path)
+        self._new_lib = library
+        self._new_status = status
+        self._new_error = str(error)
+
+    def execute(self) -> None:
+        self._project.settings.enemy_sprites_path = self._new_path
+        self._project.enemy_sprites = self._new_lib
+        self._project.enemy_sprites_status = self._new_status
+        self._project.enemy_sprites_error = self._new_error
+
+    def undo(self) -> None:
+        self._project.settings.enemy_sprites_path = self._old_path
+        self._project.enemy_sprites = self._old_lib
+        self._project.enemy_sprites_status = self._old_status
+        self._project.enemy_sprites_error = self._old_error
+
+
+class AddEnemyAreaCommand(Command):
+    """Add a new non-overlapping EnemyArea to a room."""
+
+    def __init__(self, room: Room, area: EnemyArea) -> None:
+        res = validate_new_enemy_area(room, area.name, area.first_row, area.last_row)
+        if not res.valid:
+            raise ValueError(res.message)
+        self.description = f"Add enemy area '{res.name}'"
+        self._room = room
+        self._area = EnemyArea(
+            name=res.name,
+            first_row=res.first_row,
+            last_row=res.last_row,
+            enemies=[e.copy() for e in area.enemies],
+        )
+        self._old_areas = [a.copy() for a in room.enemy_areas]
+        self.result_index: int = 0
+
+    def execute(self) -> None:
+        new_list = [a.copy() for a in self._old_areas]
+        added = self._area.copy()
+        new_list.append(added)
+        new_list.sort(key=lambda a: (a.first_row, a.last_row, a.name))
+        self._room.enemy_areas = new_list
+        self.result_index = next(i for i, a in enumerate(new_list) if a.name == added.name)
+
+    def undo(self) -> None:
+        self._room.enemy_areas = [a.copy() for a in self._old_areas]
+
+
+class RenameEnemyAreaCommand(Command):
+    """Rename an EnemyArea within a room."""
+
+    def __init__(self, room: Room, area_index: int, new_name: str) -> None:
+        if not (0 <= area_index < len(room.enemy_areas)):
+            raise ValueError(f"Enemy area index out of range: {area_index}.")
+        clean = str(new_name).strip()
+        if not clean:
+            raise ValueError("Enemy area name cannot be empty.")
+        for idx, other in enumerate(room.enemy_areas):
+            if idx != area_index and other.name == clean:
+                raise ValueError(f"Enemy area '{clean}' already exists in room '{room.name}'.")
+        self.description = f"Rename enemy area '{room.enemy_areas[area_index].name}' -> '{clean}'"
+        self._room = room
+        self._index = area_index
+        self._old_name = room.enemy_areas[area_index].name
+        self._new_name = clean
+
+    def execute(self) -> None:
+        self._room.enemy_areas[self._index].name = self._new_name
+
+    def undo(self) -> None:
+        self._room.enemy_areas[self._index].name = self._old_name
+
+
+class DuplicateEnemyAreaCommand(Command):
+    """Duplicate an EnemyArea onto a free row range inside the same room."""
+
+    def __init__(
+        self,
+        room: Room,
+        area_index: int,
+        new_name: str,
+        first_row: int,
+        last_row: int,
+    ) -> None:
+        if not (0 <= area_index < len(room.enemy_areas)):
+            raise ValueError(f"Enemy area index out of range: {area_index}.")
+        clean = str(new_name).strip()
+        if not clean:
+            raise ValueError("Enemy area name cannot be empty.")
+        if any(a.name == clean for a in room.enemy_areas):
+            raise ValueError(f"Enemy area '{clean}' already exists in room '{room.name}'.")
+        ok, err = validate_area_rows(room.enemy_areas, first_row, last_row)
+        if not ok:
+            raise ValueError(err)
+        src = room.enemy_areas[area_index]
+        self.description = f"Duplicate enemy area '{src.name}' as '{clean}'"
+        self._room = room
+        self._old_areas = [a.copy() for a in room.enemy_areas]
+        self._dup = EnemyArea(
+            name=clean,
+            first_row=first_row,
+            last_row=last_row,
+            enemies=[e.copy() for e in src.enemies],
+        )
+        self.result_index: int = 0
+
+    def execute(self) -> None:
+        new_list = [a.copy() for a in self._old_areas]
+        dup = self._dup.copy()
+        new_list.append(dup)
+        new_list.sort(key=lambda a: (a.first_row, a.last_row, a.name))
+        self._room.enemy_areas = new_list
+        self.result_index = next(i for i, a in enumerate(new_list) if a.name == dup.name)
+
+    def undo(self) -> None:
+        self._room.enemy_areas = [a.copy() for a in self._old_areas]
+
+
+class DeleteEnemyAreaCommand(Command):
+    """Delete an EnemyArea from a room."""
+
+    def __init__(self, room: Room, area_index: int) -> None:
+        if not (0 <= area_index < len(room.enemy_areas)):
+            raise ValueError(f"Enemy area index out of range: {area_index}.")
+        self.description = f"Delete enemy area '{room.enemy_areas[area_index].name}'"
+        self._room = room
+        self._index = area_index
+        self._old_areas = [a.copy() for a in room.enemy_areas]
+
+    def execute(self) -> None:
+        new_list = [a.copy() for a in self._old_areas]
+        new_list.pop(self._index)
+        self._room.enemy_areas = new_list
+
+    def undo(self) -> None:
+        self._room.enemy_areas = [a.copy() for a in self._old_areas]
+
+
+class ResizeEnemyAreaCommand(Command):
+    """Update first_row..last_row of an EnemyArea while enforcing non-overlap, 0..23 bounds, and enemy Y limits."""
+
+    def __init__(
+        self,
+        room: Room,
+        area_index: int,
+        first_row: int,
+        last_row: int,
+        *,
+        library: EnemySpriteLibrary | None = None,
+    ) -> None:
+        if not (0 <= area_index < len(room.enemy_areas)):
+            raise ValueError(f"Enemy area index out of range: {area_index}.")
+        ok, err = validate_area_rows(
+            room.enemy_areas,
+            first_row,
+            last_row,
+            exclude_area_index=area_index,
+        )
+        if not ok:
+            raise ValueError(err)
+        ok_y, err_y = validate_area_resize_enemies(
+            room.enemy_areas[area_index],
+            first_row,
+            last_row,
+            library,
+        )
+        if not ok_y:
+            raise ValueError(err_y)
+        self.description = f"Resize enemy area '{room.enemy_areas[area_index].name}'"
+        self._room = room
+        self._area_name = room.enemy_areas[area_index].name
+        self._old_areas = [a.copy() for a in room.enemy_areas]
+        self._index = area_index
+        self._new_first = int(first_row)
+        self._new_last = int(last_row)
+        self.result_index: int = area_index
+
+    def execute(self) -> None:
+        new_list = [a.copy() for a in self._old_areas]
+        target = new_list[self._index]
+        target.first_row = self._new_first
+        target.last_row = self._new_last
+        new_list.sort(key=lambda a: (a.first_row, a.last_row, a.name))
+        self._room.enemy_areas = new_list
+        self.result_index = next(i for i, a in enumerate(new_list) if a.name == self._area_name)
+
+    def undo(self) -> None:
+        self._room.enemy_areas = [a.copy() for a in self._old_areas]
+
+
+_UNSET = object()
+
+
+def _coerce_enemy_speed(speed: EnemySpeed | str) -> EnemySpeed:
+    if isinstance(speed, EnemySpeed):
+        return speed
+    if isinstance(speed, str) and speed in (
+        EnemySpeed.SLOW.value,
+        EnemySpeed.MEDIUM.value,
+        EnemySpeed.FAST.value,
+    ):
+        return EnemySpeed(speed)
+    raise ValueError(f"Invalid enemy speed {speed!r} (expected 'slow', 'medium', or 'fast').")
+
+
+class AddEnemyCommand(Command):
+    """Append an EnemyPlacement to an EnemyArea while enforcing the 2-player hardware budget."""
+
+    def __init__(
+        self,
+        project: Project,
+        room: Room,
+        area_index: int,
+        enemy: EnemyPlacement,
+    ) -> None:
+        if not (0 <= area_index < len(room.enemy_areas)):
+            raise ValueError(f"Enemy area index out of range: {area_index}.")
+        _coerce_enemy_speed(enemy.speed)
+        if enemy.pause is not None and not is_valid_enemy_pause(enemy.pause):
+            raise ValueError(
+                f"Enemy pause ({enemy.pause!r}) must be an integer in 0..{MAX_ENEMY_PAUSE}."
+            )
+        area = room.enemy_areas[area_index]
+        if not is_valid_enemy_y(enemy.y, area):
+            raise ValueError(
+                f"Enemy Y ({enemy.y!r}) must be an integer in 0..{area.max_enemy_y} "
+                f"for area '{area.name}' ({area.height_scanlines} scanlines)."
+            )
+        sdef = project.get_enemy_sprite(enemy.sprite_id)
+        if sdef is not None:
+            ok, _used, err = check_area_enemy_budget(area, project.enemy_sprites, add_sprite=sdef)
+            if not ok:
+                raise ValueError(err)
+            if not (0 <= enemy.x <= sdef.max_x):
+                raise ValueError(f"Enemy X ({enemy.x}) must be in 0..{sdef.max_x}.")
+        else:
+            needed = 2 if len(enemy.colors) >= 2 else 1
+            cur_used = area.players_used(project.enemy_sprites)
+            if cur_used + needed > ENEMY_AREA_MAX_PLAYERS:
+                raise ValueError(
+                    f"Enemy area '{area.name}' would use {cur_used + needed}/{ENEMY_AREA_MAX_PLAYERS} players."
+                )
+            if not (0 <= enemy.x < ROOM_PIXEL_WIDTH):
+                raise ValueError(f"Enemy X ({enemy.x}) must be in 0..{ROOM_PIXEL_WIDTH - 1}.")
+        self.description = f"Add enemy to '{area.name}'"
+        self._room = room
+        self._area_index = area_index
+        self._enemy = enemy.copy()
+        self._old_enemies = [e.copy() for e in area.enemies]
+
+    def execute(self) -> None:
+        area = self._room.enemy_areas[self._area_index]
+        area.enemies = [e.copy() for e in self._old_enemies] + [self._enemy.copy()]
+
+    def undo(self) -> None:
+        area = self._room.enemy_areas[self._area_index]
+        area.enemies = [e.copy() for e in self._old_enemies]
+
+
+class RemoveEnemyCommand(Command):
+    """Remove an EnemyPlacement from an EnemyArea."""
+
+    def __init__(self, room: Room, area_index: int, enemy_index: int) -> None:
+        if not (0 <= area_index < len(room.enemy_areas)):
+            raise ValueError(f"Enemy area index out of range: {area_index}.")
+        area = room.enemy_areas[area_index]
+        if not (0 <= enemy_index < len(area.enemies)):
+            raise ValueError(f"Enemy index out of range: {enemy_index}.")
+        self.description = f"Remove enemy from '{area.name}'"
+        self._room = room
+        self._area_index = area_index
+        self._enemy_index = enemy_index
+        self._old_enemies = [e.copy() for e in area.enemies]
+
+    def execute(self) -> None:
+        area = self._room.enemy_areas[self._area_index]
+        updated = [e.copy() for e in self._old_enemies]
+        updated.pop(self._enemy_index)
+        area.enemies = updated
+
+    def undo(self) -> None:
+        area = self._room.enemy_areas[self._area_index]
+        area.enemies = [e.copy() for e in self._old_enemies]
+
+
+class ReorderEnemyCommand(Command):
+    """Move an EnemyPlacement within an area's ordered enemy list (preserves player slots)."""
+
+    def __init__(self, room: Room, area_index: int, from_index: int, to_index: int) -> None:
+        if not (0 <= area_index < len(room.enemy_areas)):
+            raise ValueError(f"Enemy area index out of range: {area_index}.")
+        area = room.enemy_areas[area_index]
+        if not (0 <= from_index < len(area.enemies)) or not (0 <= to_index < len(area.enemies)):
+            raise ValueError("Enemy reorder index out of range.")
+        self.description = f"Reorder enemy in '{area.name}'"
+        self._room = room
+        self._area_index = area_index
+        self._old_enemies = [e.copy() for e in area.enemies]
+        updated = [e.copy() for e in area.enemies]
+        moved = updated.pop(from_index)
+        updated.insert(to_index, moved)
+        self._new_enemies = updated
+        self.has_change = from_index != to_index
+
+    def execute(self) -> None:
+        self._room.enemy_areas[self._area_index].enemies = [e.copy() for e in self._new_enemies]
+
+    def undo(self) -> None:
+        self._room.enemy_areas[self._area_index].enemies = [e.copy() for e in self._old_enemies]
+
+
+class UpdateEnemyCommand(Command):
+    """Update an EnemyPlacement's sprite, x position, strategy, speed, pause, or colors."""
+
+    def __init__(
+        self,
+        project: Project,
+        room: Room,
+        area_index: int,
+        enemy_index: int,
+        *,
+        sprite_id: int | None = None,
+        x: int | None = None,
+        y: int | None = None,
+        strategy: str | None = None,
+        speed: EnemySpeed | str | None = None,
+        pause: int | None | object = _UNSET,
+        colors: Sequence[int] | None = None,
+    ) -> None:
+        if not (0 <= area_index < len(room.enemy_areas)):
+            raise ValueError(f"Enemy area index out of range: {area_index}.")
+        area = room.enemy_areas[area_index]
+        if not (0 <= enemy_index < len(area.enemies)):
+            raise ValueError(f"Enemy index out of range: {enemy_index}.")
+        old_enemy = area.enemies[enemy_index]
+        new_enemy = old_enemy.copy()
+        if sprite_id is not None:
+            new_enemy.sprite_id = int(sprite_id)
+        if x is not None:
+            new_enemy.x = int(x)
+        if y is not None:
+            if not is_valid_enemy_y(y, area):
+                raise ValueError(
+                    f"Enemy Y ({y!r}) must be an integer in 0..{area.max_enemy_y} "
+                    f"for area '{area.name}' ({area.height_scanlines} scanlines)."
+                )
+            new_enemy.y = int(y)
+        if strategy is not None:
+            new_enemy.strategy = str(strategy)
+        if speed is not None:
+            new_enemy.speed = _coerce_enemy_speed(speed)
+        if pause is not _UNSET:
+            if pause is not None and not is_valid_enemy_pause(pause):
+                raise ValueError(
+                    f"Enemy pause ({pause!r}) must be an integer in 0..{MAX_ENEMY_PAUSE}."
+                )
+            new_enemy.pause = int(pause) if pause is not None else None
+        if colors is not None:
+            new_enemy.colors = [clamp_atari_color(c) for c in colors]
+
+        sdef = project.get_enemy_sprite(new_enemy.sprite_id)
+        if sprite_id is not None and sdef is not None:
+            ok, _used, err = check_area_enemy_budget(
+                area, project.enemy_sprites, add_sprite=sdef, replace_index=enemy_index
+            )
+            if not ok:
+                raise ValueError(err)
+        max_x = sdef.max_x if sdef is not None else (ROOM_PIXEL_WIDTH - 1)
+        if not (0 <= new_enemy.x <= max_x):
+            raise ValueError(f"Enemy X ({new_enemy.x}) must be in 0..{max_x}.")
+
+        self.description = f"Update enemy in '{area.name}'"
+        self._room = room
+        self._area_index = area_index
+        self._enemy_index = enemy_index
+        self._old_enemy = old_enemy.copy()
+        self._new_enemy = new_enemy.copy()
+        self.has_change = self._old_enemy != self._new_enemy
+
+    def execute(self) -> None:
+        self._room.enemy_areas[self._area_index].enemies[self._enemy_index] = self._new_enemy.copy()
+
+    def undo(self) -> None:
+        self._room.enemy_areas[self._area_index].enemies[self._enemy_index] = self._old_enemy.copy()

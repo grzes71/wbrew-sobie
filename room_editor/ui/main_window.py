@@ -18,6 +18,12 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
+from room_editor.io.enemy_sprites import (
+    EnemySpritesLoadError,
+    detect_default_enemy_sprites_path,
+    load_enemy_sprites,
+    resolve_enemy_sprites_path,
+)
 from room_editor.io.png import PngLoadError, load_png, to_relative_posix_path
 from room_editor.io.yaml_io import ProjectIOError, load_project, save_project
 from room_editor.model.commands import UndoStack, ZOrderAction
@@ -54,8 +60,24 @@ class MainWindow(QMainWindow):
         self._setup_shortcuts()
         self._setup_statusbar()
 
+        self._init_default_enemy_sprites(self.project, Path.cwd())
         self._bind_context()
         self._update_window_title()
+
+    @staticmethod
+    def _init_default_enemy_sprites(project: Project, base_dir: Path) -> None:
+        rel = detect_default_enemy_sprites_path(base_dir)
+        if not rel:
+            return
+        project.settings.enemy_sprites_path = rel
+        try:
+            project.enemy_sprites = load_enemy_sprites(resolve_enemy_sprites_path(rel, base_dir))
+            project.enemy_sprites_status = "ok"
+            project.enemy_sprites_error = ""
+        except EnemySpritesLoadError as exc:
+            project.enemy_sprites = None
+            project.enemy_sprites_status = "invalid"
+            project.enemy_sprites_error = str(exc)
 
     def _setup_ui(self) -> None:
         self.tabs = QTabWidget(self)
@@ -77,6 +99,7 @@ class MainWindow(QMainWindow):
         )
 
         self.settings_view = SettingsView(self.pal_table, self)
+        self.settings_view.set_project_file_provider(lambda: self.project_path)
         self.settings_view.model_changed.connect(self._on_model_changed)
 
         self.tabs.addTab(self.canvas_view, "Room Canvas")
@@ -167,6 +190,10 @@ class MainWindow(QMainWindow):
         act_validate.setShortcut(QKeySequence("F7"))
         act_validate.triggered.connect(self.action_validate)
         proj_menu.addAction(act_validate)
+
+        act_reload_enemies = QAction("&Reload Enemy Sprites", self)
+        act_reload_enemies.triggered.connect(self.settings_view.reload_enemy_sprites)
+        proj_menu.addAction(act_reload_enemies)
 
     def _setup_shortcuts(self) -> None:
         # Single-key shortcuts for grid and tools (ignored when typing in text/spin controls)
@@ -322,6 +349,7 @@ class MainWindow(QMainWindow):
             return
         self.project = Project()
         self.project_path = None
+        self._init_default_enemy_sprites(self.project, Path.cwd())
         self.undo_stack.clear()
         self.renderer.clear_cache()
         self._bind_context()
@@ -369,6 +397,22 @@ class MainWindow(QMainWindow):
                 "Glyph Tables Regenerated",
                 "Stored glyph tables in the YAML did not match the PNG images and were recomputed:\n\n"
                 + "\n".join(lines),
+            )
+
+        if result.invalid_enemy_sprites is not None:
+            ep, err = result.invalid_enemy_sprites
+            QMessageBox.warning(
+                self,
+                "Invalid Enemy Sprites File",
+                f"Enemy sprites file '{ep}' is invalid:\n{err}\n\n"
+                "Enemy placements have been kept and marked as errors.",
+            )
+        elif result.missing_enemy_sprites:
+            QMessageBox.warning(
+                self,
+                "Missing Enemy Sprites File",
+                f"Enemy sprites file could not be found:\n{result.missing_enemy_sprites}\n\n"
+                "Enemy placements have been kept; fix the link in Settings.",
             )
 
         self._bind_context()
@@ -489,6 +533,8 @@ class MainWindow(QMainWindow):
             if isinstance(issue.target_id, int) and issue.target_type == "start":
                 self.canvas_view.select_room(issue.target_id)
             self.tabs.setCurrentWidget(self.canvas_view)
+        elif issue.target_type == "settings":
+            self.tabs.setCurrentWidget(self.settings_view)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._confirm_discard_changes():

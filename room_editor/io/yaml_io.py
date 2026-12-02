@@ -1,4 +1,4 @@
-"""Deterministic YAML v5 project serialization and deserialization."""
+"""Deterministic YAML v8 project serialization and deserialization (loads v6, v7, and v8)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,12 @@ from typing import Any
 
 import yaml
 
+from room_editor.io.enemy_sprites import (
+    EnemySpritesLoadError,
+    EnemySpritesMissingError,
+    load_enemy_sprites,
+    resolve_enemy_sprites_path,
+)
 from room_editor.io.png import (
     PngLoadError,
     PngMissingError,
@@ -19,6 +25,14 @@ from room_editor.model.compression import (
     CompressedPlacement,
     compress_room_instances,
     decompress_placements,
+)
+from room_editor.model.enemies import (
+    MAX_ENEMY_PAUSE,
+    EnemyArea,
+    EnemyPlacement,
+    EnemySpeed,
+    EnemySpriteLibrary,
+    EnemySpritesStatus,
 )
 from room_editor.model.glyphs import (
     DEFAULT_PIXEL_MAPPING,
@@ -56,14 +70,19 @@ class UnsupportedVersionError(ProjectIOError):
     """Raised when a project file specifies an unsupported version."""
 
 
+SUPPORTED_PROJECT_VERSIONS: tuple[int, ...] = (6, 7, PROJECT_VERSION)
+
+
 @dataclass
 class ProjectLoadResult:
-    """Loaded Project along with missing/invalid image references and derived-data mismatches."""
+    """Loaded Project along with missing/invalid image/sprite references and derived-data mismatches."""
 
     project: Project
     missing_images: list[tuple[str, str]] = field(default_factory=list)
     invalid_images: list[tuple[str, str, str]] = field(default_factory=list)
     glyph_table_mismatches: list[tuple[str, str]] = field(default_factory=list)
+    missing_enemy_sprites: str = ""
+    invalid_enemy_sprites: tuple[str, str] | None = None
 
 
 class _FlowMap(dict):
@@ -205,15 +224,46 @@ def _project_to_yaml_dict(project: Project) -> dict[str, Any]:
         compressed = compress_room_instances(room, objects_by_id)
         placed_list = [_compress_entry_to_yaml(entry) for entry in compressed]
 
-        rooms_list.append(
-            {
-                "id": room.id,
-                "name": room.name,
-                "pos": _FlowList([room.pos[0], room.pos[1]]),
-                "row_groups": row_groups_val,
-                "placed": placed_list,
-            }
-        )
+        room_dict: dict[str, Any] = {
+            "id": room.id,
+            "name": room.name,
+            "pos": _FlowList([room.pos[0], room.pos[1]]),
+            "row_groups": row_groups_val,
+            "placed": placed_list,
+        }
+        if room.enemy_areas:
+            areas_list: list[dict[str, Any]] = []
+            for area in sorted(room.enemy_areas, key=lambda a: (a.first_row, a.last_row, a.name)):
+                enemies_list = []
+                for enemy in area.enemies:
+                    e_dict: dict[str, Any] = {
+                        "sprite": int(enemy.sprite_id),
+                        "x": int(enemy.x),
+                    }
+                    if enemy.y != 0:
+                        e_dict["y"] = int(enemy.y)
+                    if enemy.strategy:
+                        e_dict["strategy"] = str(enemy.strategy)
+                    speed_val = (
+                        enemy.speed.value
+                        if isinstance(enemy.speed, EnemySpeed)
+                        else str(enemy.speed)
+                    )
+                    if speed_val != EnemySpeed.MEDIUM.value:
+                        e_dict["speed"] = speed_val
+                    if enemy.pause is not None:
+                        e_dict["pause"] = int(enemy.pause)
+                    e_dict["colors"] = _FlowList([int(c) for c in enemy.colors])
+                    enemies_list.append(_FlowMap(e_dict))
+                areas_list.append(
+                    {
+                        "name": area.name,
+                        "rows": _FlowList([int(area.first_row), int(area.last_row)]),
+                        "enemies": enemies_list if enemies_list else _FlowList([]),
+                    }
+                )
+            room_dict["enemy_areas"] = areas_list
+        rooms_list.append(room_dict)
 
     teleports_list = [
         _FlowMap(
@@ -235,22 +285,29 @@ def _project_to_yaml_dict(project: Project) -> dict[str, Any]:
             }
         )
 
-    return {
-        "version": int(project.version),
-        "settings": {
-            "default_palette": _FlowMap(project.settings.default_palette.to_dict()),
-        },
-        "tags": _FlowList(list(project.tags)),
-        "object_groups": groups_list,
-        "objects": objects_list,
-        "rooms": rooms_list,
-        "teleports": teleports_list,
-        "start": start_val,
+    settings_dict: dict[str, Any] = {
+        "default_palette": _FlowMap(project.settings.default_palette.to_dict()),
     }
+    if project.settings.enemy_sprites_path:
+        settings_dict["enemy_sprites"] = project.settings.enemy_sprites_path
+
+    root_dict: dict[str, Any] = {
+        "version": int(project.version),
+        "settings": settings_dict,
+        "tags": _FlowList(list(project.tags)),
+    }
+    if project.strategies:
+        root_dict["strategies"] = _FlowList(list(project.strategies))
+    root_dict["object_groups"] = groups_list
+    root_dict["objects"] = objects_list
+    root_dict["rooms"] = rooms_list
+    root_dict["teleports"] = teleports_list
+    root_dict["start"] = start_val
+    return root_dict
 
 
 def serialize_project_to_yaml(project: Project) -> str:
-    """Serialize a Project to deterministic YAML v4 text, regenerating glyph tables."""
+    """Serialize a Project to deterministic YAML v6 text, regenerating glyph tables."""
     payload = _project_to_yaml_dict(project)
     return yaml.dump(
         payload,
@@ -263,7 +320,7 @@ def serialize_project_to_yaml(project: Project) -> str:
 
 
 def save_project(project: Project, path: Path) -> None:
-    """Save a Project to a .yaml file, normalizing any absolute image paths to relative."""
+    """Save a Project to a .yaml file, normalizing any absolute image/sprite paths to relative."""
     for grp in project.object_groups:
         if grp.image_path:
             ip = Path(grp.image_path)
@@ -271,6 +328,13 @@ def save_project(project: Project, path: Path) -> None:
                 grp.image_path = to_relative_posix_path(ip, path)
             else:
                 grp.image_path = ip.as_posix()
+
+    if project.settings.enemy_sprites_path:
+        ep = Path(project.settings.enemy_sprites_path)
+        if ep.is_absolute():
+            project.settings.enemy_sprites_path = to_relative_posix_path(ep, path)
+        else:
+            project.settings.enemy_sprites_path = ep.as_posix()
 
     yaml_text = serialize_project_to_yaml(project)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -399,17 +463,57 @@ def deserialize_project_from_yaml(
     if "version" not in raw:
         raise UnsupportedVersionError("Project file is missing required 'version' field.")
     version = raw["version"]
-    if isinstance(version, bool) or not isinstance(version, int) or version != PROJECT_VERSION:
+    if isinstance(version, bool) or not isinstance(version, int) or version not in SUPPORTED_PROJECT_VERSIONS:
+        supported_str = ", ".join(str(v) for v in SUPPORTED_PROJECT_VERSIONS)
         raise UnsupportedVersionError(
-            f"Unsupported project version {version!r}; only version {PROJECT_VERSION} is supported."
+            f"Unsupported project version {version!r}; supported versions: {supported_str}."
         )
 
     settings_raw = raw.get("settings") or {}
+    if not isinstance(settings_raw, dict):
+        raise ProjectIOError("'settings' must be a mapping.")
+    enemy_sprites_raw = settings_raw.get("enemy_sprites")
+    enemy_sprites_path = ""
+    if enemy_sprites_raw is not None:
+        if not isinstance(enemy_sprites_raw, str):
+            raise ProjectIOError("'settings.enemy_sprites' must be a string path.")
+        enemy_sprites_path = enemy_sprites_raw
     settings = Settings(
-        default_palette=Palette.from_dict(settings_raw.get("default_palette"))
+        default_palette=Palette.from_dict(settings_raw.get("default_palette")),
+        enemy_sprites_path=enemy_sprites_path,
     )
 
+    enemy_sprites_lib: EnemySpriteLibrary | None = None
+    enemy_sprites_status: EnemySpritesStatus = "none"
+    enemy_sprites_error = ""
+    missing_enemy_sprites = ""
+    invalid_enemy_sprites: tuple[str, str] | None = None
+    if enemy_sprites_path:
+        if base_dir is not None:
+            resolved_es = resolve_enemy_sprites_path(enemy_sprites_path, base_dir)
+            try:
+                enemy_sprites_lib = load_enemy_sprites(resolved_es)
+                enemy_sprites_status = "ok"
+            except EnemySpritesMissingError:
+                enemy_sprites_status = "missing"
+                missing_enemy_sprites = enemy_sprites_path
+            except EnemySpritesLoadError as exc:
+                enemy_sprites_status = "invalid"
+                enemy_sprites_error = str(exc)
+                invalid_enemy_sprites = (enemy_sprites_path, str(exc))
+        else:
+            enemy_sprites_status = "missing"
+            missing_enemy_sprites = enemy_sprites_path
+
     tags = [str(t) for t in (raw.get("tags") or [])]
+
+    raw_strategies = raw.get("strategies")
+    if raw_strategies is None:
+        strategies: list[str] = []
+    elif isinstance(raw_strategies, list):
+        strategies = [str(s) for s in raw_strategies]
+    else:
+        raise ProjectIOError("'strategies' must be a list.")
 
     object_groups: list[ObjectGroup] = []
     missing_images: list[tuple[str, str]] = []
@@ -625,6 +729,116 @@ def deserialize_project_from_yaml(
             )
 
         instances = decompress_placements(compressed_entries, objects_by_id)
+
+        enemy_areas: list[EnemyArea] = []
+        raw_areas = room_raw.get("enemy_areas")
+        if raw_areas is not None:
+            if not isinstance(raw_areas, list):
+                raise ProjectIOError(f"Room '{room_raw.get('name', '')}' 'enemy_areas' must be a list.")
+            for a_idx, a_raw in enumerate(raw_areas):
+                if not isinstance(a_raw, dict):
+                    raise ProjectIOError(f"enemy_areas[{a_idx}] must be a mapping.")
+                if "name" not in a_raw or not isinstance(a_raw.get("name"), str):
+                    raise ProjectIOError(f"enemy_areas[{a_idx}] is missing string 'name'.")
+                rows_raw = a_raw.get("rows")
+                if not isinstance(rows_raw, list) or len(rows_raw) != 2:
+                    raise ProjectIOError(f"enemy_areas[{a_idx}].rows must be a 2-element list.")
+                first_row = _parse_int(rows_raw[0], f"enemy_areas[{a_idx}].rows[0]")
+                last_row = _parse_int(rows_raw[1], f"enemy_areas[{a_idx}].rows[1]")
+
+                enemies_raw = a_raw.get("enemies")
+                if enemies_raw is None:
+                    enemies_raw = []
+                elif not isinstance(enemies_raw, list):
+                    raise ProjectIOError(f"enemy_areas[{a_idx}].enemies must be a list.")
+                parsed_enemies: list[EnemyPlacement] = []
+                for e_idx, e_raw in enumerate(enemies_raw):
+                    if not isinstance(e_raw, dict):
+                        raise ProjectIOError(f"enemy_areas[{a_idx}].enemies[{e_idx}] must be a mapping.")
+                    sprite_id = _parse_int(
+                        e_raw.get("sprite"),
+                        f"enemy_areas[{a_idx}].enemies[{e_idx}].sprite",
+                    )
+                    ex = _parse_int(
+                        e_raw.get("x"),
+                        f"enemy_areas[{a_idx}].enemies[{e_idx}].x",
+                    )
+                    if "y" in e_raw:
+                        ey = _parse_int(
+                            e_raw["y"],
+                            f"enemy_areas[{a_idx}].enemies[{e_idx}].y",
+                        )
+                    else:
+                        ey = 0
+                    strat_raw = e_raw.get("strategy", "")
+                    if not isinstance(strat_raw, str):
+                        raise ProjectIOError(
+                            f"enemy_areas[{a_idx}].enemies[{e_idx}].strategy must be a string."
+                        )
+                    if "speed" in e_raw:
+                        speed_raw = e_raw["speed"]
+                        if not isinstance(speed_raw, str) or speed_raw not in (
+                            EnemySpeed.SLOW.value,
+                            EnemySpeed.MEDIUM.value,
+                            EnemySpeed.FAST.value,
+                        ):
+                            raise ProjectIOError(
+                                f"enemy_areas[{a_idx}].enemies[{e_idx}].speed {speed_raw!r} must be "
+                                "'slow', 'medium', or 'fast'."
+                            )
+                        enemy_speed = EnemySpeed(speed_raw)
+                    else:
+                        enemy_speed = EnemySpeed.MEDIUM
+
+                    if "pause" in e_raw:
+                        pause_int = _parse_int(
+                            e_raw["pause"],
+                            f"enemy_areas[{a_idx}].enemies[{e_idx}].pause",
+                        )
+                        if not (0 <= pause_int <= MAX_ENEMY_PAUSE):
+                            raise ProjectIOError(
+                                f"Enemy pause ({pause_int}) must be in 0..{MAX_ENEMY_PAUSE}."
+                            )
+                        enemy_pause: int | None = pause_int
+                    else:
+                        enemy_pause = None
+
+                    colors_raw = e_raw.get("colors")
+                    if not isinstance(colors_raw, list) or not colors_raw:
+                        raise ProjectIOError(
+                            f"enemy_areas[{a_idx}].enemies[{e_idx}].colors must be a non-empty list."
+                        )
+                    parsed_colors: list[int] = []
+                    for c_idx, c_val in enumerate(colors_raw):
+                        c_int = _parse_int(
+                            c_val,
+                            f"enemy_areas[{a_idx}].enemies[{e_idx}].colors[{c_idx}]",
+                        )
+                        if not (0 <= c_int <= 255):
+                            raise ProjectIOError(
+                                f"Enemy color byte ({c_int}) must be in 0..255."
+                            )
+                        parsed_colors.append(c_int)
+                    parsed_enemies.append(
+                        EnemyPlacement(
+                            sprite_id=sprite_id,
+                            x=ex,
+                            y=ey,
+                            strategy=strat_raw,
+                            speed=enemy_speed,
+                            pause=enemy_pause,
+                            colors=parsed_colors,
+                        )
+                    )
+                enemy_areas.append(
+                    EnemyArea(
+                        name=a_raw["name"],
+                        first_row=first_row,
+                        last_row=last_row,
+                        enemies=parsed_enemies,
+                    )
+                )
+
         rooms.append(
             Room(
                 id=_parse_int(room_raw.get("id"), "rooms[].id"),
@@ -632,6 +846,7 @@ def deserialize_project_from_yaml(
                 pos=pos,
                 row_groups=row_groups,
                 instances=instances,
+                enemy_areas=enemy_areas,
             )
         )
 
@@ -664,14 +879,18 @@ def deserialize_project_from_yaml(
         )
 
     project = Project(
-        version=version,
+        version=PROJECT_VERSION,
         settings=settings,
         tags=tags,
+        strategies=strategies,
         object_groups=object_groups,
         objects=objects,
         rooms=rooms,
         teleports=teleports,
         start=start,
+        enemy_sprites=enemy_sprites_lib,
+        enemy_sprites_status=enemy_sprites_status,
+        enemy_sprites_error=enemy_sprites_error,
     )
 
     glyph_table_mismatches: list[tuple[str, str]] = []
@@ -711,6 +930,8 @@ def deserialize_project_from_yaml(
         missing_images=missing_images,
         invalid_images=invalid_images,
         glyph_table_mismatches=glyph_table_mismatches,
+        missing_enemy_sprites=missing_enemy_sprites,
+        invalid_enemy_sprites=invalid_enemy_sprites,
     )
 
 

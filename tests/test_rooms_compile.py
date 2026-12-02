@@ -20,6 +20,7 @@ from scripts.rooms_compile import (
     EXPECTED_YAML_VERSION,
     ROOM_HEIGHT,
     ROOM_WIDTH,
+    SUPPORTED_YAML_VERSIONS,
     RoomCompileError,
     compile_rooms,
     main as compiler_main,
@@ -236,7 +237,7 @@ def play_room_from_asm(asm_img: ParsedAsmImage, room_id: int) -> tuple[list[list
 def reference_compose_from_yaml(yaml_path: Path) -> dict[int, list[list[int]]]:
     """Straightforward specification reference composer directly from YAML + PNG."""
     doc = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
-    assert doc["version"] == EXPECTED_YAML_VERSION
+    assert doc["version"] in SUPPORTED_YAML_VERSIONS
 
     # Build group PNG + glyph tables
     png_data: dict[str, tuple[int, bytes, tuple[int, ...]]] = {}
@@ -420,7 +421,7 @@ def test_all_in_one_fixture_player_crosscheck_and_features(tmp_path: Path) -> No
     # Intentionally include Polish diacritics, ID gaps (objects 1,2,4,5,7,8; rooms 1,3,5),
     # cross-group usage in Room 5 (produces warning unless strict), and same-room + cross-room teleports.
     yaml_doc = {
-        "version": 5,
+        "version": 6,
         "settings": {
             "default_palette": {"colbk": 0, "colpf0": 40, "colpf1": 202, "colpf2": 148, "colpf3": 15}
         },
@@ -692,7 +693,7 @@ def test_limits_255_objects_127_glyphs_and_255_instances(tmp_path: Path) -> None
         ]
         placed = [{"object": 1, "x": i % ROOM_WIDTH, "y": (i // ROOM_WIDTH) % ROOM_HEIGHT} for i in range(n_inst)]
         return {
-            "version": 5,
+            "version": 6,
             "object_groups": [
                 {
                     "name": "g",
@@ -737,7 +738,7 @@ def test_error_cases_write_no_files(tmp_path: Path) -> None:
     _write_png(p_dir / "g.png", 4, 2, lambda gx, gy: _unique_tile(gy * 4 + gx))
 
     valid_doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -1147,7 +1148,7 @@ def test_animation_compilation_forms_pooling_and_simulation(tmp_path: Path) -> N
 
     _write_png(proj_dir / "g.png", 16, 16, tile_fn)
     doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "grp",
@@ -1270,7 +1271,7 @@ def test_animation_only_group_without_png_and_pool_split(tmp_path: Path) -> None
     f0 = "1122334455667788"
     f1 = "8877665544332211"
     doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "fx",
@@ -1325,7 +1326,7 @@ def test_animation_only_group_without_png_and_pool_split(tmp_path: Path) -> None
     # obj 2 has 1x8 (8 slots) x 16 frames = 128 distinct patterns -> 160 + 128 = 288 > 256 -> split into 2 banks!
     # Total dedicated glyphs in 'g' = 18 <= 127!
     big_doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -1404,7 +1405,7 @@ def test_animation_compile_errors_and_mads(tmp_path: Path) -> None:
     _write_png(proj_dir / "a.png", 8, 2, tile_a_fn)
     _write_png(proj_dir / "b.png", 4, 1, lambda gx, _gy: _unique_tile(50 + gx))
     base: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "ga",
@@ -1512,7 +1513,7 @@ def test_per_frame_durations_uniform_dedup_wide_and_validation(tmp_path: Path) -
     _write_png(proj_dir / "g.png", 6, 4, lambda gx, gy: _unique_tile(gy * 6 + gx + 1))
 
     doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -1680,7 +1681,7 @@ def test_per_frame_durations_uniform_dedup_wide_and_validation(tmp_path: Path) -
         )
         wide_placed.append({"object": i + 1, "x": (i * 2) % 40, "y": i // 2})
     wide_doc = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "w",
@@ -1756,7 +1757,7 @@ def test_frame_groups_compiler_both_forms_playback_dedup_and_validation(tmp_path
     )
 
     base_doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -1950,7 +1951,7 @@ def test_hero_start_warnings(tmp_path: Path) -> None:
         lambda gx, _gy: [[0, 0, 0, 0] for _ in range(8)] if gx == 0 else _unique_tile(gx),
     )
     doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "object_groups": [
             {
                 "name": "g",
@@ -2018,7 +2019,7 @@ def test_pickable_amount_compiler_and_py65_lookup(tmp_path: Path) -> None:
     )
 
     doc: dict[str, Any] = {
-        "version": 5,
+        "version": 6,
         "tags": ["energy", "ammo"],
         "object_groups": [
             {
@@ -2254,4 +2255,86 @@ def test_pickable_amount_compiler_and_py65_lookup(tmp_path: Path) -> None:
 
     _call(lookup_addr, x=0, a=5, y=10)
     assert mpu.a == 0 and (mpu.p & 0x02) != 0 and (mpu.p & 0x01) == 0
+
+
+def test_compile_v6_v7_v8_without_enemies_emits_empty_enemy_tables_and_rejects_v5_v9(tmp_path: Path) -> None:
+    """YAML v6/v7/v8 without enemy fields compile cleanly with empty enemy tables; v5 and v9 are rejected."""
+    from room_editor.io.yaml_io import serialize_project_to_yaml
+    from room_editor.model.glyphs import IndexedImage, StampRegion
+    from room_editor.model.project import (
+        ROOM_HEIGHT,
+        GameObject,
+        ObjectGroup,
+        ObjectInstance,
+        Project,
+        Room,
+        StartPosition,
+    )
+
+    img_dir = tmp_path / "images"
+    img_dir.mkdir()
+    png_path = img_dir / "g.png"
+    pil_img = Image.new("P", (8, 8), 0)
+    pil_img.putpalette([0, 0, 0, 80, 80, 80, 160, 160, 160, 240, 240, 240] + [0] * (252 * 3))
+    for y in range(8):
+        for x in range(4):
+            pil_img.putpixel((x, y), 1)
+    pil_img.save(png_path)
+
+    grp = ObjectGroup(name="g", image_path="images/g.png", image=IndexedImage(width=8, height=8, pixels=bytes([1] * 64)))
+    obj = GameObject(id=1, name="wall", group="g", region=StampRegion(0, 0, 1, 1))
+    room = Room(
+        id=1,
+        name="R1",
+        pos=(0, 0),
+        row_groups=["g"] * ROOM_HEIGHT,
+        instances=[ObjectInstance(1, 0, 23)],
+    )
+    proj_plain = Project(
+        object_groups=[grp],
+        objects=[obj],
+        rooms=[room],
+        start=StartPosition(1, 1, 1),
+    )
+    yaml_v8 = tmp_path / "plain_v8.yaml"
+    yaml_v8.write_text(serialize_project_to_yaml(proj_plain), encoding="utf-8")
+    assert "version: 8" in yaml_v8.read_text(encoding="utf-8")
+
+    outputs: list[Path] = []
+    for ver in SUPPORTED_YAML_VERSIONS:
+        yp = tmp_path / f"plain_v{ver}.yaml"
+        if ver != 8:
+            yp.write_text(
+                yaml_v8.read_text(encoding="utf-8").replace("version: 8", f"version: {ver}", 1),
+                encoding="utf-8",
+            )
+        out_dir = tmp_path / f"out_v{ver}"
+        res = compile_rooms(yp, out_dir=out_dir)
+        assert res.report.enemy_sprite_count == 0
+        assert res.report.enemy_area_count == 0
+        assert res.report.enemy_count == 0
+        assert (out_dir / "enemies.asm").exists()
+        defs = (out_dir / "rooms_defs.asm").read_text(encoding="utf-8")
+        assert "ENEMY_COUNT             = 0" in defs
+        assert "ENEMY_AREA_COUNT        = 0" in defs
+        assert "ENEMY_SPRITE_COUNT      = 0" in defs
+        outputs.append(out_dir)
+
+    def _body_lines(text: str) -> list[str]:
+        return [ln for ln in text.splitlines() if not ln.startswith("; Source:")]
+
+    for fname in ("rooms_defs.asm", "charsets.asm", "styles.asm", "objects.asm", "rooms.asm", "teleports.asm", "animations.asm", "enemies.asm"):
+        ref = _body_lines((outputs[0] / fname).read_text(encoding="utf-8"))
+        for od in outputs[1:]:
+            assert _body_lines((od / fname).read_text(encoding="utf-8")) == ref
+
+    # Version 5 and 9 are rejected
+    for bad_ver in (5, 9):
+        bad_file = tmp_path / f"bad_v{bad_ver}.yaml"
+        bad_file.write_text(
+            yaml_v8.read_text(encoding="utf-8").replace("version: 8", f"version: {bad_ver}", 1),
+            encoding="utf-8",
+        )
+        with pytest.raises(RoomCompileError, match="version"):
+            compile_rooms(bad_file, out_dir=tmp_path / f"out_bad_{bad_ver}")
 

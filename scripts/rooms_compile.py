@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile room editor YAML v5 projects into MADS 6502 assembly."""
+"""Compile room editor YAML v6/v7/v8 projects into MADS 6502 assembly."""
 
 from __future__ import annotations
 
@@ -22,11 +22,29 @@ try:
 except ImportError:
     from compile_hero_sprites import HERO_SPRITE_HEIGHT as DEFAULT_HERO_SPRITE_HEIGHT
 
+try:
+    from scripts.compile_enemies import (
+        CompiledEnemyData,
+        EnemyCompileError,
+        compile_enemies as _compile_enemies,
+        emit_enemies_asm as _emit_enemies_asm,
+        emit_enemy_defs as _emit_enemy_defs,
+    )
+except ImportError:
+    from compile_enemies import (
+        CompiledEnemyData,
+        EnemyCompileError,
+        compile_enemies as _compile_enemies,
+        emit_enemies_asm as _emit_enemies_asm,
+        emit_enemy_defs as _emit_enemy_defs,
+    )
+
 # ---------------------------------------------------------------------------
 # Engine / hardware constants (SSOT for generated data)
 # ---------------------------------------------------------------------------
 
-EXPECTED_YAML_VERSION = 5
+EXPECTED_YAML_VERSION = 8
+SUPPORTED_YAML_VERSIONS = (6, 7, 8)
 ROOM_WIDTH = 40
 ROOM_HEIGHT = 24
 ROOM_SCREEN_SIZE = ROOM_WIDTH * ROOM_HEIGHT  # 960 bytes
@@ -407,6 +425,12 @@ class CompileReport:
     pickup_count: int
     pickup_bitmap_bytes: int
     pickup_table_bytes: int
+    enemy_sprite_count: int
+    enemy_area_count: int
+    enemy_count: int
+    max_room_enemy_areas: int
+    max_room_enemies: int
+    enemy_table_bytes: int
     section_bytes: dict[str, int]
     total_bytes: int
     warnings: list[Diagnostic]
@@ -433,6 +457,10 @@ class CompileReport:
             (
                 f"  Pickables: {self.pickup_count} copy/copies "
                 f"(persistent bitmap: {self.pickup_bitmap_bytes} B RAM, tables: {self.pickup_table_bytes} B ROM)"
+            ),
+            (
+                f"  Enemies: {self.enemy_count} in {self.enemy_area_count} area(s), {self.enemy_sprite_count} sprite(s) "
+                f"(max/room: {self.max_room_enemies} enemies, {self.max_room_enemy_areas} areas; {self.enemy_table_bytes} B ROM)"
             ),
             f"  Object cell data: {self.object_cell_raw_bytes} B raw -> {self.object_cell_dedup_bytes} B dedup (saved {self.object_cell_raw_bytes - self.object_cell_dedup_bytes} B)",
             (
@@ -656,6 +684,14 @@ def list_png_dependencies(yaml_path: Path) -> list[Path]:
                 if p not in seen:
                     seen.add(p)
                     deps.append(p)
+    raw_settings = raw.get("settings")
+    if isinstance(raw_settings, Mapping):
+        spr_rel = str(raw_settings.get("enemy_sprites") or "").strip()
+        if spr_rel:
+            p = yaml_path.parent / spr_rel
+            if p not in seen and p.exists():
+                seen.add(p)
+                deps.append(p)
     return deps
 
 
@@ -674,9 +710,10 @@ def _parse_yaml_project(yaml_path: Path) -> tuple[dict[str, Any], bytes]:
     ver = doc.get("version")
     if not _is_int(ver):
         raise RoomCompileError(f"Missing or invalid project version (expected {EXPECTED_YAML_VERSION}, got {ver!r}).")
-    if ver != EXPECTED_YAML_VERSION:
+    if ver not in SUPPORTED_YAML_VERSIONS:
+        supported_str = "/".join(str(v) for v in SUPPORTED_YAML_VERSIONS)
         raise RoomCompileError(
-            f"Unsupported project version {ver}; expected version {EXPECTED_YAML_VERSION}."
+            f"Unsupported project version {ver}; expected version {supported_str}."
         )
     return doc, raw_bytes
 
@@ -1612,6 +1649,7 @@ def compile_project(
 
     rooms: list[CompiledRoom] = []
     rooms_by_id: dict[int, CompiledRoom] = {}
+    raw_rooms_meta: list[tuple[int, str, Mapping[str, Any]]] = []
     rooms_by_pos: dict[tuple[int, int], CompiledRoom] = {}
     room_names_seen: set[str] = set()
     room_idents_upper: set[str] = set()
@@ -1796,6 +1834,7 @@ def compile_project(
         )
         rooms.append(room)
         rooms_by_id[rid] = room
+        raw_rooms_meta.append((rid, rname, r))
         rooms_by_pos[(gx, gy)] = room
 
     rooms.sort(key=lambda r: r.id)
@@ -2151,6 +2190,14 @@ def compile_project(
             f"Start position y={start_y} is at the bottom row (nothing below the hero).",
         )
 
+    # --- Enemy Sprites, Strategies, Areas & Placements ---
+    try:
+        enemy_data: CompiledEnemyData = _compile_enemies(
+            doc, base_dir, raw_rooms_meta, warn, hasher
+        )
+    except EnemyCompileError as exc:
+        raise RoomCompileError(str(exc)) from exc
+
     if strict and warnings:
         joined = "\n".join(f"  [{w.code}] {w.message}" for w in warnings)
         raise RoomCompileError(f"Strict mode: {len(warnings)} warning(s) treated as errors:\n{joined}")
@@ -2276,6 +2323,7 @@ def compile_project(
         for room in rooms:
             defs_lines.append(f"ROOM_{room.ident_upper:<18s} = {room.id} ; '{room.name}'")
         defs_lines.append("")
+    defs_lines.extend(_emit_enemy_defs(enemy_data))
 
     files["rooms_defs.asm"] = "\n".join(defs_lines)
     section_bytes["rooms_defs.asm"] = 0
@@ -2449,6 +2497,10 @@ def compile_project(
     r_anim_hi: list[int | str] = [0] * room_max_id
     r_pick_start = [0] * room_max_id
     r_pick_cnt = [0] * room_max_id
+    r_earea_start = [0] * room_max_id
+    r_earea_cnt = [0] * room_max_id
+    r_enemy_start = [0] * room_max_id
+    r_enemy_cnt = [0] * room_max_id
 
     for room in rooms:
         slot = room.id - 1
@@ -2481,6 +2533,12 @@ def compile_project(
             r_anim_hi[slot] = 0
         r_pick_start[slot] = room.pickup_start
         r_pick_cnt[slot] = room.pickup_count
+        eslice = enemy_data.room_slices.get(room.id)
+        if eslice is not None:
+            r_earea_start[slot] = eslice.area_start
+            r_earea_cnt[slot] = eslice.area_count
+            r_enemy_start[slot] = eslice.enemy_start
+            r_enemy_cnt[slot] = eslice.enemy_count
 
     rm_bytes = 0
     rm_bytes += _emit_id_table(rm_lines, "room_left", r_left, "Left neighbour room ID (0 = none)")
@@ -2518,6 +2576,20 @@ def compile_project(
         rm_lines, "room_pickup_count", r_pick_cnt, "Number of pickable copies in room (0..PICKUP_COUNT)"
     )
     rm_bytes += pickup_table_bytes
+    enemy_room_table_bytes = 0
+    enemy_room_table_bytes += _emit_id_table(
+        rm_lines, "room_enemy_area_start", r_earea_start, "First global enemy area index in room (0..ENEMY_AREA_COUNT-1)"
+    )
+    enemy_room_table_bytes += _emit_id_table(
+        rm_lines, "room_enemy_area_count", r_earea_cnt, "Number of enemy areas in room (0..24)"
+    )
+    enemy_room_table_bytes += _emit_id_table(
+        rm_lines, "room_enemy_start", r_enemy_start, "First global enemy index in room (0..ENEMY_COUNT-1)"
+    )
+    enemy_room_table_bytes += _emit_id_table(
+        rm_lines, "room_enemy_count", r_enemy_cnt, "Number of enemies in room (0..ENEMY_COUNT)"
+    )
+    rm_bytes += enemy_room_table_bytes
 
     rm_lines.append(
         "; --- Global Pickables SoA (0..PICKUP_COUNT-1, exact room_draw copy order; coords in playfield cc/scanlines) ---"
@@ -2734,11 +2806,16 @@ def compile_project(
     files["animations.asm"] = "\n".join(anim_lines)
     section_bytes["animations.asm"] = anim_bytes
 
+    # 8. enemies.asm (enemy areas, placements, sprites & pre-rendered PMG bitmaps)
+    enemies_text, enemies_bytes = _emit_enemies_asm(enemy_data, source_label, input_hash)
+    files["enemies.asm"] = enemies_text
+    section_bytes["enemies.asm"] = enemies_bytes
+
     # --- Compute ID-gap waste statistics ---
     obj_id_gaps = obj_max_id - len(objects)
     room_id_gaps = room_max_id - len(rooms)
     obj_id_table_count = 6 + tag_plane_count  # w, h, flags, anim, data_lo, data_hi + tag planes
-    room_id_table_count = 16  # left, right, up, down, flags, rowstyle_lo/hi, inst_cnt, rep_cnt, inst_lo/hi, anim_cnt, anim_lo/hi, pickup_start/cnt
+    room_id_table_count = 20  # 16 prior + room_enemy_area_start/cnt + room_enemy_start/cnt
     id_gap_wasted_bytes = (obj_id_gaps * obj_id_table_count) + (room_id_gaps * room_id_table_count)
 
     report = CompileReport(
@@ -2786,6 +2863,12 @@ def compile_project(
         pickup_count=len(pickups),
         pickup_bitmap_bytes=pickup_bitmap_bytes,
         pickup_table_bytes=pickup_table_bytes,
+        enemy_sprite_count=len(enemy_data.sprites),
+        enemy_area_count=len(enemy_data.areas),
+        enemy_count=len(enemy_data.enemies),
+        max_room_enemy_areas=enemy_data.max_room_areas,
+        max_room_enemies=enemy_data.max_room_enemies,
+        enemy_table_bytes=enemies_bytes + enemy_room_table_bytes,
         section_bytes=section_bytes,
         total_bytes=sum(section_bytes.values()),
         warnings=warnings,
@@ -2845,9 +2928,9 @@ def compile_rooms(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Compile room editor YAML v5 projects into compact MADS 6502 assembly."
+        description="Compile room editor YAML v6/v7/v8 projects into compact MADS 6502 assembly."
     )
-    parser.add_argument("input_yaml", type=Path, help="Input rooms YAML project file (version 5).")
+    parser.add_argument("input_yaml", type=Path, help="Input rooms YAML project file (version 6, 7, or 8).")
     parser.add_argument(
         "--out",
         type=Path,

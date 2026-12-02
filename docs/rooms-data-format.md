@@ -1,6 +1,6 @@
 # Room Data Format (MADS 6502 Assembly)
 
-This document specifies the binary/assembly data format emitted into `gen/` by [`scripts/rooms_compile.py`](../scripts/rooms_compile.py) from [`rooms.yaml`](../rooms.yaml) (YAML v5 + indexed group PNGs; PAL 50 Hz timing).
+This document specifies the binary/assembly data format emitted into `gen/` by [`scripts/rooms_compile.py`](../scripts/rooms_compile.py) (with [`scripts/compile_enemies.py`](../scripts/compile_enemies.py)) from [`rooms.yaml`](../rooms.yaml) (YAML v6/v7/v8 + indexed group PNGs + `sprites/enemies.sprite.json`; PAL 50 Hz timing).
 
 ---
 
@@ -8,7 +8,7 @@ This document specifies the binary/assembly data format emitted into `gen/` by [
 
 ### Automatic Build (`Makefile`)
 
-The seven generated `.asm` files belong to `data` (and are prerequisites of `funky_koval.xex`):
+The eight generated `.asm` files belong to `data` (and are prerequisites of `funky_koval.xex`):
 
 ```bash
 make data     # Regenerates gen/title_screen_data.asm and gen/rooms_*.asm when inputs change
@@ -163,6 +163,8 @@ All `room_*` tables are 1-based ID-indexed via `base - 1` (`1 <= X <= ROOM_MAX_I
 | `room_anim_count` (`_base - 1`) | `ROOM_MAX_ID B` | `[room_id]` | Count `A` (`0..ANIM_COUNT`) of unique animated objects placed in the room |
 | `room_anim_lo`, `room_anim_hi` | `ROOM_MAX_ID B` each | `[room_id]` | 16-bit pointer to deduplicated `room_anim_list_<K>` (`$0000` when `A == 0`) |
 | `room_pickup_start`, `room_pickup_count` | `ROOM_MAX_ID B` each | `[room_id]` | First global pickable index (`0..PICKUP_COUNT-1`) and copy count in room (`0..PICKUP_COUNT`) |
+| `room_enemy_area_start`, `room_enemy_area_count` | `ROOM_MAX_ID B` each | `[room_id]` | First global enemy area index (`0..ENEMY_AREA_COUNT-1`) and area count in room (`0..24`) |
+| `room_enemy_start`, `room_enemy_count` | `ROOM_MAX_ID B` each | `[room_id]` | First global enemy index (`0..ENEMY_COUNT-1`) and enemy count in room (`0..ENEMY_COUNT`) |
 | `pickup_x1`, `pickup_x2`, `pickup_y1`, `pickup_y2` | `PICKUP_COUNT B` each | `[0..PICKUP_COUNT-1]` | Expanded pickable playfield bounds in color clocks (`x*4`, `(x+w)*4`) and scanlines (`y*8`, `(y+h)*8`), in exact `room_draw` copy order |
 | `pickup_kind`, `pickup_amount` | `PICKUP_COUNT B` each | `[0..PICKUP_COUNT-1]` | Tag/flag bitmask (`PICKUP_KIND_*`) and per-instance `amount` (`0..255`, applied per copy) |
 | `room_anim_list_<K>` | `A B` | `[0..A-1]` | Sorted unique 0-based `anim_idx` bytes present in the room (shared instances animate in sync) |
@@ -201,6 +203,42 @@ All `anim_*` metadata arrays are **0-based SoA** (`0 <= Y < ANIM_COUNT`) so `roo
 | `tp_b_room`, `tp_b_x`, `tp_b_y` | `TELEPORT_COUNT B` each | `[0..TELEPORT_COUNT-1]` | Endpoint B room ID and cell `(x, y)` |
 
 Each teleport entry is **bidirectional**: when standing at `(curr_room, px, py)`, scan `0..TELEPORT_COUNT-1`: if it matches `tp_a_*`, warp to `tp_b_*`; if it matches `tp_b_*`, warp to `tp_a_*`.
+
+### `gen/enemies.asm` (Compiled by [`scripts/compile_enemies.py`](../scripts/compile_enemies.py))
+
+All enemy sprite widths must equal `8` (`ENEMY_SPRITE_WIDTH_CC = 8`, `SIZEP2 = SIZEP3 = 0`). Older YAML v6–v8 files without enemy data compile cleanly to empty tables (`ENEMY_COUNT = 0`, `ENEMY_AREA_COUNT = 0`, `ENEMY_SPRITE_COUNT = 0`).
+
+#### Canonical Strategy & Speed Equates (emitted in `gen/rooms_defs.asm`, SSOT in [`scripts/compile_enemies.py`](../scripts/compile_enemies.py))
+
+| Strategy Name (`rooms.yaml`) | ASM Constant | ID | Behaviour |
+|---|---|---|---|
+| *(omitted / empty)* / `none` | `ENEMY_STRAT_NONE` | `0` | Stands still (frame `0`) |
+| `left-right` | `ENEMY_STRAT_LEFT_RIGHT` | `1` | Moves left until blocked/border, then right, repeat |
+| `right-left` | `ENEMY_STRAT_RIGHT_LEFT` | `2` | Moves right until blocked/border, then left, repeat |
+| `up-down` | `ENEMY_STRAT_UP_DOWN` | `3` | Moves up (increasing `y` to `max_y`/obstacle), then down, repeat |
+| `down-up` | `ENEMY_STRAT_DOWN_UP` | `4` | Moves down (decreasing `y` to `0`/obstacle), then up, repeat |
+| `random` | `ENEMY_STRAT_RANDOM` | `5` | Uniform pick among `{L, R, U, D}` allowing `>= 1` step (`en_rng_next` -> `POKEY RANDOM` `$D20A`, injectable via `en_rng_vec`); if trapped, retries after `1 s` (`50` ticks) |
+
+| Speed Name (`rooms.yaml`) | ASM Constant | ID | Fixed-Point 8.8 Step (`engine/enemies.asm`) | Effective Rate |
+|---|---|---|---|---|
+| `slow` | `ENEMY_SPEED_SLOW` | `0` | `ENEMY_SPEED_SLOW_HI = $00`, `ENEMY_SPEED_SLOW_LO = $80` | `0.5` px/frame |
+| `medium` *(default)* | `ENEMY_SPEED_MEDIUM` | `1` | `ENEMY_SPEED_MEDIUM_HI = $01`, `ENEMY_SPEED_MEDIUM_LO = $00` | `1.0` px/frame |
+| `fast` | `ENEMY_SPEED_FAST` | `2` | `ENEMY_SPEED_FAST_HI = $02`, `ENEMY_SPEED_FAST_LO = $00` | `2.0` px/frame |
+
+#### Tables in `gen/enemies.asm`
+
+| Label | Size | Indexing | Meaning |
+|---|---|---|---|
+| `earea_first_row`, `earea_last_row` | `ENEMY_AREA_COUNT B` each | `[0..ENEMY_AREA_COUNT-1]` | Inclusive text rows (`0..23`), grouped per room and sorted ascending by `first_row` |
+| `earea_band_top`, `earea_band_h` | `ENEMY_AREA_COUNT B` each | `[0..ENEMY_AREA_COUNT-1]` | Band top (`first_row * 8`) and height (`(last_row - first_row + 1) * 8`) in playfield scanlines |
+| `earea_enemy_start`, `earea_enemy_count` | `ENEMY_AREA_COUNT B` each | `[0..ENEMY_AREA_COUNT-1]` | First global enemy index and enemy count (`0..2`) in the area |
+| `enemy_sprite`, `enemy_x`, `enemy_y` | `ENEMY_COUNT B` each | `[0..ENEMY_COUNT-1]` | Sprite ID (`1..ENEMY_SPRITE_MAX_ID`), initial X (`0..152` cc), initial Y above band bottom (`0..max(0, band_h - sprite_h)`, clamped with `ENEMY_Y_CLAMPED` warning if YAML `y` exceeded `max(0, band_h - sprite_h)`) |
+| `enemy_strategy`, `enemy_speed`, `enemy_pause` | `ENEMY_COUNT B` each | `[0..ENEMY_COUNT-1]` | `ENEMY_STRAT_*` (`0..5`), `ENEMY_SPEED_*` (`0..2`), pause seconds (`0..255`; `0` = no waiting) |
+| `enemy_color0`, `enemy_color1` | `ENEMY_COUNT B` each | `[0..ENEMY_COUNT-1]` | PAL colour byte(s): `color0` for primary player, `color1` for P3 in 4-colour mode (`$00` for 2-colour) |
+| `enemy_area`, `enemy_slot` | `ENEMY_COUNT B` each | `[0..ENEMY_COUNT-1]` | Global area index (`0..ENEMY_AREA_COUNT-1`) and hardware player slot (`ENEMY_PLAYER_P2=0`, `ENEMY_PLAYER_P3=1`, `ENEMY_PLAYER_P2P3=2`) |
+| `espr_width`, `espr_height`, `espr_mode` | `ENEMY_SPRITE_MAX_ID B` each | `[sprite_id]` (`base - 1`) | Width (`8`), height (`1..192` scanlines), colour mode (`ENEMY_MODE_2C=0`, `ENEMY_MODE_4C=1`) |
+| `espr_frame_count`, `espr_frame_base`, `espr_frame_dur`, `espr_loop` | `ENEMY_SPRITE_MAX_ID B` each | `[sprite_id]` (`base - 1`) | Frame count, base index in `espr_frame_p0/p1_*`, PAL frame duration (`animation.frame_duration`), loop flag (`1`/`0`) |
+| `espr_frame_p0_lo/hi`, `espr_frame_p1_lo/hi` | `ENEMY_SPRITE_FRAME_COUNT B` each | `[base + frame]` | 16-bit pointers to deduplicated pre-rendered `height`-byte single-line PMG strips (`espr_plane_<K>`, MSB = leftmost pixel, row 0 = top; P0 = `'1'|'3'`, P1 = `'2'|'3'` or `$0000` for 2c) |
 
 ---
 
@@ -490,7 +528,14 @@ Runtime draw order (`non-blockable` in z-order, then `blockable`) is preserved u
 | `zp_room_*` | `$B0..$CE` | `31 B` | Plane pointers, stamp cursor, repeat counters, and blocking-map scratch bytes in [`zeropage.asm`](../zeropage.asm) (`zp_dli_idx = $82` reused for DLI indexing) |
 | `zp_anim_*` | `$E0..$FD` | `30 B` | VBI-safe animation state flags, budget, cursor, source/scode/dest/bank pointers, and Form 1/2/group scratch bytes in [`zeropage.asm`](../zeropage.asm) |
 
+### Enemy Engine, Merged Band DLI & VBI PMG Blit (`engine/enemies.asm`, `engine/dli.asm`)
+- **Hardware Players:** Hero uses `P0 + P1` (`GAME_PRIOR = $21`, bit 5 `$20` OR-mixing always enabled). Enemies use `P2` and `P3` (`PMG_P2 = $3E00`, `PMG_P3 = $3F00`, single-line resolution, `SIZEP2 = SIZEP3 = 0`). Allowed area combos: `[2c]` (P2), `[2c, 2c]` (P2 & P3), `[4c]` (P2 + P3 overlapped with GTIA OR-mix `COLPM2 | COLPM3`).
+- **Merged Style + Enemy Band DLI (`room_dli_handler`):** `room_setup_display` builds `cur_row_en_area[0..23]` (`$FF` = gap) and merges enemy band boundaries with row-style changes via `room_dli_flags[k]` (`DLI_MODE_STYLE_ONLY=$00` keeping `pre_wsync=38 <= 40` & `post_wsync=40 <= 45`, `DLI_MODE_ENEMY_ONLY=$01` updating `HPOSP2/3`+`COLPM2/3` in `24` cyc post-WSYNC, `DLI_MODE_STYLE_EN_PRE=$02` committing `HPOSP2/3`+`COLPM2/3` pre-WSYNC on gap/status scanline 7 where `PMG_P2/P3 == $00`, and `DLI_MODE_STYLE_EN_POST=$03` committing playfield style first then `HPOSP2/3`+`COLPM2/3`). When two areas touch across a row-style change (`DLI_MODE_STYLE_EN_POST`), `enemies_init` enables a 1-scanline top clip guard (`en_clip_top = band_top + 1`) so scanline 0 of the new band stays `$00` while P2/P3 registers commit cleanly before scanline 1. `game_vbi_deferred` zeroes `HPOSP2`/`HPOSP3` at top of frame so enemies never appear over the status bar.
+- **VBI-Only PMG Writes & Cycle Budget:** `enemies_update` (called in `game_update` step 1b after `hero_update`) NEVER writes to `PMG_P2`/`PMG_P3`. Horizontal movement updates `en_area_hpos2/3` only (zero PMG writes). Vertical movement and animation frame changes set `en_dirty[i]` + `zp_en_vbi_dirty = 1`, serviced strictly inside `game_vbi_deferred` -> `enemies_vbi_blit` with a round-robin budget of `ENEMY_VBI_LINE_BUDGET = 48` player-scanline copies per VBI (at least 1 dirty enemy always blitted). Graphics are clipped to `[en_clip_top, en_band_bot)` without 8-bit underflow even when `sprite_h > band_h`.
+- **State Lifecycle & Out-of-Scope Hooks:** All per-room enemy state (`ENEMY_RAM_START..ENEMY_RAM_END`, sized dynamically from `MAX_ROOM_ENEMIES` / `MAX_ROOM_ENEMY_AREAS` and guarded `< room_block_map = $3700`) resets on every room entry (`enemies_init`), with `enemies_reset_rng` called in `game_enter` (leaving `en_rng_vec` injectable for py65 tests). Enemy–hero collision/damage, projectiles, cross-room persistence, and enemy SFX are out of scope (marked hooks only).
+
 ### Known Limitations
 - PAL-only timing (`50` Hz VBLANK ticks; NTSC timing is uncalibrated).
-- Projectiles, enemies, and teleports are not yet implemented — currently room-to-room transitions (left/right/up/down via ladder), persistent pickables (energy/ammo/tagless, VRAM + block map removal), COLPF3 hazard damage (`HAZARD_DAMAGE=2` / `HAZARD_TICK_FRAMES=1` with pickup priority, post-switch grace frame, and Game Over at `0`), grounded walking, committed ballistic jumping (diagonal & vertical hop), one-shot shoot animation (`HERO_SHOOT_RIGHT`/`HERO_SHOOT_LEFT` on `FIRE`), squatting, ladder climbing (`HERO_UP_DOWN`), gravity falling, wall/ceiling/screen-edge collision, and falling out the bottom into `STATE_GAME_OVER_FAILURE` are active (debug exits via `CONSOL` `START`/`SELECT`).
-- Each DLI transition writes `CHBASE`, `COLBK`, `COLPF1`, `COLPF2`, `COLPF0`, `COLPF3` after `STA WSYNC` (preloading `CHBASE` and `COLBK` before `WSYNC`). For DLI #0 (status bar ANTIC 2 → `DL_BLANK1` → row 0 ANTIC 4), `STA WSYNC` releases into the `DL_BLANK1` separator scanline (no playfield/badline DMA), so all 6 register writes complete cleanly before Mode 4 row 0 starts.
+- **Overlapping `[2c, 2c]` enemies OR-mix colours:** Because the 4-colour hero on `P0 + P1` requires GTIA `PRIOR` bit 5 (`$20`) to remain enabled across all scanlines (`GAME_PRIOR = $21`), and bit 5 globally enables OR-colour mixing for both `P0|P1` and `P2|P3`, two separate 2-colour enemies sharing a band (`[2c, 2c]` on P2 and P3) will OR-mix (`COLPM2 | COLPM3`) on any overlapping pixels where they cross horizontally.
+- **Enemy sprite width:** Enemy sprites must have `width == 8` (`SIZEP2 = SIZEP3 = 0`); wider sprites are rejected at compile time.
+- Projectiles, enemy–hero collision/damage, cross-room enemy persistence, enemy SFX, and teleports are not yet implemented — room-to-room transitions, persistent pickables, COLPF3 hazard damage, enemies (all 6 movement strategies, speeds, pauses, 2c/4c rendering, band DLI & VBI blitting), grounded walking, jumping, shooting animation/ammo, squatting, ladder climbing, and falling are active.
