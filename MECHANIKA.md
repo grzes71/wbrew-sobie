@@ -194,6 +194,19 @@ sterowania w silniku i powinno być aktualizowane razem z kodem.
     samoczynnego podskoku.
 -   Po skoku Koval wraca do normalnej fizyki i ląduje na podłożu
     blockable albo na drabinie (patrz 3.4).
+-   **Przerwa między skokami (cooldown):** po każdym skoku (ukośnym,
+    pionowym w miejscu oraz skoku z drabiny przez `FIRE`) Koval musi
+    spędzić co najmniej **1 sekundę (50 klatek PAL)** na podłożu lub na
+    drabinie zanim będzie mógł wykonać kolejny skok. Licznik jest
+    zamrożony w powietrzu (`SKOK`, `SPADANIE`) i odlicza wyłącznie w
+    stanach naziemnych oraz na drabinie; zwykłe zejście z krawędzi i
+    spadanie nie uruchamia ani nie blokuje pauzy, a przejścia między
+    pokojami zachowują jej pozostały czas. W trakcie trwania przerwy:
+    `Góra+Lewo`/`Góra+Prawo` działa jak zwykłe chodzenie w danym
+    kierunku (po wygaśnięciu licznika przytrzymane klawisze uruchamiają
+    kolejny skok), czyste `Góra` (bez drabiny) jest ignorowane bez
+    buforowania, a `FIRE` na drabinie jest ignorowane (nie wywołuje
+    strzału, nie kończy stanu drabiny i nie przerywa wspinaczki).
 -   Każde faktyczne rozpoczęcie skoku (ukośnego, pionowego w miejscu lub z
     drabiny przez `FIRE`) odtwarza krótki dźwięk skoku (POKEY CH1);
     pozostałe stany (lądowanie, zwykłe spadanie, złapanie drabiny w

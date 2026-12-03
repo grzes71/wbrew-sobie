@@ -218,6 +218,9 @@ def test_sfx_ignored_fire_silent_and_retrigger_behavior() -> None:
         om[lmap + r * 5 + (col >> 3)] |= 0x80 >> (col & 7)
     _step_game(mpu, om, labels, joy=JOY_UP, trig=0x01)
     assert om[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_ON_LADDER"]
+    # Wait out jump cooldown on ladder before testing ladder FIRE jump
+    while om[labels["HERO_JUMP_COOLDOWN"]] != 0:
+        _step_game(mpu, om, labels, joy=JOY_CENTRE, trig=0x01)
     writes.clear()
     _step_game(mpu, om, labels, joy=JOY_CENTRE, trig=0x00)
     assert om[labels["ZP_HERO_STATE"]] == labels["HERO_STATE_JUMPING"]
@@ -923,10 +926,14 @@ def test_sfx_jump_autorepeat_restart_ceiling_and_room_transition() -> None:
     _step_game(mpu, om, lab, joy=JOY_UP_RIGHT)
     assert writes == [(AUDF1, exp_freq[0]), (AUDC1, exp_ctl[0])]
 
-    # Wait until hero lands (well before j_len=9 finishes) while holding UP+RIGHT
+    # Wait until hero lands (well before j_len=9 finishes) while holding UP+RIGHT.
+    # Reset cooldown right upon landing to verify hero_launch_jump cleanly restarts
+    # an in-flight CH1 envelope when a subsequent jump is permitted.
     restarted = False
     trace = []
     for frame in range(1, 20):
+        if om[lab["ZP_HERO_STATE"]] == lab["HERO_STATE_STANDING"]:
+            om[lab["HERO_JUMP_COOLDOWN"]] = 0
         writes.clear()
         _step_game(mpu, om, lab, joy=JOY_UP_RIGHT)
         trace.append((frame, om[lab["ZP_HERO_STATE"]], om[lab["ZP_HERO_Y"]], om[lab["SFX_JUMP_IDX"]]))

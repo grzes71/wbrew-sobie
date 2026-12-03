@@ -467,10 +467,21 @@ def test_room_dlist_status_and_dli_table_for_uniform_and_mixed_rooms(
         run_subroutine(mpu, labels["ROOM_SETUP_DISPLAY"])
 
         expected_styles = _expected_row_styles(room.id)
+        room_doc = next(r for r in raw_yaml["rooms"] if int(r["id"]) == room.id)
+        sorted_areas = sorted(
+            room_doc.get("enemy_areas") or [],
+            key=lambda a: (int(a["rows"][0]), int(a["rows"][1]), str(a["name"])),
+        )
+        expected_en_rows = [0xFF] * ROOM_HEIGHT
+        for a_idx, area in enumerate(sorted_areas):
+            for r_i in range(int(area["rows"][0]), int(area["rows"][1]) + 1):
+                expected_en_rows[r_i] = a_idx
+
         transitions = [
             expected_styles[r + 1]
             for r in range(ROOM_HEIGHT - 1)
             if expected_styles[r + 1] != expected_styles[r]
+            or expected_en_rows[r + 1] != expected_en_rows[r]
         ]
 
         assert list(mem[dlist_addr : dlist_addr + 3]) == [0x70, 0x70, 0x30]  # BLANK8, BLANK8, BLANK4
@@ -490,11 +501,13 @@ def test_room_dlist_status_and_dli_table_for_uniform_and_mixed_rooms(
             == [expected_styles[0]] + transitions
         )
 
-    # Also test a synthetic uniform-style room (room_dli_count == 1, DLI #0 only)
+    # Also test a synthetic uniform-style room with no enemy areas (room_dli_count == 1, DLI #0 only)
     first_id = proj.rooms[0].id
     mem[labels["ROOM_FLAGS_BASE"] + (first_id - 1)] = labels["ROOM_FLAG_UNIFORM_STYLE"]
     mem[labels["ROOM_ROWSTYLE_LO_BASE"] + (first_id - 1)] = 0
     mem[labels["ROOM_ROWSTYLE_HI_BASE"] + (first_id - 1)] = 0
+    if "ROOM_ENEMY_AREA_COUNT_BASE" in labels:
+        mem[labels["ROOM_ENEMY_AREA_COUNT_BASE"] + (first_id - 1)] = 0
     mpu.x = first_id
     run_subroutine(mpu, labels["ROOM_SETUP_DISPLAY"])
     assert mem[labels["ROOM_DLI_COUNT"]] == 1

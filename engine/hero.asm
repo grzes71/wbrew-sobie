@@ -29,6 +29,7 @@ HERO_WALK_SPEED_SUBSTEPS = 3        ; Grounded frames per walk step (3 = 1/3 cc/
 HERO_WALK_ANIM_TICKS    = 5         ; PAL frames per walk anim frame (~+50% vs prior 8-frame pace)
 HERO_WALK_SPEED_CC      = HERO_WALK_STEP_CC ; Tunable step size alias
 HERO_JUMP_SPEED_CC      = 1         ; Tunable ballistic jump horizontal speed (cc/frame, 1..4)
+HERO_JUMP_COOLDOWN_FRAMES = 50      ; Tunable grounded/ladder pause between jumps (50 PAL frames = 1.0 s)
 HERO_CLIMB_SPEED        = 1         ; Tunable vertical ladder climb/descend speed (scanlines/frame, 1..4)
 HERO_FACING_RIGHT       = 0
 HERO_FACING_LEFT        = 1
@@ -174,6 +175,9 @@ HERO_STEP_SND_TBL_LEN   = * - hero_step_snd_tbl
     .if (HERO_HURT_TAIL_FRAMES < 1) || (HERO_HURT_TAIL_FRAMES > 255)
         .error 'HERO_HURT_TAIL_FRAMES must be in 1..255'
     .endif
+    .if (HERO_JUMP_COOLDOWN_FRAMES < 1) || (HERO_JUMP_COOLDOWN_FRAMES > 255)
+        .error 'HERO_JUMP_COOLDOWN_FRAMES must be in 1..255 PAL frames'
+    .endif
 
 ; ------------------------------------------------------------------------------
 ; hero_pmg_clear — Clears all 256 bytes of PMG_P0 ($3C00..$3CFF) and PMG_P1 ($3D00..$3DFF)
@@ -302,6 +306,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta zp_hero_dirty
     sta hero_hurt_timer
     sta hero_hurt_phase
+    sta hero_jump_cooldown
     jsr _hero_write_normal_colors
     lda #JOY_MASK_UP
     sta hero_prev_up
@@ -926,6 +931,8 @@ hero_pmg_clear_p0 = hero_pmg_clear
 ;                    zp_hero_jump_dir; initializes anim/state and runs first tick)
 ; ------------------------------------------------------------------------------
 .proc hero_launch_jump
+    lda #HERO_JUMP_COOLDOWN_FRAMES      ; 2
+    sta hero_jump_cooldown              ; 4     Arm jump cooldown (ticks only when not airborne)
     ldx zp_hero_facing                  ; 3
     lda hero_jump_set_tbl,x             ; 4
     sta zp_hero_anim_set                ; 3
@@ -1167,6 +1174,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta zp_hero_walk_sub
     sta zp_hero_fell_out
     sta zp_hero_drawn
+    sta hero_jump_cooldown
     lda #ROOM_EDGE_NONE
     sta zp_room_change_req
     sta zp_room_edge_hit
@@ -1265,6 +1273,15 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta zp_room_edge_hit                ; 3
     sta zp_room_change_req              ; 3
     jsr hero_update_state               ; 6+
+    lda hero_jump_cooldown              ; 4  (4)  Jump cooldown tick (grounded/ladder only)
+    beq @cd_done                        ; 2/3(6/7) 0 = ready -> fast exit (7 cyc)
+    lda zp_hero_state                   ; 3  (9)
+    cmp #HERO_STATE_FALLING             ; 2  (11)
+    beq @cd_done                        ; 2/3(13/14) Airborne (FALLING) -> frozen
+    cmp #HERO_STATE_JUMPING             ; 2  (15)
+    beq @cd_done                        ; 2/3(17/18) Airborne (JUMPING) -> frozen
+    dec hero_jump_cooldown              ; 6  (23) Grounded/ladder -> tick down
+@cd_done
     lda #0                              ; 2
     sta zp_fire_pressed                 ; 3     Consume FIRE whether handled or ignored
     lda zp_joy_curr                     ; 3
@@ -1310,6 +1327,8 @@ hero_pmg_clear_p0 = hero_pmg_clear
     beq @no_ladder_fire                 ; 2/3
     jsr hero_ladder_under_feet          ; 6+
     bcc @check_ammo_shoot               ; 2/3
+    lda hero_jump_cooldown              ; 4  (4)  Cooldown active -> ignore FIRE (no shot, normal input)
+    bne @no_ladder_fire                 ; 2/3(6/7)
     jmp hero_jump_from_ladder           ; 3+
 @check_ammo_shoot
     lda hero_ammo_lo                    ; 4
@@ -1342,10 +1361,12 @@ hero_pmg_clear_p0 = hero_pmg_clear
     jmp hero_update_ladder              ; 3+
 
 @maybe_vjump
-    lda hero_prev_up                    ; 4     Non-zero iff UP was released last frame
-    beq @cmd_idle                       ; 2/3   UP held from previous frame -> idle (no bunny-hop)
-    lda #HERO_JUMP_DIR_NONE             ; 2     Preserve zp_hero_facing; vertical-only arc
-    sta zp_hero_jump_dir                ; 3
+    lda hero_prev_up                    ; 4  (4)  Non-zero iff UP was released last frame
+    beq @cmd_idle                       ; 2/3(6/7) UP held from previous frame -> idle (no bunny-hop)
+    lda hero_jump_cooldown              ; 4  (10)
+    bne @cmd_idle                       ; 2/3(12/13) Cooldown active -> ignore (idle, no buffer)
+    lda #HERO_JUMP_DIR_NONE             ; 2  (14) Preserve zp_hero_facing; vertical-only arc
+    sta zp_hero_jump_dir                ; 3  (17)
     jmp hero_launch_jump                ; 3+
 
 @cmd_down
@@ -1385,11 +1406,19 @@ hero_pmg_clear_p0 = hero_pmg_clear
 
 @cmd_jump
     ; HERO_CMD_JUMP_RIGHT (3) / HERO_CMD_JUMP_LEFT (4)
-    ; Note: holding UP+LEFT/RIGHT across landing naturally starts a new jump on return to STANDING.
-    sec                                 ; 2
-    sbc #HERO_CMD_JUMP_RIGHT            ; 2     0=RIGHT, 1=LEFT
-    sta zp_hero_facing                  ; 3
-    sta zp_hero_jump_dir                ; 3
+    ; During jump cooldown, act as plain walk in the held direction; once cooldown
+    ; expires, holding UP+LEFT/RIGHT starts the next jump automatically.
+    ldx hero_jump_cooldown              ; 4  (4)
+    beq @do_cmd_jump                    ; 2/3(6/7) Cooldown expired -> launch jump
+    sec                                 ; 2  (8)
+    sbc #(HERO_CMD_JUMP_RIGHT - HERO_CMD_WALK_RIGHT) ; 2 (10) 3->1 (WALK_RIGHT), 4->2 (WALK_LEFT)
+    sta zp_hero_cmd                     ; 3  (13)
+    jmp hero_update_walk                ; 3  (16) Act as plain walk during cooldown
+@do_cmd_jump
+    sec                                 ; 2  (9)
+    sbc #HERO_CMD_JUMP_RIGHT            ; 2  (11) 0=RIGHT, 1=LEFT
+    sta zp_hero_facing                  ; 3  (14)
+    sta zp_hero_jump_dir                ; 3  (17)
     jmp hero_launch_jump                ; 3+
 
 @cmd_idle
@@ -1740,6 +1769,8 @@ hero_pmg_clear_p0 = hero_pmg_clear
     ; Pressing FIRE on a ladder starts a normal jump and ends climbing
     lda zp_fire_pressed                 ; 3
     beq @no_fire                        ; 2/3
+    lda hero_jump_cooldown              ; 4  (4)  Cooldown active -> ignore FIRE, keep climbing
+    bne @no_fire                        ; 2/3(6/7)
     jmp hero_jump_from_ladder           ; 3+
 @no_fire
     lda #0                              ; 2

@@ -309,11 +309,13 @@ def test_room_display_list_alignment_and_uniform_style(
         assert mem[dlist_addr + 33] == 0x41
         assert (mem[dlist_addr + 34] | (mem[dlist_addr + 35] << 8)) == dlist_addr
 
-    # Test uniform-style room: status-line DLI #0 keeps room_dli_count == 1 and NMIEN == $C0
+    # Test uniform-style room with no enemy areas: status-line DLI #0 keeps room_dli_count == 1 and NMIEN == $C0
     start_id = labels["START_ROOM"]
     mem[labels["ROOM_FLAGS_BASE"] + (start_id - 1)] = labels["ROOM_FLAG_UNIFORM_STYLE"]
     mem[labels["ROOM_ROWSTYLE_LO_BASE"] + (start_id - 1)] = 0
     mem[labels["ROOM_ROWSTYLE_HI_BASE"] + (start_id - 1)] = 0
+    if "ROOM_ENEMY_AREA_COUNT_BASE" in labels:
+        mem[labels["ROOM_ENEMY_AREA_COUNT_BASE"] + (start_id - 1)] = 0
     run_subroutine(mpu, labels["GAME_ENTER"])
     assert mem[labels["ROOM_DLI_COUNT"]] == 1
     assert mem[labels["ROOM_DLI_STYLE"]] == 0

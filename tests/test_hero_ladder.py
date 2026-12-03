@@ -209,6 +209,7 @@ class HeroLadderModel:
     fire_pressed: int = 0
     prev_up: int = 1
     ammo: int = 0
+    jump_cooldown: int = 0
 
     @classmethod
     def from_emu(
@@ -425,6 +426,7 @@ class HeroLadderModel:
 
     def jump_from_ladder(self, joy_byte: int) -> None:
         self.fire_pressed = 0
+        self.jump_cooldown = self.labels["HERO_JUMP_COOLDOWN_FRAMES"]
         lr = joy_byte & 0x0C
         if lr == 0x08:  # LEFT only
             d = 1
@@ -459,6 +461,11 @@ class HeroLadderModel:
 
     def step(self, joy_byte: int, fire_pressed: int = 0) -> None:
         self._step_inner(joy_byte, fire_pressed)
+        if self.jump_cooldown > 0 and self.state not in (
+            self.labels["HERO_STATE_FALLING"],
+            self.labels["HERO_STATE_JUMPING"],
+        ):
+            self.jump_cooldown -= 1
         self.fire_pressed = 0
         self.prev_up = joy_byte & 0x01
 
@@ -472,9 +479,10 @@ class HeroLadderModel:
                 return
             if self.fire_pressed:
                 if self.ladder_under_feet():
-                    self.jump_from_ladder(joy_byte)
-                    return
-                if self.ammo > 0:
+                    if self.jump_cooldown == 0:
+                        self.jump_from_ladder(joy_byte)
+                        return
+                elif self.ammo > 0:
                     self.ammo -= 1
                     self.anim_set = (
                         self.labels["HERO_SHOOT_RIGHT"]
@@ -494,22 +502,27 @@ class HeroLadderModel:
             elif cmd in (1, 2):
                 self._step_walk(cmd)
             elif cmd in (3, 4):
-                d = cmd - 3
-                self.facing = d
-                self.jump_dir = d
-                self.anim_set = self.jump_set_for(d)
-                self.anim_timer = self.set_durs[self.anim_set]
-                self.anim_frame = 0
-                self.jump_idx = 0
-                self.walk_sub = 0
-                self.state = self.labels["HERO_STATE_JUMPING"]
-                self.dirty = 1
-                self._step_jump(joy_byte)
+                if self.jump_cooldown != 0:
+                    self._step_walk(cmd - 2)
+                else:
+                    self.jump_cooldown = self.labels["HERO_JUMP_COOLDOWN_FRAMES"]
+                    d = cmd - 3
+                    self.facing = d
+                    self.jump_dir = d
+                    self.anim_set = self.jump_set_for(d)
+                    self.anim_timer = self.set_durs[self.anim_set]
+                    self.anim_frame = 0
+                    self.jump_idx = 0
+                    self.walk_sub = 0
+                    self.state = self.labels["HERO_STATE_JUMPING"]
+                    self.dirty = 1
+                    self._step_jump(joy_byte)
             elif cmd == 8:
                 if self.ladder_behind():
                     self.enter_ladder()
                     self._step_ladder(joy_byte)
-                elif self.prev_up != 0:
+                elif self.prev_up != 0 and self.jump_cooldown == 0:
+                    self.jump_cooldown = self.labels["HERO_JUMP_COOLDOWN_FRAMES"]
                     self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
                     self.anim_set = self.jump_set_for(self.facing)
                     self.anim_timer = self.set_durs[self.anim_set]
@@ -683,7 +696,7 @@ class HeroLadderModel:
                 self.dirty = 1
 
     def _step_ladder(self, joy_byte: int) -> None:
-        if self.fire_pressed:
+        if self.fire_pressed and self.jump_cooldown == 0:
             self.jump_from_ladder(joy_byte)
             return
         moved = False
@@ -776,6 +789,7 @@ def _step_and_check(
     assert mem[labels["ZP_HERO_WALK_SUB"]] == model.walk_sub
     assert mem[labels["ZP_HERO_FELL_OUT"]] == model.fell_out
     assert mem[labels["ZP_FIRE_PRESSED"]] == model.fire_pressed
+    assert mem[labels["HERO_JUMP_COOLDOWN"]] == model.jump_cooldown
     assert (mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)) == model.ammo
     assert mem[labels["ZP_HERO_DIRTY"]] == 0
     if model.fell_out == 0:

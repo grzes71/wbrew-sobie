@@ -192,6 +192,7 @@ class HeroModel:
     dirty: int = 0
     prev_up: int = 1
     ammo: int = 0
+    jump_cooldown: int = 0
 
     @classmethod
     def from_emu(
@@ -380,24 +381,33 @@ class HeroModel:
         return tbl.get(joy_byte & 0x0F, 0)
 
     def step(self, joy_byte: int, fire_pressed: int = 0) -> None:
+        self._step_state(joy_byte, fire_pressed)
+        if self.jump_cooldown > 0 and self.state not in (
+            self.labels["HERO_STATE_FALLING"],
+            self.labels["HERO_STATE_JUMPING"],
+        ):
+            self.jump_cooldown -= 1
+        self.prev_up = joy_byte & 0x01
+        self.dirty = 0
+
+    def _step_state(self, joy_byte: int, fire_pressed: int = 0) -> None:
         self.dirty = 0
         if self.state == self.labels["HERO_STATE_STANDING"]:
             if not self.check_support():
                 self.enter_falling()
-                self.prev_up = joy_byte & 0x01
-                self.dirty = 0
                 return
             if fire_pressed and self.ammo > 0:
                 self.enter_shoot()
-                self.prev_up = joy_byte & 0x01
-                self.dirty = 0
                 return
             cmd = self.read_input(joy_byte)
-            if cmd == 0 or (cmd == 8 and self.prev_up == 0):
+            if cmd in (3, 4) and self.jump_cooldown != 0:
+                cmd -= 2
+            if cmd == 0 or (cmd == 8 and (self.prev_up == 0 or self.jump_cooldown != 0)):
                 self.walk_sub = 0
                 if self.anim_set != self.stand_set_for(self.facing) or self.anim_frame != self.labels["HERO_STAND_FRAME"]:
                     self.enter_standing()
             elif cmd == 8:
+                self.jump_cooldown = self.labels["HERO_JUMP_COOLDOWN_FRAMES"]
                 self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
                 self.anim_set = self.jump_set_for(self.facing)
                 self.anim_timer = self.set_durs[self.anim_set]
@@ -432,6 +442,7 @@ class HeroModel:
                             self.anim_frame = self.labels["HERO_STAND_FRAME"]
                             self.dirty = 1
             elif cmd in (3, 4):
+                self.jump_cooldown = self.labels["HERO_JUMP_COOLDOWN_FRAMES"]
                 self.facing = cmd - 3
                 self.jump_dir = self.facing
                 self.anim_set = self.jump_set_for(self.facing)
@@ -459,8 +470,6 @@ class HeroModel:
             self._step_squat(joy_byte)
         else:
             self._step_shoot()
-        self.prev_up = joy_byte & 0x01
-        self.dirty = 0
 
     def _step_jump(self) -> None:
         min_y = self.labels["HERO_MIN_PMG_Y"]
@@ -579,6 +588,7 @@ def _assert_matches_model(
     assert mem[labels["ZP_HERO_WALK_SUB"]] == model.walk_sub
     assert mem[labels["ZP_HERO_FELL_OUT"]] == model.fell_out
     assert mem[labels["HERO_PREV_UP"]] == model.prev_up
+    assert mem[labels["HERO_JUMP_COOLDOWN"]] == model.jump_cooldown
     assert (mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)) == model.ammo
     assert mem[labels["ZP_HERO_DIRTY"]] == 0
     if model.fell_out == 0:
@@ -1182,10 +1192,12 @@ def test_vertical_jump_held_up_no_bunny_hop_and_repress() -> None:
         _step_and_check(mpu, mem, labels, model, JOY_UP)
     assert model.y == start_y
 
-    for _ in range(5):
+    # Hold UP across the entire jump cooldown + 5 extra frames -> never re-jumps
+    for _ in range(model.jump_cooldown + 5):
         _step_and_check(mpu, mem, labels, model, JOY_UP)
         assert model.state == labels["HERO_STATE_STANDING"]
         assert model.y == start_y
+    assert model.jump_cooldown == 0
 
     # Release UP, then press UP again -> hops once
     _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
@@ -1447,6 +1459,9 @@ def test_fire_with_zero_ammo_is_inert_and_continues_normal_input() -> None:
     assert model.state == labels["HERO_STATE_JUMPING"]
     assert mem[labels["SFX_SHOT_IDX"]] == 0
     while model.state != labels["HERO_STATE_STANDING"]:
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+    # Wait out jump cooldown before testing fresh UP vertical jump
+    while model.jump_cooldown != 0:
         _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
 
     # Fresh UP + FIRE (ammo=0): launches vertical jump in same frame

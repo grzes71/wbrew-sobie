@@ -57,6 +57,7 @@ STATUS_RAM_END          = $3400
 ; --- Dynamic Room Display Buffers & Persistent Pickables Bitmap ($3440..$34DF) ---
 ROOM_DLIST_LEN          = 36        ; 3 blanks + ANTIC 2 LMS/DLI + BLANK1 + 24x ANTIC 4 (LMS) + JVB
 room_dlist              = $3440     ; Dynamic room Display List (36 bytes: $3440..$3463)
+hero_jump_cooldown      = $3464     ; 1 B: Grounded/ladder jump cooldown (0=ready, 1..HERO_JUMP_COOLDOWN_FRAMES)
 cur_row_style           = $3468     ; Active room per-row style cache (24 bytes: $3468..$347F)
 room_dli_style          = $3480     ; Target style ID per DLI transition (24 bytes: $3480..$3497)
 room_dli_count          = $3498     ; Active DLI count for current room (1..24; #0 = status->row 0)
@@ -67,8 +68,11 @@ PICKUP_BITMAP_CAP       = PICKUP_BITMAP_BYTES
 PICKUP_BITMAP_CAP       = 1
     .endif
 pickup_collected_bits   = $349A     ; Persistent collected pickables bitmap (cleared in game_enter only)
-    .if (room_dlist + ROOM_DLIST_LEN) > cur_row_style
-        .error "room_dlist overflows into cur_row_style!"
+    .if (room_dlist + ROOM_DLIST_LEN) > hero_jump_cooldown
+        .error "room_dlist overflows into hero_jump_cooldown!"
+    .endif
+    .if (hero_jump_cooldown + 1) > cur_row_style
+        .error "hero_jump_cooldown overflows into cur_row_style!"
     .endif
     .if (cur_row_style + ROOM_HEIGHT) > room_dli_style
         .error "cur_row_style overflows into room_dli_style!"

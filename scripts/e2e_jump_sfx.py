@@ -112,6 +112,13 @@ def _verify_jump_envelope(
         if a.peek(lab["ZP_HERO_STATE"], 1)[0] == lab["HERO_STATE_STANDING"]:
             break
     assert a.peek(lab["ZP_HERO_STATE"], 1)[0] == lab["HERO_STATE_STANDING"], f"{label}: did not land"
+    # Wait out jump cooldown so subsequent jump-SFX checks in this script can launch cleanly
+    for _ in range(lab["HERO_JUMP_COOLDOWN_FRAMES"] + 2):
+        if a.peek(lab["HERO_JUMP_COOLDOWN"], 1)[0] == 0:
+            break
+        pk = _step_to_sfx_idle(a, bp_pc)
+        assert _ch_regs(pk, 1)[1] == 0, f"{label}: CH1 active during jump cooldown"
+    assert a.peek(lab["HERO_JUMP_COOLDOWN"], 1)[0] == 0, f"{label}: jump cooldown did not expire"
 
 
 def main() -> int:
