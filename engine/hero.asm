@@ -74,6 +74,10 @@ GAME_PRIOR              = $21       ; P0..P3 in front of PF ($01) + P0|P1 OR-col
 HERO_HURT_BLINK_FRAMES  = 4         ; Half-period in PAL frames (~6.25 Hz full cycle)
 HERO_HURT_TAIL_FRAMES   = 12        ; Tail duration in PAL frames after last damage
 
+; --- Fall Damage Constants (tunable; short drops & ordinary jumps never hurt) ---
+HERO_FALL_SAFE_SCANLINES = 32       ; Safe fall distance in scanlines (4 cells; must be > HERO_JUMP_HEIGHT)
+HERO_FALL_DMG_PER_CELL  = 5         ; Energy lost per full 8 scanlines above HERO_FALL_SAFE_SCANLINES (1..255)
+
 ; --- Falling Vertical Step Table (PAL 1/50 s scanlines/frame, max <= 8 to prevent tunnelling) ---
 hero_fall_steps
     dta 1, 1, 2, 2, 3, 3, 4
@@ -177,6 +181,12 @@ HERO_STEP_SND_TBL_LEN   = * - hero_step_snd_tbl
     .endif
     .if (HERO_JUMP_COOLDOWN_FRAMES < 1) || (HERO_JUMP_COOLDOWN_FRAMES > 255)
         .error 'HERO_JUMP_COOLDOWN_FRAMES must be in 1..255 PAL frames'
+    .endif
+    .if (HERO_FALL_SAFE_SCANLINES <= HERO_JUMP_HEIGHT) || (HERO_FALL_SAFE_SCANLINES > 255)
+        .error 'HERO_FALL_SAFE_SCANLINES must be in (HERO_JUMP_HEIGHT+1)..255 so ordinary jumps never hurt'
+    .endif
+    .if (HERO_FALL_DMG_PER_CELL < 1) || (HERO_FALL_DMG_PER_CELL > 255)
+        .error 'HERO_FALL_DMG_PER_CELL must be in 1..255'
     .endif
 
 ; ------------------------------------------------------------------------------
@@ -1633,7 +1643,11 @@ hero_pmg_clear_p0 = hero_pmg_clear
     ldy #HERO_JUMP_SPEED_CC             ; 2
     jsr hero_try_step_x                 ; 6+    Continue committed jump horizontal velocity
 @no_air_x
-    ldx zp_hero_fall_idx                ; 3
+    ldx zp_hero_fall_idx                ; 3  (3)
+    bne @fall_start_ok                  ; 2/3(5/6) Record start Y on frame 1 (idx == 0) only
+    lda zp_hero_y                       ; 3  (8)
+    sta hero_fall_start_y               ; 4  (12)
+@fall_start_ok
     lda hero_fall_steps,x               ; 4     A = step (1..8 scanlines)
     sta zp_hero_tmp2                    ; 3
     cpx #(HERO_FALL_STEP_COUNT - 1)     ; 2
@@ -1668,7 +1682,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     jsr row_range_support               ; 6+    Land on blockable OR ladder rung
     bcc @no_landing                     ; 2/3
 
-    ; Landed cleanly on boundary (new_row * 8) -> snap and switch to STANDING
+    ; Landed cleanly on boundary (new_row * 8) -> snap, apply fall damage if excess > 0, and switch to STANDING
     pla                                 ; 4     Discard new_bottom_pf
     lda zp_hero_tmp2                    ; 3     new_row
     asl                                 ; 2
@@ -1677,6 +1691,30 @@ hero_pmg_clear_p0 = hero_pmg_clear
     clc                                 ; 2
     adc #HERO_TOP_TO_PF_BOTTOM          ; 2
     sta zp_hero_y                       ; 3
+    sec                                 ; 2  (2)  distance = landed zp_hero_y - hero_fall_start_y
+    sbc hero_fall_start_y               ; 4  (6)
+    bcc @no_fall_dmg                    ; 2/3(8/9) Guard: landed < start -> 0 damage
+    sec                                 ; 2  (10) excess = distance - HERO_FALL_SAFE_SCANLINES
+    sbc #HERO_FALL_SAFE_SCANLINES       ; 2  (12)
+    bcc @no_fall_dmg                    ; 2/3(14/15) distance < SAFE -> 0 damage
+    lsr                                 ; 2  (16)
+    lsr                                 ; 2  (18)
+    lsr                                 ; 2  (20) excess_cells = excess >> 3
+    beq @no_fall_dmg                    ; 2/3(22/23) 0 full cells above safe -> 0 damage
+    tax                                 ; 2  (24) X = excess_cells (1..27)
+    lda #0                              ; 2  (26) A = damage accumulator
+@fall_dmg_loop
+    clc                                 ; 2  (+2)
+    adc #HERO_FALL_DMG_PER_CELL         ; 2  (+4)
+    bcs @fall_dmg_sat                   ; 2/3(+6) Overflow (> 255) -> saturate
+    dex                                 ; 2  (+8)
+    bne @fall_dmg_loop                  ; 2/3(+11/iter, +10 last)
+    beq @apply_fall_dmg                 ; 3  Unconditional (Z=1 after DEX==0)
+@fall_dmg_sat
+    lda #255                            ; 2
+@apply_fall_dmg
+    jsr status_energy_dec               ; 6+    Update hero_energy, digits & hurt blink
+@no_fall_dmg
     jsr hero_enter_standing             ; 6+
     jmp hero_pmg_draw                   ; 3+
 

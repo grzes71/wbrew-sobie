@@ -605,6 +605,7 @@ def test_hero_jump_cooldown_constant_guard_rejects_out_of_range(
                 "hero_hurt_timer = $33FD",
                 "hero_hurt_phase = $33FE",
                 "hero_jump_cooldown = $3464",
+                "hero_fall_start_y = $3465",
                 "cur_room_id = $3499",
                 "PMG_BASE = $3800",
                 "PMG_P0 = $3C00",

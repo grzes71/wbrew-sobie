@@ -173,6 +173,11 @@ sterowania w silniku i powinno być aktualizowane razem z kodem.
 -   Obiekty **blockable** stanowią podłoże i ściany --- Koval nie może
     przez nie przechodzić.
 -   Gdy pod stopami Kovala nie ma podłoża (ani drabiny), Koval spada.
+    Wylądowanie po spadku wyższym niż **4 komórki** (`HERO_FALL_SAFE_SCANLINES = 32`
+    linii skanowania) odbiera energię proporcjonalnie do nadmiarowej wysokości
+    (`HERO_FALL_DMG_PER_CELL = 5` pkt za każde pełne 8 linii powyżej 32); zwykłe
+    skoki (`HERO_JUMP_HEIGHT = 27 < 32`) oraz krótkie zeskokki nigdy nie zadają
+    obrażeń (szczegóły w §6).
 -   Kucanie jest możliwe tylko na podłożu.
 -   Podczas chodzenia po podłożu na klatkach kontaktu stopy z ziemią
     odtwarzany jest cichy dźwięk kroków (POKEY CH2); w pozostałych
@@ -371,6 +376,18 @@ prostokątnych obszarów zajmowanych przez postać, pocisk i przeciwnika.
     `P0PL`/`P1PL`) są odczytywane w jednym punkcie na początku VBLANK
     (po wyrysowaniu całej klatki łącznie z pasmami DLI), po czym
     następuje pojedynczy zapis `HITCLR`.
+-   **Obrażenia od upadku (`HERO_STATE_FALLING`):** lądowanie na podłożu
+    `blockable` lub szczeblu drabiny po swobodnym spadaniu z wysokości
+    przekraczającej **4 komórki** (`HERO_FALL_SAFE_SCANLINES = 32` linii
+    skanowania, zawsze `> HERO_JUMP_HEIGHT = 27`) odbiera energię według wzoru
+    `((dystans - 32) >> 3) * HERO_FALL_DMG_PER_CELL` (`HERO_FALL_DMG_PER_CELL = 5`
+    pkt za każde pełne 8 linii powyżej progu, z nasyceniem do 255) przez
+    `status_energy_dec` (czerwone migotanie, przejście do `STATE_GAME_OVER_FAILURE`
+    przy `0`, bez dodatkowego dźwięku). Zwykłe skoki (pionowy i ukośny) oraz
+    krótkie spadki `<= 4` komórek nigdy nie zadają obrażeń; złapanie drabiny w
+    locie przerywa upadek bez obrażeń; skok z półki na niższy poziom mierzy
+    dystans od wierzchołka skoku; spadek przekraczający poziomą krawędź komnaty
+    zachowuje zapisaną wysokość startową.
 -   **Wizualna sygnalizacja obrażeń (czerwone migotanie, bez dźwięku):**
     każde rzeczywiste zmniejszenie energii Kovala (`status_energy_dec`)
     uruchamia/przedłuża migotanie duszka na czerwono (`HERO_HURT_COLOR0 = $34`,

@@ -283,6 +283,7 @@ def _build_bullet_harness(
                 "hazard_enemy_timer      = $33FF",
                 "room_dlist              = $3440",
                 "hero_jump_cooldown      = $3464",
+                "hero_fall_start_y       = $3465",
                 "cur_row_style           = $3468",
                 "room_dli_style          = $3480",
                 "room_dli_count          = $3498",

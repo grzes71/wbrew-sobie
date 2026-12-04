@@ -193,6 +193,8 @@ class HeroModel:
     prev_up: int = 1
     ammo: int = 0
     jump_cooldown: int = 0
+    energy: int = 100
+    fall_start_y: int = 0
 
     @classmethod
     def from_emu(
@@ -224,6 +226,8 @@ class HeroModel:
         m.y = (start_y_cell + 1) * 8 + labels["HERO_TOP_TO_PF_BOTTOM"]
         m.facing = labels["HERO_START_FACING"]
         m.ammo = mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)
+        m.energy = mem[labels["HERO_ENERGY"]]
+        m.fall_start_y = mem[labels["HERO_FALL_START_Y"]]
         if m.check_support():
             m.enter_standing()
         else:
@@ -508,6 +512,8 @@ class HeroModel:
     def _step_fall(self) -> None:
         if self.jump_dir < 0x80:
             self.try_step_x(self.jump_dir, self.labels["HERO_JUMP_SPEED_CC"])
+        if self.fall_idx == 0:
+            self.fall_start_y = self.y
         step = self.fall_steps[self.fall_idx]
         if self.fall_idx < len(self.fall_steps) - 1:
             self.fall_idx += 1
@@ -519,6 +525,13 @@ class HeroModel:
             col_l, col_r = self.footprint_cols()
             if self.row_range_blocked(new_row, col_l, col_r):
                 self.y = (new_row << 3) + self.labels["HERO_TOP_TO_PF_BOTTOM"]
+                dist = self.y - self.fall_start_y
+                safe = self.labels["HERO_FALL_SAFE_SCANLINES"]
+                if dist >= safe:
+                    excess_cells = (dist - safe) >> 3
+                    if excess_cells > 0:
+                        dmg = min(255, excess_cells * self.labels["HERO_FALL_DMG_PER_CELL"])
+                        self.energy = max(0, self.energy - dmg)
                 self.enter_standing()
                 return
         new_y = new_bot + self.labels["HERO_TOP_TO_PF_BOTTOM"]
@@ -589,6 +602,8 @@ def _assert_matches_model(
     assert mem[labels["ZP_HERO_FELL_OUT"]] == model.fell_out
     assert mem[labels["HERO_PREV_UP"]] == model.prev_up
     assert mem[labels["HERO_JUMP_COOLDOWN"]] == model.jump_cooldown
+    assert mem[labels["HERO_FALL_START_Y"]] == model.fall_start_y
+    assert mem[labels["HERO_ENERGY"]] == model.energy
     assert (mem[labels["HERO_AMMO_LO"]] | (mem[labels["HERO_AMMO_HI"]] << 8)) == model.ammo
     assert mem[labels["ZP_HERO_DIRTY"]] == 0
     if model.fell_out == 0:
