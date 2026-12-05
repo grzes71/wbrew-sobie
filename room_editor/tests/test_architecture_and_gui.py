@@ -698,3 +698,156 @@ def test_enemy_vertical_y_spinbox_resize_refusal_and_2d_canvas_drag(
 
     win.undo_stack.mark_clean()
     win.close()
+
+
+def test_objects_panel_filters_by_selected_group_and_clears_stale_selection(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """GUI test: switching groups in ObjectsView & RoomEditorView filters objects and clears stale state."""
+    png_a = _make_png(tmp_path / "images" / "a.png", 1)
+    png_b = _make_png(tmp_path / "images" / "b.png", 2)
+
+    win = MainWindow()
+    proj = win.project
+    proj.tags = ["shared", "only_g1"]
+    proj.object_groups = [
+        ObjectGroup(
+            name="g1",
+            image_path="images/a.png",
+            palettes=[NamedPalette("default", Palette())],
+            image=load_png(png_a),
+        ),
+        ObjectGroup(
+            name="g2",
+            image_path="images/b.png",
+            palettes=[NamedPalette("default", Palette())],
+            image=load_png(png_b),
+        ),
+        ObjectGroup(
+            name="g3_empty",
+            image_path="",
+            palettes=[NamedPalette("default", Palette())],
+            image=None,
+        ),
+    ]
+    proj.objects = [
+        GameObject(id=1, name="brick", group="g1", tags=["shared", "only_g1"], region=StampRegion(0, 0, 1, 1)),
+        GameObject(id=2, name="pillar", group="g1", tags=[], region=StampRegion(1, 0, 1, 1)),
+        GameObject(id=3, name="crystal", group="g2", tags=["shared"], region=StampRegion(0, 0, 1, 1)),
+    ]
+    proj.rooms = [Room(id=1, name="K1", pos=(0, 0), row_groups=["g1"] * ROOM_HEIGHT)]
+    proj.rebuild_glyph_tables()
+    win._bind_context()
+
+    ov = win.objects_view
+
+    def _listed_ids() -> list[int]:
+        return [
+            int(ov._obj_list.item(i).data(Qt.ItemDataRole.UserRole))
+            for i in range(ov._obj_list.count())
+        ]
+
+    # Initially g1 is selected -> lists only g1's objects [1, 2]
+    assert ov._selected_group_name == "g1"
+    assert _listed_ids() == [1, 2]
+
+    # Select object #1 in g1 -> properties panel populated
+    ov._obj_list.setCurrentRow(0)
+    assert ov._selected_object_id == 1
+    assert ov._edit_obj_name.text() == "brick"
+    assert ov._btn_del_obj.isEnabled()
+    assert ov._btn_apply_obj.isEnabled()
+    assert ov._tag_checkboxes["shared"].isChecked()
+
+    # Switch to g2 in the real QListWidget -> lists only g2's object [3], clears stale selection
+    ov._group_list.setCurrentRow(1)
+    assert ov._selected_group_name == "g2"
+    assert _listed_ids() == [3]
+    assert ov._selected_object_id is None
+    assert ov._obj_list.currentRow() == -1
+    assert ov._edit_obj_name.text() == ""
+    assert not ov._btn_del_obj.isEnabled()
+    assert not ov._btn_apply_obj.isEnabled()
+    assert not ov._tag_checkboxes["shared"].isChecked()
+    assert ov._stamp_widget._selected_object is None
+
+    # Global tag filter persists across group switches and intersects with group
+    idx_only_g1 = ov._combo_tag_filter.findData("only_g1")
+    assert idx_only_g1 > 0
+    ov._combo_tag_filter.setCurrentIndex(idx_only_g1)
+    assert _listed_ids() == []  # g2 has no object tagged only_g1
+    ov._group_list.setCurrentRow(0)  # switch back to g1 -> tag filter preserved!
+    assert ov._combo_tag_filter.currentData() == "only_g1"
+    assert _listed_ids() == [1]
+
+    # Clear tag filter and switch to empty group g3_empty -> empty list, +Add Object still enabled
+    ov._combo_tag_filter.setCurrentIndex(0)
+    ov._group_list.setCurrentRow(2)
+    assert _listed_ids() == []
+    assert ov._btn_add_obj.isEnabled()
+
+    # RoomEditorView: no "All Groups", scoped to selected group, cancels placement tool on group switch,
+    # preserves global tag filter, leaves placed instances of other groups editable, disables placement when empty.
+    rev = win.room_editor_view
+    assert rev._filter_group.findData("") == -1  # No "All Groups" entry
+    assert rev._filter_group.currentData() == "g1"
+    assert [
+        int(rev._object_list.item(i).data(Qt.ItemDataRole.UserRole))
+        for i in range(rev._object_list.count())
+    ] == [1, 2]
+
+    # Place a g1 instance on canvas, activate stamp tool with obj #1
+    proj.rooms[0].instances.append(ObjectInstance(1, 4, 4))
+    rev.set_tool("stamp")
+    rev._object_list.setCurrentRow(0)
+    rev._canvas._hover_cell = (6, 6)
+    assert rev._canvas._active_object is not None and rev._canvas._active_object.id == 1
+    assert len(rev._canvas._preview_instances()) == 1
+
+    # Switch to g2 -> lists only [3], cancels stamp tool -> "select", clears active object & ghost preview
+    rev._filter_group.setCurrentIndex(rev._filter_group.findData("g2"))
+    assert rev._canvas._active_object is None
+    assert rev._canvas._tool == "select"
+    assert rev._canvas._preview_instances() == []
+    assert [
+        int(rev._object_list.item(i).data(Qt.ItemDataRole.UserRole))
+        for i in range(rev._object_list.count())
+    ] == [3]
+    # Placed g1 instance remains on canvas and selectable
+    assert len(proj.rooms[0].instances) == 1
+    rev._canvas.select_indices({0})
+    assert rev._canvas.selected_indices() == {0}
+
+    # Global tag filter in RoomEditorView persists across group switch and intersects with group
+    rev._filter_tag.setCurrentIndex(rev._filter_tag.findData("only_g1"))
+    assert rev._object_list.count() == 0
+    rev._filter_group.setCurrentIndex(rev._filter_group.findData("g1"))
+    assert rev._filter_tag.currentData() == "only_g1"
+    assert [
+        int(rev._object_list.item(i).data(Qt.ItemDataRole.UserRole))
+        for i in range(rev._object_list.count())
+    ] == [1]
+
+    # Clear tag filter and switch to empty group g3_empty -> empty list
+    rev._filter_tag.setCurrentIndex(0)
+    rev._filter_group.setCurrentIndex(rev._filter_group.findData("g3_empty"))
+    assert rev._object_list.count() == 0
+
+    # Deleting all groups empties Objects panel and RoomEditorView palette, disables placement tools
+    proj.object_groups.clear()
+    ov.refresh()
+    rev.refresh()
+    assert _listed_ids() == []
+    assert not ov._btn_add_obj.isEnabled()
+    assert not ov._btn_del_obj.isEnabled()
+    assert not ov._btn_apply_obj.isEnabled()
+    assert rev._object_list.count() == 0
+    assert not rev._tool_buttons["stamp"].isEnabled()
+    assert not rev._tool_buttons["fill"].isEnabled()
+    assert not rev._tool_buttons["line"].isEnabled()
+    assert not rev._tool_buttons["rect"].isEnabled()
+    rev.set_tool("stamp")
+    assert rev._canvas._tool == "select"
+
+    win.undo_stack.mark_clean()
+    win.close()

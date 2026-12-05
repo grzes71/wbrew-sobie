@@ -139,6 +139,31 @@ object_groups:
   - {code: 121, data: "5555555555555555", src: [24, 6]}
   - {code: 122, data: "3CC330C0C330C00C", src: [20, 8]}
   - {code: 123, data: "0003C0000C00C00C", src: [21, 8]}
+- name: lab
+  image: images/lab.png
+  pixel_mapping: [0, 3, 1, 2]
+  palettes:
+  - {name: default, colbk: 0, colpf0: 150, colpf1: 14, colpf2: 146, colpf3: 52}
+  glyphs:
+  - {code: 1, data: "4545454545454545", src: [17, 0]}
+  - {code: 2, data: "00000A20228A8A00", src: [16, 1]}
+  - {code: 3, data: "008A2AAAAAAAAA00", src: [17, 1]}
+  - {code: 4, data: "0000A0A8A8AAAA00", src: [18, 1]}
+  - {code: 5, data: "CFCFCF300F000000", src: [16, 2]}
+  - {code: 6, data: "FFFFFF00FF000000", src: [17, 2]}
+  - {code: 7, data: "FFFFFF0CF0000000", src: [18, 2]}
+  - {code: 8, data: "CFCFCFCFCFCFCFCF", src: [24, 1]}
+  - {code: 9, data: "000000030C3333F3", src: [21, 1]}
+  - {code: 10, data: "00003FC03FFFFCC0", src: [22, 1]}
+  - {code: 11, data: "0000FC03FCFF3F03", src: [27, 1]}
+  - {code: 12, data: "000000C030CCCCCF", src: [28, 1]}
+  - {code: 13, data: "FC3F3F0F03000000", src: [21, 2]}
+  - {code: 14, data: "C03CC3FCFF3F0000", src: [22, 2]}
+  - {code: 15, data: "033CC33FFFFC0000", src: [27, 2]}
+  - {code: 16, data: "3FFCFCF0C0000000", src: [28, 2]}
+  - {code: 17, data: "0000FF00FFFF0000", src: [23, 1]}
+  - {code: 18, data: "FFFFFF003C3CFFFF", src: [21, 8]}
+  - {code: 19, data: "FFFFAA003C3CFFFF", src: [22, 8]}
 objects:
 - {id: 1, name: column1, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 0, y: 0, w: 4, h: 6}]}
 - {id: 2, name: arch, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 4, y: 0, w: 5, h: 6}]}
@@ -171,6 +196,16 @@ objects:
 - {id: 29, name: background_medium, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 20, y: 8, w: 2, h: 1}]}
 - {id: 30, name: background_small2, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 21, y: 8, w: 1, h: 1}]}
 - {id: 31, name: box_small, group: castle, tags: [], non-blockable: false, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 23, y: 11, w: 3, h: 2}]}
+- {id: 32, name: lamp_big, group: lab, tags: [], non-blockable: false, pickable: false, colpf3: true, animation_speed: 0, frames: [{x: 16, y: 0, w: 3, h: 3}]}
+- {id: 33, name: lamp_small, group: lab, tags: [], non-blockable: false, pickable: false, colpf3: true, animation_speed: 0, frames: [{x: 16, y: 1, w: 3, h: 2}]}
+- {id: 34, name: pipe_vertical, group: lab, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 24, y: 1, w: 1, h: 1}]}
+- {id: 35, name: pipe_tl, group: lab, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 21, y: 1, w: 2, h: 1}]}
+- {id: 36, name: pipe_tr, group: lab, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 27, y: 1, w: 2, h: 1}]}
+- {id: 37, name: pipe_bl, group: lab, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 21, y: 2, w: 2, h: 1}]}
+- {id: 38, name: pipe_br, group: lab, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 27, y: 2, w: 2, h: 1}]}
+- {id: 39, name: pipe_horizontal, group: lab, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 23, y: 1, w: 1, h: 1}]}
+- {id: 40, name: floor_1, group: lab, tags: [], non-blockable: false, pickable: false, colpf3: true, animation_speed: 0, frames: [{x: 21, y: 8, w: 1, h: 1}]}
+- {id: 41, name: floor_2, group: lab, tags: [], non-blockable: false, pickable: false, colpf3: true, animation_speed: 0, frames: [{x: 22, y: 8, w: 1, h: 1}]}
 rooms:
 - id: 1
   name: K1
@@ -348,7 +383,7 @@ rooms:
   pos: [-2, 0]
   row_groups: [{group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle, {group: castle, palette: brown}, {group: castle, palette: brown}, {group: castle, palette: brown}, {group: castle, palette: brown}, {group: castle, palette: brown}, {group: castle, palette: brown}, castle, castle, {group: castle, palette: pink}, {group: castle, palette: pink}, {group: castle, palette: pink}, {group: castle, palette: pink}, {group: castle, palette: pink}, {group: castle, palette: pink}, castle, castle]
   placed:
-  - {object: 20, x: 0, y: 0, repeat-y: 12}
+  - {object: 20, x: 0, y: 6, repeat-y: 9}
   - {object: 18, x: 3, y: 6}
   - {object: 4, x: 4, y: 6, repeat-x: 2}
   - {object: 4, x: 15, y: 6, repeat-x: 6}
@@ -397,5 +432,26 @@ rooms:
     rows: [16, 21]
     enemies:
     - {sprite: 1, x: 80, strategy: up-down, speed: fast, colors: [31]}
+- id: 5
+  name: K5
+  pos: [-3, 0]
+  row_groups: [lab]
+  placed:
+  - {object: 32, x: 2, y: 0}
+  - {object: 33, x: 8, y: 0}
+  - {object: 32, x: 14, y: 0}
+  - {object: 33, x: 22, y: 0}
+  - {object: 32, x: 27, y: 0}
+  - {object: 40, x: 0, y: 6, repeat-x: 40}
+  - {object: 41, x: 0, y: 7, repeat-x: 40}
+  - {object: 41, x: 0, y: 14, repeat-x: 40}
+  - {object: 40, x: 0, y: 15, repeat-x: 40}
+  - {object: 41, x: 0, y: 22, repeat-x: 40}
+  - {object: 40, x: 0, y: 23, repeat-x: 40}
+  - {object: 37, x: 0, y: 10}
+  - {object: 39, x: 2, y: 10, repeat-x: 22}
+  - {object: 34, x: 0, y: 9}
+  - {object: 34, x: 0, y: 8}
+  - {object: 34, x: 24, y: 8, repeat-y: 6}
 teleports: []
 start: {room: 1, x: 1, y: 1}

@@ -134,6 +134,12 @@ from room_editor.model.graph import (
     room_group_map,
     snap_to_grid,
 )
+from room_editor.model.objects_panel import (
+    PLACEMENT_TOOLS,
+    ObjectsPanelViewModel,
+    RoomPaletteViewModel,
+    filter_objects,
+)
 from room_editor.model.palette import (
     DEFAULT_PALETTE_NAME,
     NamedPalette,
@@ -341,4 +347,8 @@ __all__ = [
     "DeleteTeleportCommand",
     "SetStartPositionCommand",
     "UpdateDefaultPaletteCommand",
+    "ObjectsPanelViewModel",
+    "PLACEMENT_TOOLS",
+    "RoomPaletteViewModel",
+    "filter_objects",
 ]

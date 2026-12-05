@@ -61,6 +61,7 @@ from room_editor.model.glyphs import (
     MAX_OBJECT_FRAMES,
     StampRegion,
 )
+from room_editor.model.objects_panel import ObjectsPanelViewModel
 from room_editor.model.palette import (
     DEFAULT_PALETTE_NAME,
     NamedPalette,
@@ -108,16 +109,22 @@ class ObjectsView(QWidget):
         self._project = Project()
         self._undo_stack = UndoStack()
         self._project_file_provider = lambda: None
+        self._vm = ObjectsPanelViewModel(self._project)
 
-        self._selected_group_name: str | None = None
         self._selected_palette_name: str | None = None
         self._preview_palette_by_group: dict[str, str] = {}
-        self._clear_obj_selection = False
-        self._selected_object_id: int | None = None
         self._tag_checkboxes: dict[str, QCheckBox] = {}
         self._block_signals = False
 
         self._setup_ui()
+
+    @property
+    def _selected_group_name(self) -> str | None:
+        return self._vm.selected_group_name
+
+    @property
+    def _selected_object_id(self) -> int | None:
+        return self._vm.selected_object_id
 
     def set_project_file_provider(self, provider) -> None:
         self._project_file_provider = provider
@@ -217,17 +224,24 @@ class ObjectsView(QWidget):
         obj_layout = QVBoxLayout(obj_col)
 
         obj_btns = QHBoxLayout()
-        btn_add_obj = QPushButton("+ Add Object")
-        btn_add_obj.clicked.connect(self._on_add_object)
+        self._btn_add_obj = QPushButton("+ Add Object")
+        self._btn_add_obj.clicked.connect(self._on_add_object)
         self._btn_del_obj = QPushButton("Delete Object")
         self._btn_del_obj.clicked.connect(self._on_delete_object)
         self._btn_desel_obj = QPushButton("Deselect")
         self._btn_desel_obj.setToolTip("Clear object selection to create a new object from Stamp Image")
         self._btn_desel_obj.clicked.connect(self._on_deselect_object)
-        obj_btns.addWidget(btn_add_obj)
+        obj_btns.addWidget(self._btn_add_obj)
         obj_btns.addWidget(self._btn_del_obj)
         obj_btns.addWidget(self._btn_desel_obj)
         obj_layout.addLayout(obj_btns)
+
+        tag_filter_row = QHBoxLayout()
+        tag_filter_row.addWidget(QLabel("Tag filter:"))
+        self._combo_tag_filter = QComboBox()
+        self._combo_tag_filter.currentIndexChanged.connect(self._on_tag_filter_changed)
+        tag_filter_row.addWidget(self._combo_tag_filter, 1)
+        obj_layout.addLayout(tag_filter_row)
 
         self._obj_list = QListWidget()
         self._obj_list.currentRowChanged.connect(self._on_object_list_changed)
@@ -276,8 +290,8 @@ class ObjectsView(QWidget):
         self._lbl_anim_cells = QLabel("Static object")
         self._lbl_anim_cells.setStyleSheet("color: #aaa;")
 
-        btn_apply_obj = QPushButton("Apply Object Properties")
-        btn_apply_obj.clicked.connect(self._on_apply_object_props)
+        self._btn_apply_obj = QPushButton("Apply Object Properties")
+        self._btn_apply_obj.clicked.connect(self._on_apply_object_props)
 
         obj_form.addRow("ID (1..255):", self._spin_obj_id)
         obj_form.addRow("Name:", self._edit_obj_name)
@@ -288,7 +302,7 @@ class ObjectsView(QWidget):
         obj_form.addRow(self._chk_non_blockable)
         obj_form.addRow(self._chk_pickable)
         obj_form.addRow(self._chk_colpf3)
-        obj_form.addRow(btn_apply_obj)
+        obj_form.addRow(self._btn_apply_obj)
         obj_layout.addLayout(obj_form)
 
         tags_box = QGroupBox("Tags")
@@ -321,26 +335,45 @@ class ObjectsView(QWidget):
     def set_context(self, project: Project, undo_stack: UndoStack) -> None:
         self._project = project
         self._undo_stack = undo_stack
+        self._vm.set_project(project)
         self._preview_palette_by_group.clear()
         self._selected_palette_name = None
         self.refresh()
 
-    def select_group(self, group_name: str) -> None:
-        self._selected_group_name = group_name
+    def select_group(self, group_name: str | None) -> None:
+        self._vm.select_group(group_name)
         self.refresh()
 
-    def select_object(self, obj_id: int) -> None:
-        self._clear_obj_selection = False
-        self._selected_object_id = obj_id
+    def select_object(self, obj_id: int | None) -> None:
+        self._vm.select_object(obj_id)
         self.refresh()
 
     def _on_deselect_object(self) -> None:
-        self._clear_obj_selection = True
-        self._selected_object_id = None
+        self._vm.clear_object_selection()
         self._block_signals = True
         try:
             self._obj_list.clearSelection()
             self._obj_list.setCurrentRow(-1)
+            self._sync_object_panel()
+        finally:
+            self._block_signals = False
+
+    def _sync_tag_filter_combo(self) -> None:
+        self._combo_tag_filter.clear()
+        self._combo_tag_filter.addItem("All Tags", "")
+        for tag in self._vm.available_tags():
+            self._combo_tag_filter.addItem(tag, tag)
+        idx = self._combo_tag_filter.findData(self._vm.tag_filter)
+        self._combo_tag_filter.setCurrentIndex(idx if idx >= 0 else 0)
+
+    def _on_tag_filter_changed(self, _idx: int) -> None:
+        if self._block_signals:
+            return
+        tag = str(self._combo_tag_filter.currentData() or "")
+        self._vm.set_tag_filter(tag)
+        self._block_signals = True
+        try:
+            self._rebuild_object_list_items()
             self._sync_object_panel()
         finally:
             self._block_signals = False
@@ -361,14 +394,10 @@ class ObjectsView(QWidget):
 
     def _rebuild_object_list_items(self) -> None:
         self._obj_list.clear()
-        if not self._clear_obj_selection and (
-            self._selected_object_id is None
-            or self._project.get_object(self._selected_object_id) is None
-        ):
-            self._selected_object_id = (
-                self._project.objects[0].id if self._project.objects else None
-            )
-        for obj in sorted(self._project.objects, key=lambda o: o.id):
+        visible = self._vm.visible_objects()
+        sel_id = self._vm.selected_object_id
+        matched_item: QListWidgetItem | None = None
+        for obj in visible:
             grp = self._project.get_group(obj.group)
             preview_pal = None
             if grp is not None:
@@ -398,20 +427,19 @@ class ObjectsView(QWidget):
             )
             item.setData(Qt.ItemDataRole.UserRole, obj.id)
             self._obj_list.addItem(item)
-            if obj.id == self._selected_object_id:
-                self._obj_list.setCurrentItem(item)
+            if obj.id == sel_id:
+                matched_item = item
+        if matched_item is not None:
+            self._obj_list.setCurrentItem(matched_item)
+        else:
+            self._obj_list.clearSelection()
+            self._obj_list.setCurrentRow(-1)
 
     def refresh(self) -> None:
         self._block_signals = True
         try:
+            self._vm.reconcile()
             self._group_list.clear()
-            if (
-                self._selected_group_name is None
-                or self._project.get_group(self._selected_group_name) is None
-            ):
-                self._selected_group_name = (
-                    self._project.object_groups[0].name if self._project.object_groups else None
-                )
             for grp in self._project.object_groups:
                 if grp.image is not None:
                     status = "OK"
@@ -427,20 +455,21 @@ class ObjectsView(QWidget):
                 )
                 item.setData(Qt.ItemDataRole.UserRole, grp.name)
                 self._group_list.addItem(item)
-                if grp.name == self._selected_group_name:
+                if grp.name == self._vm.selected_group_name:
                     self._group_list.setCurrentItem(item)
 
             self._combo_obj_group.clear()
             for grp in self._project.object_groups:
                 self._combo_obj_group.addItem(grp.name, grp.name)
 
+            self._sync_tag_filter_combo()
             self._rebuild_object_list_items()
 
             for cb in self._tag_checkboxes.values():
                 self._tags_layout.removeWidget(cb)
                 cb.deleteLater()
             self._tag_checkboxes.clear()
-            for tag in self._project.tags:
+            for tag in self._vm.available_tags():
                 cb = QCheckBox(tag)
                 cb.toggled.connect(self._on_tag_toggled)
                 self._tags_layout.addWidget(cb)
@@ -509,12 +538,10 @@ class ObjectsView(QWidget):
             self._btn_pal_down.setEnabled(False)
 
     def _sync_object_panel(self) -> None:
-        obj = (
-            self._project.get_object(self._selected_object_id)
-            if self._selected_object_id is not None
-            else None
-        )
+        obj = self._vm.selected_object()
         enabled = obj is not None
+        self._btn_add_obj.setEnabled(self._vm.can_add_object())
+        self._btn_apply_obj.setEnabled(enabled)
         self._spin_obj_id.setEnabled(enabled)
         self._edit_obj_name.setEnabled(enabled)
         self._combo_obj_group.setEnabled(enabled)
@@ -558,11 +585,7 @@ class ObjectsView(QWidget):
             for tag, cb in self._tag_checkboxes.items():
                 cb.setChecked(tag in obj.tags)
 
-            display_grp = self._project.get_group(
-                self._selected_group_name if self._selected_group_name else obj.group
-            )
-            if display_grp is None:
-                display_grp = self._project.get_group(obj.group)
+            display_grp = self._vm.selected_group() or self._project.get_group(obj.group)
             pal_name = self._active_preview_palette_name(display_grp)
             self._stamp_widget.set_data(self._project, display_grp, obj, pal_name)
         else:
@@ -574,33 +597,26 @@ class ObjectsView(QWidget):
             self._chk_non_blockable.setChecked(False)
             self._chk_pickable.setChecked(False)
             self._chk_colpf3.setChecked(False)
-            grp = (
-                self._project.get_group(self._selected_group_name)
-                if self._selected_group_name is not None
-                else None
-            )
+            for cb in self._tag_checkboxes.values():
+                cb.setChecked(False)
+            grp = self._vm.selected_group()
             pal_name = self._active_preview_palette_name(grp)
             self._stamp_widget.set_data(self._project, grp, None, pal_name)
 
     def _on_group_list_changed(self, row: int) -> None:
-        if self._block_signals or row < 0:
+        if self._block_signals:
             return
-        self._selected_group_name = self._group_list.item(row).data(Qt.ItemDataRole.UserRole)
+        grp_name = (
+            str(self._group_list.item(row).data(Qt.ItemDataRole.UserRole))
+            if row >= 0 and self._group_list.item(row) is not None
+            else None
+        )
+        self._vm.select_group(grp_name)
         self._block_signals = True
         try:
             self._sync_group_panel()
-            grp = (
-                self._project.get_group(self._selected_group_name)
-                if self._selected_group_name
-                else None
-            )
-            obj = (
-                self._project.get_object(self._selected_object_id)
-                if self._selected_object_id is not None
-                else None
-            )
-            pal_name = self._active_preview_palette_name(grp)
-            self._stamp_widget.set_data(self._project, grp, obj, pal_name)
+            self._rebuild_object_list_items()
+            self._sync_object_panel()
         finally:
             self._block_signals = False
 
@@ -653,13 +669,13 @@ class ObjectsView(QWidget):
         self.preview_palette_changed.emit(grp.name, pal_name)
 
     def _on_object_list_changed(self, row: int) -> None:
-        if self._block_signals or row < 0:
+        if self._block_signals:
             return
-        self._clear_obj_selection = False
-        self._selected_object_id = int(self._obj_list.item(row).data(Qt.ItemDataRole.UserRole))
-        obj = self._project.get_object(self._selected_object_id)
-        if obj is not None and self._project.get_group(obj.group) is not None:
-            self._selected_group_name = obj.group
+        if row < 0 or self._obj_list.item(row) is None:
+            self._vm.clear_object_selection()
+        else:
+            obj_id = int(self._obj_list.item(row).data(Qt.ItemDataRole.UserRole))
+            self._vm.select_object(obj_id)
         self._block_signals = True
         try:
             self._sync_group_panel()
@@ -687,7 +703,7 @@ class ObjectsView(QWidget):
             image_status="none",
         )
         self._undo_stack.push_and_execute(AddGroupCommand(self._project, grp))
-        self._selected_group_name = name
+        self._vm.select_group(name)
         self._preview_palette_by_group[name] = DEFAULT_PALETTE_NAME
         self.model_changed.emit()
 
@@ -709,20 +725,7 @@ class ObjectsView(QWidget):
             )
             if ans != QMessageBox.StandardButton.Yes:
                 return
-        remaining = [
-            g for g in self._project.object_groups if g.name != self._selected_group_name
-        ]
-        fallback_group = remaining[0].name if remaining else ""
-        fallback_palette = remaining[0].default_palette_name if remaining else ""
-        self._undo_stack.push_and_execute(
-            DeleteGroupCommand(
-                self._project,
-                self._selected_group_name,
-                fallback_group=fallback_group,
-                fallback_palette=fallback_palette,
-            )
-        )
-        self._selected_group_name = None
+        self._vm.delete_selected_group(self._undo_stack)
         self.model_changed.emit()
 
     def _on_rename_group(self) -> None:
@@ -742,10 +745,7 @@ class ObjectsView(QWidget):
             return
         if grp.name in self._preview_palette_by_group:
             self._preview_palette_by_group[new_name] = self._preview_palette_by_group.pop(grp.name)
-        self._undo_stack.push_and_execute(
-            UpdateGroupCommand(self._project, grp, name=new_name)
-        )
-        self._selected_group_name = new_name
+        self._vm.rename_selected_group(self._undo_stack, new_name)
         self.model_changed.emit()
 
     def _on_add_palette(self) -> None:
@@ -1089,41 +1089,30 @@ class ObjectsView(QWidget):
         self._on_create_from_selection(sel)
 
     def _on_create_from_selection(self, region: StampRegion) -> None:
+        grp = self._vm.selected_group()
+        if grp is None:
+            QMessageBox.warning(self, "No Group", "Create and select an object group before creating objects.")
+            return
         new_id = self._project.next_free_object_id()
         if new_id is None:
             QMessageBox.warning(self, "Object Limit", f"Cannot exceed {MAX_OBJECTS} objects.")
             return
-        if not self._project.object_groups:
-            QMessageBox.warning(self, "No Group", "Create an object group before creating objects.")
-            return
-        grp_name = self._selected_group_name or self._project.object_groups[0].name
-        grp = self._project.get_group(grp_name)
-        if grp is None or grp.image is None:
+        if grp.image is None:
             QMessageBox.warning(
                 self,
                 "No PNG Image",
-                f"Load a valid indexed PNG image for group '{grp_name}' before creating objects.",
+                f"Load a valid indexed PNG image for group '{grp.name}' before creating objects.",
             )
             return
 
-        check = self._project.check_region_glyph_budget(grp_name, region)
+        check = self._project.check_region_glyph_budget(grp.name, region)
         if not check.ok:
             QMessageBox.warning(self, "Cannot Create Object", check.error_message)
             return
 
-        existing_names = {o.name for o in self._project.objects}
-        idx = new_id
-        while f"obj_{idx}" in existing_names:
-            idx += 1
-        obj = GameObject(
-            id=new_id,
-            name=f"obj_{idx}",
-            group=grp_name,
-            region=region,
-        )
-        self._undo_stack.push_and_execute(AddObjectCommand(self._project, obj))
-        self._clear_obj_selection = False
-        self._selected_object_id = obj.id
+        obj = self._vm.add_object(self._undo_stack, region=region)
+        if obj is None:
+            return
         self.model_changed.emit()
 
     def _on_add_frame_from_selection(self, region: StampRegion) -> None:
@@ -1361,8 +1350,7 @@ class ObjectsView(QWidget):
             )
             if ans != QMessageBox.StandardButton.Yes:
                 return
-        self._undo_stack.push_and_execute(DeleteObjectCommand(self._project, obj.id))
-        self._selected_object_id = None
+        self._vm.delete_selected_object(self._undo_stack)
         self.model_changed.emit()
 
     def _on_apply_object_props(self) -> None:
@@ -1467,7 +1455,10 @@ class ObjectsView(QWidget):
                 animation_speed=new_speed,
             )
         )
-        self._selected_object_id = new_id
+        if new_group == self._vm.selected_group_name:
+            self._vm.select_object(new_id)
+        else:
+            self._vm.clear_object_selection()
         self.model_changed.emit()
 
     def _on_tag_toggled(self, _checked: bool) -> None:

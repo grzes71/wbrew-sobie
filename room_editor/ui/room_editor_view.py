@@ -46,6 +46,7 @@ from room_editor.model.enemies import (
     validate_area_rows,
 )
 from room_editor.model.graph import compute_edge_passages, get_adjacent_rooms
+from room_editor.model.objects_panel import PLACEMENT_TOOLS, RoomPaletteViewModel
 from room_editor.model.palette import PalPaletteTable
 from room_editor.model.project import (
     ANTIC4_PIXEL_ASPECT_X,
@@ -253,6 +254,10 @@ class RoomGridCanvas(QWidget):
 
     def set_active_object(self, obj: GameObject | None) -> None:
         self._active_object = obj
+        if obj is None:
+            self._drag_start_cell = None
+            self._drag_current_cell = None
+            self._last_stamp_cell = None
         self.update()
 
     def set_placement_amount(self, amount: int) -> None:
@@ -1072,6 +1077,7 @@ class RoomEditorView(QWidget):
         self._renderer = renderer
         self._project = Project()
         self._undo_stack = UndoStack()
+        self._palette_vm = RoomPaletteViewModel(self._project, initial_tool="stamp")
         self._current_room_id: int | None = None
         self._last_clicked_row: int | None = None
         self._preview_palette_by_group: dict[str, str] = {}
@@ -1118,12 +1124,12 @@ class RoomEditorView(QWidget):
         hint_lbl.setStyleSheet("color: #aaa; font-size: 11px;")
         left_layout.addWidget(hint_lbl)
 
-        # Filters (F-20)
+        # Filters (F-20): group-scoped object list + project-global tag filter
         filter_row = QHBoxLayout()
         self._filter_group = QComboBox()
-        self._filter_group.currentIndexChanged.connect(self._on_filter_or_preview_changed)
+        self._filter_group.currentIndexChanged.connect(self._on_filter_group_changed)
         self._filter_tag = QComboBox()
-        self._filter_tag.currentIndexChanged.connect(self._refresh_object_list)
+        self._filter_tag.currentIndexChanged.connect(self._on_filter_tag_changed)
         filter_row.addWidget(self._filter_group)
         filter_row.addWidget(self._filter_tag)
         left_layout.addLayout(filter_row)
@@ -1240,6 +1246,7 @@ class RoomEditorView(QWidget):
     def set_context(self, project: Project, undo_stack: UndoStack) -> None:
         self._project = project
         self._undo_stack = undo_stack
+        self._palette_vm.set_project(project)
         self.refresh()
 
     def set_current_room(self, room_id: int) -> None:
@@ -1247,9 +1254,18 @@ class RoomEditorView(QWidget):
         self.refresh()
 
     def set_tool(self, tool: ToolName) -> None:
-        if tool in self._tool_buttons:
-            self._tool_buttons[tool].setChecked(True)
-        self._canvas.set_tool(tool)
+        self._palette_vm.set_tool(tool)
+        self._sync_tool_controls()
+
+    def _sync_tool_controls(self) -> None:
+        placement_ok = self._palette_vm.placement_tools_enabled()
+        for t in PLACEMENT_TOOLS:
+            if t in self._tool_buttons:
+                self._tool_buttons[t].setEnabled(placement_ok)  # type: ignore[index]
+        active = self._palette_vm.active_tool
+        if active in self._tool_buttons:
+            self._tool_buttons[active].setChecked(True)  # type: ignore[index]
+        self._canvas.set_tool(active)  # type: ignore[arg-type]
 
     def set_grid_visible(self, visible: bool) -> None:
         self._chk_grid.setChecked(visible)
@@ -1301,29 +1317,29 @@ class RoomEditorView(QWidget):
         self._row_group_combo.blockSignals(False)
         self._populate_row_palette_combo(preferred=prev_row_pal)
 
+        # Reconcile palette view-model (group-scoped objects + global tag filter)
+        self._palette_vm.reconcile()
+
         # Filter combos
-        prev_fg = self._filter_group.currentData()
         self._filter_group.blockSignals(True)
         self._filter_group.clear()
-        self._filter_group.addItem("All Groups", "")
         for grp in self._project.object_groups:
             self._filter_group.addItem(grp.name, grp.name)
-        if prev_fg:
-            idx = self._filter_group.findData(prev_fg)
-            if idx >= 0:
-                self._filter_group.setCurrentIndex(idx)
+        if self._palette_vm.selected_group_name is not None:
+            idx = self._filter_group.findData(self._palette_vm.selected_group_name)
+            self._filter_group.setCurrentIndex(idx if idx >= 0 else -1)
+        else:
+            self._filter_group.setCurrentIndex(-1)
+        self._filter_group.setEnabled(bool(self._project.object_groups))
         self._filter_group.blockSignals(False)
 
-        prev_ft = self._filter_tag.currentData()
         self._filter_tag.blockSignals(True)
         self._filter_tag.clear()
         self._filter_tag.addItem("All Tags", "")
-        for tag in self._project.tags:
+        for tag in self._palette_vm.available_tags():
             self._filter_tag.addItem(tag, tag)
-        if prev_ft:
-            idx = self._filter_tag.findData(prev_ft)
-            if idx >= 0:
-                self._filter_tag.setCurrentIndex(idx)
+        idx = self._filter_tag.findData(self._palette_vm.tag_filter)
+        self._filter_tag.setCurrentIndex(idx if idx >= 0 else 0)
         self._filter_tag.blockSignals(False)
 
         room = (
@@ -1338,6 +1354,7 @@ class RoomEditorView(QWidget):
         self._sync_animate_timer()
         self._sync_preview_pal_combo()
         self._refresh_object_list()
+        self._sync_tool_controls()
         self._sync_animate_timer()
 
     def set_preview_palette(self, group_name: str, palette_name: str) -> None:
@@ -1367,15 +1384,7 @@ class RoomEditorView(QWidget):
         self._populate_row_palette_combo(preferred=prev_pal)
 
     def _preview_target_group_name(self) -> str:
-        fg = self._filter_group.currentData() or ""
-        if fg:
-            return str(fg)
-        cur_item = self._object_list.currentItem()
-        if cur_item is not None:
-            obj = self._project.get_object(int(cur_item.data(Qt.ItemDataRole.UserRole)))
-            if obj is not None:
-                return obj.group
-        return self._project.object_groups[0].name if self._project.object_groups else ""
+        return self._palette_vm.selected_group_name or ""
 
     def _sync_preview_pal_combo(self) -> None:
         grp_name = self._preview_target_group_name()
@@ -1393,9 +1402,19 @@ class RoomEditorView(QWidget):
             self._preview_pal_combo.setEnabled(False)
         self._preview_pal_combo.blockSignals(False)
 
-    def _on_filter_or_preview_changed(self, _idx: int) -> None:
+    def _on_filter_group_changed(self, _idx: int) -> None:
+        grp_data = self._filter_group.currentData()
+        grp_name = str(grp_data) if grp_data else None
+        self._palette_vm.select_group(grp_name)
         self._sync_preview_pal_combo()
         self._refresh_object_list()
+        self._sync_tool_controls()
+
+    def _on_filter_tag_changed(self, _idx: int) -> None:
+        tag = str(self._filter_tag.currentData() or "")
+        self._palette_vm.set_tag_filter(tag)
+        self._refresh_object_list()
+        self._sync_tool_controls()
 
     def _on_preview_pal_combo_changed(self, _idx: int) -> None:
         grp_name = self._preview_target_group_name()
@@ -1405,21 +1424,13 @@ class RoomEditorView(QWidget):
             self._refresh_object_list()
 
     def _refresh_object_list(self) -> None:
-        selected_id = (
-            self._object_list.currentItem().data(Qt.ItemDataRole.UserRole)
-            if self._object_list.currentItem()
-            else None
-        )
-        grp_filter = self._filter_group.currentData() or ""
-        tag_filter = self._filter_tag.currentData() or ""
+        visible = self._palette_vm.visible_objects()
+        selected_id = self._palette_vm.selected_object_id
 
         self._object_list.blockSignals(True)
         self._object_list.clear()
-        for obj in sorted(self._project.objects, key=lambda o: o.id):
-            if grp_filter and obj.group != grp_filter:
-                continue
-            if tag_filter and tag_filter not in obj.tags:
-                continue
+        matched_item: QListWidgetItem | None = None
+        for obj in visible:
             grp = self._project.get_group(obj.group)
             preview_pal = None
             if grp is not None:
@@ -1445,12 +1456,16 @@ class RoomEditorView(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, obj.id)
             self._object_list.addItem(item)
             if obj.id == selected_id:
-                self._object_list.setCurrentItem(item)
+                matched_item = item
 
-        if self._object_list.currentRow() < 0 and self._object_list.count() > 0:
-            self._object_list.setCurrentRow(0)
+        if matched_item is not None:
+            self._object_list.setCurrentItem(matched_item)
+        else:
+            self._object_list.clearSelection()
+            self._object_list.setCurrentRow(-1)
         self._object_list.blockSignals(False)
-        self._on_object_selected(self._object_list.currentRow())
+        self._canvas.set_active_object(self._palette_vm.selected_object())
+        self._sync_amount_control()
 
     def _on_room_combo_changed(self, _idx: int) -> None:
         data = self._room_combo.currentData()
@@ -1463,20 +1478,22 @@ class RoomEditorView(QWidget):
         self._gutter.set_context(self._project, room)
         self._canvas.set_context(self._project, self._undo_stack, room)
         self._enemy_panel.set_context(self._project, self._undo_stack, room)
+        self._palette_vm.reconcile()
+        self._refresh_object_list()
+        self._sync_tool_controls()
         self._reset_anim_preview_state()
         self._sync_animate_timer()
-        self._sync_amount_control()
 
     def _on_object_selected(self, row: int) -> None:
-        if row < 0:
+        if row < 0 or self._object_list.item(row) is None:
+            self._palette_vm.clear_object_selection()
             self._canvas.set_active_object(None)
             self._sync_amount_control()
             return
         item = self._object_list.item(row)
         obj_id = int(item.data(Qt.ItemDataRole.UserRole))
-        self._canvas.set_active_object(self._project.get_object(obj_id))
-        if not (self._filter_group.currentData() or ""):
-            self._sync_preview_pal_combo()
+        self._palette_vm.select_object(obj_id)
+        self._canvas.set_active_object(self._palette_vm.selected_object())
         self._sync_amount_control()
 
     def _active_room(self) -> Room | None:

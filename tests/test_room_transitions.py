@@ -115,8 +115,8 @@ def _build_synthetic_multiroom_xex(tmp_path: Path) -> tuple[Path, Path]:
     img_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT_DIR / img_rel, img_dst)
 
-    # Select objects dynamically by properties rather than hardcoded IDs
-    objs = copy.deepcopy(base_doc["objects"])
+    # Select objects dynamically by properties rather than hardcoded IDs (scoped to castle_grp)
+    objs = [copy.deepcopy(o) for o in base_doc["objects"] if o.get("group") == castle_grp["name"]]
     solid_1x1 = next(
         (o for o in objs if not o.get("non-blockable") and o["frames"][0]["w"] == 1 and o["frames"][0]["h"] == 1),
         None,
