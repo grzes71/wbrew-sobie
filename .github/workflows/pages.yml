@@ -1,0 +1,73 @@
+name: Deploy game page to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One Pages deployment at a time; never cancel a running deployment.
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build XEX & landing page
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # git describe needs tags and history
+
+      - name: Build funky_koval.xex
+        uses: ./.github/actions/build-xex
+
+      - name: Assemble static site
+        run: |
+          mkdir -p _site
+          cp site/index.html _site/index.html
+          cp cover.png funky_koval.xex _site/
+          touch _site/.nojekyll
+
+          version="$(git describe --tags --always --dirty)"
+          commit="$(git rev-parse --short HEAD)"
+          build_date="$(date -u +%Y-%m-%d)"
+          xex_size="$(stat -c %s funky_koval.xex)"
+          sed -i \
+            -e "s|__VERSION__|${version}|g" \
+            -e "s|__COMMIT__|${commit}|g" \
+            -e "s|__BUILD_DATE__|${build_date}|g" \
+            -e "s|__XEX_SIZE__|${xex_size}|g" \
+            -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
+            _site/index.html
+          ls -l _site
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

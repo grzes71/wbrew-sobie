@@ -51,8 +51,6 @@ gen/
 Thumbs.db
 *.bak
 
-# Node & Web Portal
-node_modules/
-website/node_modules/
-website/dist/
-website/.astro/
+# GitHub Pages build output
+_site/
+changelog.md
