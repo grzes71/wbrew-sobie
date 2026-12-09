@@ -1,0 +1,55 @@
+name: Build funky_koval.xex
+description: >
+  Installs Python build dependencies and MADS (Linux), then runs the Makefile
+  pipeline up to the XEX binary and the memory map check.
+
+inputs:
+  python-version:
+    description: Python version used by the build scripts.
+    default: '3.14'
+  mads-version:
+    description: Mad-Assembler release tag (tebe6502/Mad-Assembler).
+    default: '2.1.6'
+
+outputs:
+  xex-path:
+    description: Path of the built XEX file.
+    value: funky_koval.xex
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+        cache-dependency-path: requirements.txt
+
+    - name: Install Python build dependencies (without PySide6)
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        # PySide6 is only needed by the desktop editors, not by the build pipeline.
+        grep -viE '^\s*pyside6' requirements.txt > "$RUNNER_TEMP/requirements-build.txt"
+        pip install -r "$RUNNER_TEMP/requirements-build.txt"
+
+    - name: Install Mad-Assembler (MADS)
+      shell: bash
+      env:
+        MADS_VERSION: ${{ inputs.mads-version }}
+      run: |
+        mads_dir="$RUNNER_TEMP/mads"
+        mkdir -p "$mads_dir"
+        curl -L -f -s -S \
+          "https://raw.githubusercontent.com/tebe6502/Mad-Assembler/${MADS_VERSION}/bin/linux_x86_64/mads" \
+          -o "$mads_dir/mads"
+        chmod +x "$mads_dir/mads"
+        echo "MADS=$mads_dir/mads" >> "$GITHUB_ENV"
+
+    - name: Build XEX and check memory map
+      shell: bash
+      run: |
+        make PYTHON=python MADS="$MADS" xex check_memory
+        test -s funky_koval.xex
+        echo "Built funky_koval.xex ($(stat -c %s funky_koval.xex) bytes)"
