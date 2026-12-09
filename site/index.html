@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Funky Koval – Wbrew Sobie (Atari 8-bit)</title>
+  <meta name="description" content="Przygodowa gra akcji dla Atari 800XL / 65XE. Pobierz najnowszy plik XEX.">
+  <style>
+    :root { color-scheme: dark; --bg: #10131a; --fg: #e8e6df; --muted: #9a9a92; --accent: #f2a93b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg);
+           font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 860px; margin: 0 auto; padding: 2.5rem 1.25rem 3rem; }
+    h1 { font-size: clamp(1.8rem, 5vw, 2.6rem); line-height: 1.15; margin: 0 0 .25rem; }
+    .sub { color: var(--muted); margin: 0 0 1.75rem; }
+    img.cover { width: 100%; height: auto; border-radius: 6px; display: block; image-rendering: pixelated; }
+    .download { display: inline-block; margin: 1.75rem 0 .5rem; padding: .8rem 1.4rem; border-radius: 6px;
+                background: var(--accent); color: #1a1205; font-weight: 600; text-decoration: none; }
+    .download:hover { filter: brightness(1.08); }
+    .meta { color: var(--muted); font-size: .9rem; margin: 0 0 2rem; }
+    h2 { font-size: 1.2rem; margin: 2rem 0 .5rem; }
+    ul { padding-left: 1.2rem; }
+    a { color: var(--accent); }
+    code { background: #1c212b; padding: .1em .35em; border-radius: 4px; }
+    footer { color: var(--muted); font-size: .85rem; margin-top: 3rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Funky Koval – Wbrew Sobie</h1>
+  <p class="sub">Przygodowa gra akcji dla Atari 800XL / 65XE (64 KB RAM, MOS 6502)</p>
+
+  <img class="cover" src="cover.png" alt="Ekran gry Funky Koval – Wbrew Sobie" width="1536" height="1024">
+
+  <a class="download" href="funky_koval.xex" download>Pobierz funky_koval.xex</a>
+  <p class="meta">Wersja <code>__VERSION__</code> · commit <code>__COMMIT__</code> · zbudowano __BUILD_DATE__ · __XEX_SIZE__ bajtów</p>
+
+  <h2>O grze</h2>
+  <p>Eksploracja komnat, klucze i zamknięte drzwi, drabiny, skoki, przeciwnicy i strzelanie przy ograniczonej amunicji.
+     Gra działa na standardowym Atari 800XL / 65XE bez rozszerzeń pamięci.</p>
+
+  <h2>Jak uruchomić</h2>
+  <ul>
+    <li>W emulatorze (np. Altirra): otwórz pobrany plik <code>funky_koval.xex</code> (Boot Image).</li>
+    <li>Na prawdziwym Atari: wczytaj plik XEX z SIO2SD, FujiNet lub innego urządzenia z loaderem plików binarnych.</li>
+    <li>Sterowanie: joystick w porcie 1.</li>
+  </ul>
+
+  <p>To wersja rozwojowa, budowana automatycznie z gałęzi <code>main</code>.
+     Wydania z historią zmian: <a href="https://github.com/__REPO__/releases">GitHub Releases</a>.</p>
+
+  <footer>Kod źródłowy: <a href="https://github.com/__REPO__">github.com/__REPO__</a></footer>
+</main>
+</body>
+</html>
