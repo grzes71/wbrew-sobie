@@ -1817,9 +1817,10 @@ col_bit_mask
     sty room_dli_count
 
     ; 3. Apply status-line style to OS shadows & hardware registers (loaded by OS VBI
-    ;    at top of frame). Keep COLOR0/COLOR3 at row 0 values (unused by ANTIC 2) so
-    ;    DLI #0 only needs CHBASE/COLBK/COLPF1/COLPF2 before row 0 pixel 0.
-    lda #>status_font
+    ;    at top of frame). Uses title_charset_2 ($4800), which embeds fonts/font.fnt
+    ;    at GAME_FONT_GLYPH_OFFSET. Keep COLOR0/COLOR3 at row 0 values (unused by
+    ;    ANTIC 2) so DLI #0 only needs CHBASE/COLBK/COLPF1/COLPF2 before row 0 pixel 0.
+    lda #>title_charset_2
     sta CHBAS
     sta CHBASE
     lda #$02                    ; Normal video + inverse video bit enabled (glyph 128)

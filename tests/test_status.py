@@ -136,16 +136,90 @@ def emu() -> tuple[MPU, bytearray, dict[str, int]]:
 # ---------------------------------------------------------------------------
 
 
-def test_status_font_alignment_and_binary_identity(
+def test_title_charset_2_alignment_and_embedded_font_identity(
     emu: tuple[MPU, bytearray, dict[str, int]],
 ) -> None:
-    """status_font is 1 KB aligned and matches fonts/font.fnt byte-for-byte."""
+    """title_charset_2 is 1 KB aligned, embeds font.fnt[0:82*8] at offset 46, and has key glyphs at 120..127."""
     _mpu, mem, labels = emu
-    font_addr = labels["STATUS_FONT"]
-    assert (font_addr & 0x03FF) == 0, f"status_font (${font_addr:04X}) must be 1 KB aligned"
+    assert "STATUS_FONT" not in labels, "Legacy status_font must be removed from binary"
+    charset_addr = labels["TITLE_CHARSET_2"]
+    assert (charset_addr & 0x03FF) == 0, f"title_charset_2 (${charset_addr:04X}) must be 1 KB aligned"
+
+    glyph_off = labels["GAME_FONT_GLYPH_OFFSET"]
+    glyph_cnt = labels["GAME_FONT_GLYPH_COUNT"]
+    assert glyph_off == 46
+    assert glyph_cnt == 82
+
     raw_font = GAME_FONT.read_bytes()
     assert len(raw_font) == 1024
-    assert bytes(mem[font_addr : font_addr + 1024]) == raw_font
+
+    # Glyphs 46..127 in title_charset_2 must equal font.fnt[0 : 82*8]
+    embedded = bytes(mem[charset_addr + glyph_off * 8 : charset_addr + (glyph_off + glyph_cnt) * 8])
+    assert embedded == raw_font[: glyph_cnt * 8]
+
+    # Glyphs 120..127 in title_charset_2 must equal font.fnt glyphs 74..81 (keys 1..4)
+    key_base = labels["STATUS_CH_KEY_BASE"]
+    assert key_base == 120
+    key_glyphs = bytes(mem[charset_addr + key_base * 8 : charset_addr + (key_base + 8) * 8])
+    assert key_glyphs == raw_font[74 * 8 : 82 * 8]
+
+
+def test_status_bar_rendered_glyphs_match_font_fnt(
+    emu: tuple[MPU, bytearray, dict[str, int]],
+) -> None:
+    """Regression: every screen code written to STATUS_LINE_VRAM resolves via active CHBAS to the exact font.fnt glyph."""
+    mpu, mem, labels = emu
+    raw_font = GAME_FONT.read_bytes()
+
+    def font_glyph(idx: int) -> bytes:
+        return raw_font[idx * 8 : (idx + 1) * 8]
+
+    run_subroutine(mpu, labels["GAME_ENTER"])
+
+    chbas = mem[0x02F4]   # OS CHBAS shadow set by room_setup_display
+    chbase = mem[0xD409]  # Hardware CHBASE set by room_setup_display
+    assert chbas == chbase
+    charset_addr = chbas << 8
+    assert charset_addr == labels["TITLE_CHARSET_2"]
+
+    def rendered_glyph(screen_code: int) -> bytes:
+        idx = screen_code & 0x7F
+        return bytes(mem[charset_addr + idx * 8 : charset_addr + (idx + 1) * 8])
+
+    vram = labels["STATUS_LINE_VRAM"]
+
+    # 1. Energy & ammo icons match font.fnt glyphs 63 and 64
+    assert rendered_glyph(mem[vram + labels["STATUS_ENERGY_ICON_COL"]]) == font_glyph(63)
+    assert rendered_glyph(mem[vram + labels["STATUS_AMMO_ICON_COL"]]) == font_glyph(64)
+
+    # 2. Space / empty cells (separators and uncollected key slots) match font.fnt glyph 0 (all zeros)
+    assert font_glyph(0) == b"\x00" * 8
+    assert rendered_glyph(mem[vram + labels["STATUS_ENERGY_ICON_COL"] + 1]) == font_glyph(0)
+    assert rendered_glyph(mem[vram + labels["STATUS_AMMO_ICON_COL"] + 1]) == font_glyph(0)
+    keys_col = labels["STATUS_KEYS_COL"]
+    for i in range(8):
+        assert rendered_glyph(mem[vram + keys_col + i]) == font_glyph(0)
+
+    # 3. All 10 decimal digits ('0'..'9') match font.fnt glyphs 16..25
+    ammo_col = labels["STATUS_AMMO_DIGITS_COL"]
+    for val, expected_digits in [(0, (0, 0, 0)), (123, (1, 2, 3)), (456, (4, 5, 6)), (789, (7, 8, 9))]:
+        mpu.a = val & 0xFF
+        mpu.x = (val >> 8) & 0xFF
+        run_subroutine(mpu, labels["STATUS_AMMO_SET"])
+        for offset, digit in enumerate(expected_digits):
+            code = mem[vram + ammo_col + offset]
+            assert rendered_glyph(code) == font_glyph(16 + digit), (
+                f"Digit '{digit}' screen code {code} rendered wrong glyph from charset ${charset_addr:04X}"
+            )
+
+    # 4. All 4 keys (8 half-glyphs) match font.fnt glyphs 74..81
+    mem[labels["HERO_KEYS"]] = 0x0F
+    run_subroutine(mpu, labels["STATUS_DRAW_KEYS"])
+    for i in range(8):
+        code = mem[vram + keys_col + i]
+        assert rendered_glyph(code) == font_glyph(74 + i), (
+            f"Key glyph slot {i} screen code {code} rendered wrong glyph from charset ${charset_addr:04X}"
+        )
 
 
 # ---------------------------------------------------------------------------

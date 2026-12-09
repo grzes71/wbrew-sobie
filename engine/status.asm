@@ -14,20 +14,22 @@ STATUS_AMMO_ICON_COL    = 35        ; Ammo icon column (col 36 is space)
 STATUS_AMMO_DIGITS_COL  = 37        ; 3-digit zero-padded ammo counter (cols 37..39)
 HERO_AMMO_MAX           = 999       ; Maximum displayable ammo count (3 decimal digits)
 
-; --- Internal ANTIC Screen Codes (fonts/font.fnt, CHACT = $02) ---
-STATUS_CH_EMPTY         = 0         ; Space (0 px)
-STATUS_CH_DIGIT0        = 16        ; '0' (digits '0'..'9' are 16..25)
-STATUS_CH_ENERGY        = 63        ; Energy icon glyph
-STATUS_CH_AMMO          = 64        ; Ammo icon glyph
-STATUS_CH_KEY_BASE      = 120       ; Key 1=(120,121), Key 2=(122,123), Key 3=(124,125), Key 4=(126,127)
-STATUS_CH_KEY1_L        = 120
-STATUS_CH_KEY1_R        = 121
-STATUS_CH_KEY2_L        = 122
-STATUS_CH_KEY2_R        = 123
-STATUS_CH_KEY3_L        = 124
-STATUS_CH_KEY3_R        = 125
-STATUS_CH_KEY4_L        = 126
-STATUS_CH_KEY4_R        = 127
+; --- Internal ANTIC Screen Codes (title_charset_2, CHACT = $02) ---
+; title_charset_2 embeds fonts/font.fnt glyphs 0..(GAME_FONT_GLYPH_COUNT-1)
+; starting at GAME_FONT_GLYPH_OFFSET (46).
+STATUS_CH_EMPTY         = GAME_FONT_GLYPH_OFFSET + 0    ; 46: Space (0 px)
+STATUS_CH_DIGIT0        = GAME_FONT_GLYPH_OFFSET + 16   ; 62: '0' (digits '0'..'9' are 62..71)
+STATUS_CH_ENERGY        = GAME_FONT_GLYPH_OFFSET + 63   ; 109: Energy icon glyph
+STATUS_CH_AMMO          = GAME_FONT_GLYPH_OFFSET + 64   ; 110: Ammo icon glyph
+STATUS_CH_KEY_BASE      = GAME_FONT_GLYPH_OFFSET + 74   ; 120: Key 1=(120,121), Key 2=(122,123), Key 3=(124,125), Key 4=(126,127)
+STATUS_CH_KEY1_L        = STATUS_CH_KEY_BASE + 0
+STATUS_CH_KEY1_R        = STATUS_CH_KEY_BASE + 1
+STATUS_CH_KEY2_L        = STATUS_CH_KEY_BASE + 2
+STATUS_CH_KEY2_R        = STATUS_CH_KEY_BASE + 3
+STATUS_CH_KEY3_L        = STATUS_CH_KEY_BASE + 4
+STATUS_CH_KEY3_R        = STATUS_CH_KEY_BASE + 5
+STATUS_CH_KEY4_L        = STATUS_CH_KEY_BASE + 6
+STATUS_CH_KEY4_R        = STATUS_CH_KEY_BASE + 7
 
     .ifndef hero_keys
 hero_keys               = $3466     ; Fallback for standalone test harnesses
@@ -54,6 +56,18 @@ hero_keys               = $3466     ; Fallback for standalone test harnesses
     .endif
     .if (<HERO_AMMO_MAX) == $FF
         .error 'HERO_AMMO_MAX low byte $FF breaks (<HERO_AMMO_MAX + 1) clamp check'
+    .endif
+    .if STATUS_CH_KEY4_R > 127
+        .error 'STATUS_CH_KEY4_R exceeds 127 (7-bit ANTIC Mode 2 normal glyph range)'
+    .endif
+    .if (STATUS_CH_DIGIT0 + 9) >= (GAME_FONT_GLYPH_OFFSET + GAME_FONT_GLYPH_COUNT)
+        .error 'Status bar digits exceed title_charset_2 embedded font range'
+    .endif
+    .if (STATUS_CH_ENERGY >= (GAME_FONT_GLYPH_OFFSET + GAME_FONT_GLYPH_COUNT)) || (STATUS_CH_AMMO >= (GAME_FONT_GLYPH_OFFSET + GAME_FONT_GLYPH_COUNT))
+        .error 'Status bar icons exceed title_charset_2 embedded font range'
+    .endif
+    .if STATUS_CH_KEY4_R >= (GAME_FONT_GLYPH_OFFSET + GAME_FONT_GLYPH_COUNT)
+        .error 'Status bar key glyphs exceed title_charset_2 embedded font range'
     .endif
 
 ; ------------------------------------------------------------------------------
@@ -325,7 +339,7 @@ hero_keys               = $3466     ; Fallback for standalone test harnesses
 ; ------------------------------------------------------------------------------
 ; status_draw_keys — Renders the 4 fixed key inventory slots at cols 16..23
 ; Bit 0..3 of hero_keys map to Key 1..4 -> screen codes (120,121)..(126,127).
-; Uncollected slots display STATUS_CH_EMPTY (0, 0).
+; Uncollected slots display (STATUS_CH_EMPTY, STATUS_CH_EMPTY).
 ; Clobbers: A, X, status_tmp, status_tmp2
 ; ------------------------------------------------------------------------------
 .proc status_draw_keys

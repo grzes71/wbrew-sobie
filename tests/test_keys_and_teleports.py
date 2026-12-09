@@ -382,9 +382,9 @@ def _build_synthetic_keys_doors_xex(tmp_path: Path) -> tuple[Path, Path, dict[st
                 "ROOMS_ALIGN_CHARSETS = 1",
                 "    org $6000",
                 f"    icl '{(gen_dir / 'charsets.asm').as_posix()}'",
-                "    .align $0400",
-                "status_font",
-                f"    ins '{(ROOT_DIR / 'fonts/font.fnt').as_posix()}'",
+                "title_charset_2 = $4800",
+                "GAME_FONT_GLYPH_OFFSET = 46",
+                "GAME_FONT_GLYPH_COUNT = 82",
                 f"    icl '{(gen_dir / 'styles.asm').as_posix()}'",
                 f"    icl '{(gen_dir / 'objects.asm').as_posix()}'",
                 f"    icl '{(gen_dir / 'rooms.asm').as_posix()}'",
@@ -544,10 +544,16 @@ def test_key_collection_hud_and_persistence_all_four_keys(tmp_path: Path) -> Non
     mpu, mem, labels = _fresh_emu(xex, lab)
     _run_subroutine(mpu, labels["GAME_ENTER"])
 
-    # Initial state: no keys, no opened doors, all 4 HUD slots empty (0, 0)
+    empty = labels["STATUS_CH_EMPTY"]
+    k1_l, k1_r = labels["STATUS_CH_KEY1_L"], labels["STATUS_CH_KEY1_R"]
+    k2_l, k2_r = labels["STATUS_CH_KEY2_L"], labels["STATUS_CH_KEY2_R"]
+    k3_l, k3_r = labels["STATUS_CH_KEY3_L"], labels["STATUS_CH_KEY3_R"]
+    k4_l, k4_r = labels["STATUS_CH_KEY4_L"], labels["STATUS_CH_KEY4_R"]
+
+    # Initial state: no keys, no opened doors, all 4 HUD slots empty
     assert mem[labels["HERO_KEYS"]] == 0x00
     assert mem[labels["OPENED_DOORS"]] == 0x00
-    assert _hud_keys(mem, labels) == [0, 0, 0, 0, 0, 0, 0, 0]
+    assert _hud_keys(mem, labels) == [empty] * 8
     assert _vram_cell(mem, labels, 20, 20) != 0  # Key 1 visible in Room 1
 
     # Step 1: Collect Key 1 at (20, 20) -> x_cc = 80, feet on row 22 (y = 189)
@@ -557,7 +563,7 @@ def test_key_collection_hud_and_persistence_all_four_keys(tmp_path: Path) -> Non
 
     assert mem[labels["HERO_KEYS"]] == 0x01
     assert mem[labels["OPENED_DOORS"]] == 0x00
-    assert _hud_keys(mem, labels) == [120, 121, 0, 0, 0, 0, 0, 0]
+    assert _hud_keys(mem, labels) == [k1_l, k1_r, empty, empty, empty, empty, empty, empty]
     assert mem[labels["SFX_PICKUP_IDX"]] > 0  # POKEY CH3 pickup SFX started
     assert _vram_cell(mem, labels, 20, 20) == 0  # Permanently erased from VRAM
 
@@ -568,22 +574,22 @@ def test_key_collection_hud_and_persistence_all_four_keys(tmp_path: Path) -> Non
     _step_game(mpu, mem, labels, joy=JOY_RIGHT)
     assert mem[labels["CUR_ROOM_ID"]] == 3
     assert mem[labels["HERO_KEYS"]] == 0x01
-    assert _hud_keys(mem, labels) == [120, 121, 0, 0, 0, 0, 0, 0]
+    assert _hud_keys(mem, labels) == [k1_l, k1_r, empty, empty, empty, empty, empty, empty]
 
     mem[labels["ZP_HERO_X"]] = 0
     mem[labels["ZP_HERO_WALK_SUB"]] = 0
     _step_game(mpu, mem, labels, joy=JOY_LEFT)
     assert mem[labels["CUR_ROOM_ID"]] == 1
     assert mem[labels["HERO_KEYS"]] == 0x01
-    assert _hud_keys(mem, labels) == [120, 121, 0, 0, 0, 0, 0, 0]
+    assert _hud_keys(mem, labels) == [k1_l, k1_r, empty, empty, empty, empty, empty, empty]
     assert _vram_cell(mem, labels, 20, 20) == 0  # Key 1 did NOT reappear!
 
-    # Collect Key 4 in Room 1 at (26, 20) -> bit 3 ($08), slot 4 = (126, 127)
+    # Collect Key 4 in Room 1 at (26, 20) -> bit 3 ($08), slot 4 = (k4_l, k4_r)
     mem[labels["ZP_HERO_X"]] = 26 * 4
     mem[labels["ZP_HERO_Y"]] = 189
     _step_game(mpu, mem, labels)
     assert mem[labels["HERO_KEYS"]] == 0x09  # Key 1 + Key 4
-    assert _hud_keys(mem, labels) == [120, 121, 0, 0, 0, 0, 126, 127]
+    assert _hud_keys(mem, labels) == [k1_l, k1_r, empty, empty, empty, empty, k4_l, k4_r]
 
     # Teleport to Room 2 using Key 1 at Door 1 (10, 19) -> x_cc = 42, y = 189
     mem[labels["ZP_HERO_X"]] = 42
@@ -592,27 +598,27 @@ def test_key_collection_hud_and_persistence_all_four_keys(tmp_path: Path) -> Non
     _step_game(mpu, mem, labels, joy=JOY_UP)
     assert mem[labels["CUR_ROOM_ID"]] == 2
     assert mem[labels["HERO_KEYS"]] == 0x09  # Key 1 NOT consumed!
-    assert _hud_keys(mem, labels) == [120, 121, 0, 0, 0, 0, 126, 127]
+    assert _hud_keys(mem, labels) == [k1_l, k1_r, empty, empty, empty, empty, k4_l, k4_r]
 
     # Collect Key 2 at (12, 20) and Key 3 at (24, 20) in Room 2
     mem[labels["ZP_HERO_X"]] = 12 * 4
     mem[labels["ZP_HERO_Y"]] = 189
     _step_game(mpu, mem, labels)
     assert mem[labels["HERO_KEYS"]] == 0x0B
-    assert _hud_keys(mem, labels) == [120, 121, 122, 123, 0, 0, 126, 127]
+    assert _hud_keys(mem, labels) == [k1_l, k1_r, k2_l, k2_r, empty, empty, k4_l, k4_r]
 
     mem[labels["ZP_HERO_X"]] = 24 * 4
     mem[labels["ZP_HERO_Y"]] = 189
     _step_game(mpu, mem, labels)
     assert mem[labels["HERO_KEYS"]] == 0x0F
-    assert _hud_keys(mem, labels) == [120, 121, 122, 123, 124, 125, 126, 127]
+    assert _hud_keys(mem, labels) == [k1_l, k1_r, k2_l, k2_r, k3_l, k3_r, k4_l, k4_r]
 
     # Starting a new game resets hero_keys, opened_doors, HUD slots, and respawns keys
     _run_subroutine(mpu, labels["GAME_ENTER"])
     assert mem[labels["CUR_ROOM_ID"]] == 1
     assert mem[labels["HERO_KEYS"]] == 0x00
     assert mem[labels["OPENED_DOORS"]] == 0x00
-    assert _hud_keys(mem, labels) == [0, 0, 0, 0, 0, 0, 0, 0]
+    assert _hud_keys(mem, labels) == [empty] * 8
     assert _vram_cell(mem, labels, 20, 20) != 0
 
 
@@ -871,7 +877,7 @@ def test_live_xex_key_and_door_teleport_flow() -> None:
 
     assert (mem[labels["HERO_KEYS"]] & tp_mask) == tp_mask
     slot_off = (tp_id - 1) * 2
-    expected_code = 120 + slot_off
+    expected_code = labels["STATUS_CH_KEY_BASE"] + slot_off
     hud = _hud_keys(mem, labels)
     assert hud[slot_off : slot_off + 2] == [expected_code, expected_code + 1]
 
@@ -908,4 +914,4 @@ def test_live_xex_key_and_door_teleport_flow() -> None:
     _run_subroutine(mpu, labels["GAME_ENTER"])
     assert mem[labels["HERO_KEYS"]] == 0
     assert mem[labels["OPENED_DOORS"]] == 0
-    assert _hud_keys(mem, labels) == [0, 0, 0, 0, 0, 0, 0, 0]
+    assert _hud_keys(mem, labels) == [labels["STATUS_CH_EMPTY"]] * 8

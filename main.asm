@@ -393,16 +393,15 @@ state_update_hi
     icl 'lib/player.asm'
     icl 'gen/title_music.asm'
 
-; --- Room Charsets (1 KB aligned at $6000), Status Font, Compiled Data & Gameplay Engine ---
+; --- Room Charsets (1 KB aligned at $6000), Compiled Data & Gameplay Engine ---
+; Note: Gameplay status bar uses title_charset_2 ($4800), which must remain
+; intact in RAM throughout gameplay (shared with intro, gameover, and title PMG).
+    .if (title_charset_2 & $03FF) <> 0
+        .error "title_charset_2 must be 1 KB aligned for status bar CHBASE!"
+    .endif
 ROOMS_ALIGN_CHARSETS = 1
     org $6000
     icl 'gen/charsets.asm'
-    .align $0400
-status_font
-    ins 'fonts/font.fnt'
-    .if (* - status_font) <> $0400
-        .error "status_font must be exactly 1024 bytes!"
-    .endif
     icl 'gen/styles.asm'
     icl 'gen/objects.asm'
     icl 'gen/rooms.asm'

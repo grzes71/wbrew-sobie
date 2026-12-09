@@ -246,7 +246,9 @@ def test_room_display_list_alignment_and_uniform_style(
 
     status_vram_addr = labels["STATUS_LINE_VRAM"]
     assert (status_vram_addr & 0xF000) == ((status_vram_addr + 39) & 0xF000), "STATUS_LINE_VRAM crosses 4 KB boundary"
-    assert (labels["STATUS_FONT"] & 0x03FF) == 0, f"STATUS_FONT not 1 KB aligned (${labels['STATUS_FONT']:04X})"
+    assert (labels["TITLE_CHARSET_2"] & 0x03FF) == 0, (
+        f"TITLE_CHARSET_2 not 1 KB aligned (${labels['TITLE_CHARSET_2']:04X})"
+    )
 
     for group in proj.object_groups:
         cname = f"CHARSET_{re.sub(r'[^A-Z0-9]+', '_', group.name.upper()).strip('_')}"
@@ -361,7 +363,7 @@ def test_room_dli_handler_switches_styles_and_preserves_registers() -> None:
     colpf2_tbl = labels["STYLE_COLPF2"]
     colpf3_tbl = labels["STYLE_COLPF3"]
 
-    status_chbase = labels["STATUS_FONT"] >> 8
+    status_chbase = labels["TITLE_CHARSET_2"] >> 8
     # Top of frame (OS shadows & hardware regs) holds ANTIC 2 status bar style
     assert raw_mem[CHBAS] == status_chbase
     assert raw_mem[CHBASE] == status_chbase
