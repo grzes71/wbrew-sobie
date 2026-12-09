@@ -54,6 +54,15 @@ rect_col_hi             = $3588
 rect_buf_row            = $3589
 rect_repair_buf         = $358A
     .endif
+    .ifndef hero_keys
+hero_keys               = $3466     ; Fallback for standalone test harnesses
+    .endif
+    .ifndef opened_doors
+opened_doors            = $3467     ; Fallback for standalone test harnesses
+    .endif
+    .ifndef room_render_id
+room_render_id          = $36F0     ; Fallback for standalone test harnesses
+    .endif
 
 ROOM_BLOCK_ROW_BYTES    = 5         ; 40 cells = 5 bytes/row (MSB = leftmost cell in group of 8)
 ROOM_BLOCK_MAP_SIZE     = ROOM_HEIGHT * ROOM_BLOCK_ROW_BYTES ; 120 bytes
@@ -427,22 +436,30 @@ col_bit_mask
     bcc @row_b_ok               ; 2/3
     ldy #(ROOM_HEIGHT - 1)      ; 2
 @row_b_ok
-    sta zp_room_col_save        ; 3
+    sta zp_room_col_save        ; 3  Save row_a
     tya                         ; 2
-    cmp zp_room_col_save        ; 3
-    bcc @not_ladder             ; 2/3
-    sty zp_room_obj_nb          ; 3
-    stx zp_room_blk_row         ; 3
+    sec                         ; 2  Explicit SEC before SBC
+    sbc zp_room_col_save        ; 3  A = row_b - row_a
+    bcc @not_ladder             ; 2/3 row_b < row_a -> empty range
+    sta zp_room_obj_nb          ; 3  Remaining rows after current (0..23)
+    lda col_bit_mask,x          ; 4
+    sta zp_room_blk_row         ; 3  Constant bit mask for column X
+    ldy zp_room_col_save        ; 3  Y = row_a
+    lda block_row_off,y         ; 4  row_a * 5
+    clc                         ; 2  Explicit CLC before ADC
+    adc col_byte_off,x          ; 4  offset = row_a * 5 + (col >> 3)
+    tay                         ; 2  Y = bitmap byte index (0..119)
 @loop
-    ldx zp_room_blk_row         ; 3
-    ldy zp_room_col_save        ; 3
-    jsr cell_ladder             ; 6+
-    bcs @is_ladder              ; 2/3
-    lda zp_room_col_save        ; 3
-    cmp zp_room_obj_nb          ; 3
-    bcs @not_ladder             ; 2/3
-    inc zp_room_col_save        ; 5
-    bne @loop                   ; 3
+    lda room_ladder_map,y       ; 4  (4)
+    and zp_room_blk_row         ; 3  (7)
+    bne @is_ladder              ; 2/3(9)
+    dec zp_room_obj_nb          ; 5  (14)
+    bmi @not_ladder             ; 2/3(16)
+    tya                         ; 2  (18)
+    clc                         ; 2  (20) Explicit CLC before ADC
+    adc #ROOM_BLOCK_ROW_BYTES   ; 2  (22) Advance +5 bytes to next row (5..119)
+    tay                         ; 2  (24)
+    bne @loop                   ; 3  (27) Unconditional (Y >= 5)
 @not_ladder
     lda #0                      ; 2
     clc                         ; 2
@@ -960,6 +977,7 @@ col_bit_mask
 
     ; Advance zp_room_obj_ptr to obj_data[obj_id] + dy_lo * obj_w
     ldx zp_room_obj_id          ; 3
+    jsr _room_resolve_door_alt  ; 6+ Substitute OPEN alternative if open teleport endpoint (preserves Y)
     lda obj_data_lo,x           ; 4
     sta zp_room_obj_ptr         ; 3
     lda obj_data_hi,x           ; 4
@@ -1073,21 +1091,135 @@ col_bit_mask
 .endp
 
 ; ------------------------------------------------------------------------------
+; _room_resolve_door_alt — Substitutes OPEN door alternative when rendering an
+;                          endpoint whose teleport is opened (opened_doors) OR
+;                          whose matching key is in hero_keys.
+; Inputs:
+;   X = zp_room_obj_id, room_render_id, zp_room_cur_x, zp_room_cur_y
+; Output:
+;   X = effective object ID (tp_a_alt/tp_b_alt if open/key held, else zp_room_obj_id)
+; Preserves: Y, all zp_room_*
+; ------------------------------------------------------------------------------
+.proc _room_resolve_door_alt
+    .ifdef TELEPORT_COUNT
+        .if TELEPORT_COUNT > 0
+            .ifdef OBJ_FLAG_DOOR
+    lda opened_doors                ; 4  (4)
+    ora hero_keys                   ; 4  (8)
+    beq @keep                       ; 2/3(11) Fast path: no doors open & no keys held
+    lda obj_flags,x                 ; 4  (14)
+    and #OBJ_FLAG_DOOR              ; 2  (16)
+    beq @keep                       ; 2/3(19) Fast path: non-door object
+
+    ldx #0                          ; 2
+@tp_loop
+    lda opened_doors                ; 4
+    ora hero_keys                   ; 4
+    and tp_id_mask,x                ; 4       Teleport X open OR matching key in inventory?
+    beq @tp_next                    ; 2/3
+    lda tp_a_room,x                 ; 4
+    cmp room_render_id              ; 4
+    bne @chk_b                      ; 2/3
+    lda tp_a_obj,x                  ; 4
+    cmp zp_room_obj_id              ; 3
+    bne @chk_b                      ; 2/3
+    lda tp_a_x,x                    ; 4
+    cmp zp_room_cur_x               ; 3
+    bne @chk_b                      ; 2/3
+    lda tp_a_y,x                    ; 4
+    cmp zp_room_cur_y               ; 3
+    bne @chk_b                      ; 2/3
+    lda tp_a_alt,x                  ; 4
+    tax                             ; 2
+    rts                             ; 6
+@chk_b
+    lda tp_b_room,x                 ; 4
+    cmp room_render_id              ; 4
+    bne @tp_next                    ; 2/3
+    lda tp_b_obj,x                  ; 4
+    cmp zp_room_obj_id              ; 3
+    bne @tp_next                    ; 2/3
+    lda tp_b_x,x                    ; 4
+    cmp zp_room_cur_x               ; 3
+    bne @tp_next                    ; 2/3
+    lda tp_b_y,x                    ; 4
+    cmp zp_room_cur_y               ; 3
+    bne @tp_next                    ; 2/3
+    lda tp_b_alt,x                  ; 4
+    tax                             ; 2
+    rts                             ; 6
+@tp_next
+    inx                             ; 2
+    cpx #TELEPORT_COUNT             ; 2
+    bcc @tp_loop                    ; 2/3
+    ldx zp_room_obj_id              ; 3       Not an open endpoint -> restore original obj_id
+@keep
+            .endif
+        .endif
+    .endif
+    rts                             ; 6
+.endp
+
+; ------------------------------------------------------------------------------
 ; _room_render_core — Shared room instance iteration core for room_draw
 ;                     (rect_mode == $00) and room_redraw_rect (rect_mode == $80)
 ; Input:
 ;   X = room ID (1..ROOM_MAX_ID), rect_mode configured by caller
 ; ------------------------------------------------------------------------------
 .proc _room_render_core
+    stx room_render_id          ; Remember room ID for open-door alternative lookup
     jsr _room_init_inst_ptrs
     bne @inst_loop
     rts                         ; Empty room (N == 0)
 
 @inst_loop
-    ldy zp_room_inst_idx
-    lda (zp_room_inst_obj),y
-    sta zp_room_obj_id
-    tax                         ; X = obj_id (1..OBJ_MAX_ID)
+    ldy zp_room_inst_idx        ; 3
+    lda (zp_room_inst_obj),y    ; 5
+    sta zp_room_obj_id          ; 3
+    tax                         ; 2  X = obj_id (1..OBJ_MAX_ID)
+
+    ; Clipped-mode early instance reject BEFORE loading obj_w/h/flags/tags/rep.
+    ; Preserves X = obj_id, Y = zp_room_inst_idx on fall-through to @load_obj_meta.
+    ; Pickables always fall through so room_cur_pick_idx advances for every copy.
+    bit rect_mode               ; 4  Bit 7 set -> clipped rect repair
+    bpl @load_obj_meta          ; 2/3 Full room_draw -> skip reject
+    lda obj_flags,x             ; 4
+    and #OBJ_FLAG_PICKABLE      ; 2
+    bne @load_obj_meta          ; 2/3 Pickable -> must visit every copy
+    lda (zp_room_inst_x),y      ; 5  A = base_x
+    cmp rect_x2                 ; 4  base_x >= rect_x2? (repeat-x only grows right)
+    bcs @clip_skip_inst_raw     ; 2/3 Yes -> skip whole instance
+    lda (zp_room_inst_yf),y     ; 5
+    bmi @clip_chk_rep_y         ; 2/3 Repeated instance -> check base_y >= rect_y2
+    and #INST_Y_COORD_MASK      ; 2  Single 1x1 instance: A = base_y
+    cmp rect_y2                 ; 4  base_y >= rect_y2?
+    bcs @clip_skip_done         ; 2/3 Below rect -> skip
+    clc                         ; 2
+    adc obj_h,x                 ; 4  A = base_y + obj_h
+    cmp rect_y                  ; 4  base_y + obj_h <= rect_y?
+    beq @clip_skip_done         ; 2/3 Above rect -> skip
+    bcc @clip_skip_done         ; 2/3
+    lda (zp_room_inst_x),y      ; 5  A = base_x (< rect_x2)
+    clc                         ; 2
+    adc obj_w,x                 ; 4  A = base_x + obj_w
+    cmp rect_x                  ; 4  base_x + obj_w <= rect_x?
+    beq @clip_skip_done         ; 2/3 Left of rect -> skip
+    bcc @clip_skip_done         ; 2/3
+    bcs @load_obj_meta          ; 3  Unconditional (C=1): overlaps rect
+@clip_chk_rep_y
+    and #INST_Y_COORD_MASK      ; 2  Repeated instance: A = base_y
+    cmp rect_y2                 ; 4  base_y >= rect_y2? (repeat-y only grows down)
+    bcc @load_obj_meta          ; 2/3 May overlap -> run full repeat loop
+    inc zp_room_rep_idx         ; 5  Consume repeat table entry before skipping
+    jmp @rep_y_done             ; 3
+@clip_skip_inst_raw
+    lda (zp_room_inst_yf),y     ; 5  Check if skipped instance had a repeat entry
+    bpl @clip_skip_done         ; 2/3 Single 1x1 -> zp_room_rep_idx unchanged
+    inc zp_room_rep_idx         ; 5  Repeated -> consume repeat table entry
+@clip_skip_done
+    jmp @rep_y_done             ; 3
+
+@load_obj_meta
     lda obj_w,x
     sta zp_room_obj_w
     lda obj_h,x
@@ -1167,10 +1299,36 @@ col_bit_mask
     jmp @rep_x_done             ; 3
 
 @rep_y_enter
-    lda zp_room_base_x
-    sta zp_room_cur_x
-    lda zp_room_rep_w_tot
-    sta zp_room_rep_w_cnt
+    lda zp_room_base_x          ; 3
+    sta zp_room_cur_x           ; 3
+    lda zp_room_rep_w_tot       ; 3
+    sta zp_room_rep_w_cnt       ; 3
+    bit rect_mode               ; 4  Clipped repair mode?
+    bpl @rep_x_loop             ; 2/3 No -> full room_draw
+    bit zp_room_obj_nb          ; 3  V = ROOM_OBJ_FLAG_PICKABLE
+    bvs @rep_x_loop             ; 2/3 Pickable -> visit every copy in order
+
+    ; Clipped non-pickable fast X loop:
+    ; - Break immediately once cur_x >= rect_x2 (all remaining copies are right of rect)
+    ; - Skip copies with cur_x + obj_w <= rect_x without JSR _room_stamp_clipped
+@clip_x_loop
+    lda zp_room_cur_x           ; 3
+    cmp rect_x2                 ; 4  cur_x >= rect_x2?
+    bcs @skip_row               ; 2/3 Yes -> exit row early (jmp @rep_x_done)
+    clc                         ; 2
+    adc zp_room_obj_w           ; 3  A = cur_x + obj_w
+    cmp rect_x                  ; 4  cur_x + obj_w <= rect_x?
+    beq @clip_x_next            ; 2/3 Touching left edge -> skip copy
+    bcc @clip_x_next            ; 2/3 Left of rect -> skip copy
+    jsr _room_stamp_clipped     ; 6+ Overlaps rect -> stamp clipped cells
+    lda zp_room_cur_x           ; 3
+    clc                         ; 2
+    adc zp_room_obj_w           ; 3  A = cur_x + obj_w
+@clip_x_next
+    sta zp_room_cur_x           ; 3
+    dec zp_room_rep_w_cnt       ; 5
+    bne @clip_x_loop            ; 2/3
+    beq @skip_row               ; 3  Unconditional (Z=1 -> jmp @rep_x_done)
 
 @rep_x_loop
     bit zp_room_obj_nb
@@ -1187,6 +1345,7 @@ col_bit_mask
     jmp @stamp_done
 @do_stamp_draw
     ldx zp_room_obj_id
+    jsr _room_resolve_door_alt  ; Substitute OPEN alternative if open teleport endpoint
     lda obj_data_lo,x
     sta zp_room_obj_ptr
     lda obj_data_hi,x

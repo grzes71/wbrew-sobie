@@ -7,6 +7,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from typing import Literal
 
+_UNSET = object()
+
 from room_editor.model.enemies import (
     ENEMY_AREA_MAX_PLAYERS,
     MAX_ENEMY_PAUSE,
@@ -500,6 +502,7 @@ class DeleteGroupCommand(Command):
         self._removed_group: ObjectGroup | None = None
         self._removed_index: int = -1
         self._old_object_groups: dict[int, str] = {}
+        self._old_object_names: dict[int, str] = {}
         self._old_room_rows: dict[int, list[RowAssignment]] = {}
 
     def execute(self) -> None:
@@ -517,10 +520,24 @@ class DeleteGroupCommand(Command):
         fallback_entry = RowAssignment(self._fallback_group, fb_pal)
 
         self._old_object_groups = {}
+        self._old_object_names = {}
+        fb_names = (
+            {o.name for o in self._project.objects if o.group == self._fallback_group}
+            if self._fallback_group
+            else set()
+        )
         for obj in self._project.objects:
             if obj.group == self._group_name:
                 self._old_object_groups[obj.id] = obj.group
                 obj.group = self._fallback_group
+                if self._fallback_group:
+                    if obj.name in fb_names:
+                        self._old_object_names[obj.id] = obj.name
+                        suffix = 2
+                        while f"{obj.name}_{suffix}" in fb_names:
+                            suffix += 1
+                        obj.name = f"{obj.name}_{suffix}"
+                    fb_names.add(obj.name)
         self._old_room_rows = {}
         for room in self._project.rooms:
             if any(ra.group == self._group_name for ra in room.row_groups):
@@ -538,6 +555,8 @@ class DeleteGroupCommand(Command):
         for obj in self._project.objects:
             if obj.id in self._old_object_groups:
                 obj.group = self._old_object_groups[obj.id]
+            if obj.id in self._old_object_names:
+                obj.name = self._old_object_names[obj.id]
         for room in self._project.rooms:
             if room.id in self._old_room_rows:
                 room.row_groups = list(self._old_room_rows[room.id])
@@ -801,7 +820,12 @@ class UpdateGroupPaletteColorsCommand(Command):
 
 class AddObjectCommand(Command):
     def __init__(self, project: Project, obj: GameObject) -> None:
-        self.description = f"Add object '{obj.name}'"
+        for other in project.objects:
+            if other.group == obj.group and other.name == obj.name:
+                raise ValueError(
+                    f"Object name '{obj.name}' already exists in group '{obj.group}'."
+                )
+        self.description = f"Add object '{obj.group}/{obj.name}'" if obj.group else f"Add object '{obj.name}'"
         self._project = project
         self._obj = obj
 
@@ -817,14 +841,25 @@ class AddObjectCommand(Command):
 
 class DeleteObjectCommand(Command):
     def __init__(self, project: Project, obj_id: int) -> None:
+        dependents = project.objects_using_as_alternative(obj_id)
+        if dependents:
+            names = ", ".join(
+                f"#{o.id} {o.group}/{o.name}" if o.group else f"#{o.id} {o.name}"
+                for o in dependents
+            )
+            raise ValueError(
+                f"Cannot delete object #{obj_id}: it is set as the alternative for {names}."
+            )
         self.description = f"Delete object {obj_id}"
         self._project = project
         self._obj_id = obj_id
         self._removed_obj: GameObject | None = None
         self._removed_index: int = -1
         self._old_room_instances: dict[int, list[ObjectInstance]] = {}
+        self._old_teleports: list[Teleport] = []
 
     def execute(self) -> None:
+        self._old_teleports = list(self._project.teleports)
         for idx, obj in enumerate(self._project.objects):
             if obj.id == self._obj_id:
                 self._removed_obj = obj
@@ -838,6 +873,11 @@ class DeleteObjectCommand(Command):
                 room.instances = [
                     inst for inst in room.instances if inst.object_id != self._obj_id
                 ]
+        self._project.teleports = [
+            tp
+            for tp in self._project.teleports
+            if tp.a.object_id != self._obj_id and tp.b.object_id != self._obj_id
+        ]
         self._project.rebuild_glyph_tables()
 
     def undo(self) -> None:
@@ -847,6 +887,7 @@ class DeleteObjectCommand(Command):
         for room in self._project.rooms:
             if room.id in self._old_room_instances:
                 room.instances = [copy.deepcopy(i) for i in self._old_room_instances[room.id]]
+        self._project.teleports = list(self._old_teleports)
         self._project.rebuild_glyph_tables()
 
 
@@ -866,6 +907,7 @@ class UpdateObjectCommand(Command):
         region: StampRegion | None = None,
         frames: list[StampRegion] | None = None,
         animation_speed: int | None = None,
+        alternative: int | None | object = _UNSET,
     ) -> None:
         self.description = f"Update object '{obj.name}'"
         self._project = project
@@ -884,6 +926,46 @@ class UpdateObjectCommand(Command):
             new_frames = [f0] + list(obj.frames[1:])
         else:
             new_frames = list(obj.frames)
+        new_id = obj.id if id is None else int(id)
+        new_group = obj.group if group is None else group
+        new_w = new_frames[0].w if new_frames else 0
+        new_h = new_frames[0].h if new_frames else 0
+        new_tags = list(obj.tags) if tags is None else list(tags)
+        if alternative is _UNSET:
+            new_alt = obj.alternative
+            if new_alt is not None:
+                alt_obj = project.get_object(new_alt)
+                if (
+                    alt_obj is None
+                    or alt_obj is obj
+                    or alt_obj.group != new_group
+                    or (alt_obj.w, alt_obj.h) != (new_w, new_h)
+                    or set(alt_obj.tags) != set(new_tags)
+                ):
+                    new_alt = None
+        else:
+            new_alt = int(alternative) if alternative is not None else None
+            if new_alt is not None:
+                if new_alt == new_id or new_alt == obj.id:
+                    raise ValueError("Object cannot be its own alternative.")
+                alt_obj = project.get_object(new_alt)
+                if alt_obj is None:
+                    raise ValueError(f"Unknown alternative object ID {new_alt}.")
+                if alt_obj.group != new_group:
+                    raise ValueError(
+                        f"Alternative object '{alt_obj.name}' belongs to group '{alt_obj.group}', "
+                        f"expected '{new_group}'."
+                    )
+                if (alt_obj.w, alt_obj.h) != (new_w, new_h):
+                    raise ValueError(
+                        f"Alternative object '{alt_obj.name}' size ({alt_obj.w}×{alt_obj.h}) "
+                        f"does not match ({new_w}×{new_h})."
+                    )
+                if set(alt_obj.tags) != set(new_tags):
+                    raise ValueError(
+                        f"Alternative object '{alt_obj.name}' tags {alt_obj.tags} "
+                        f"do not match {new_tags}."
+                    )
         self._old_state = (
             obj.id,
             obj.name,
@@ -894,18 +976,27 @@ class UpdateObjectCommand(Command):
             obj.colpf3,
             list(obj.frames),
             int(obj.animation_speed),
+            obj.alternative,
         )
         self._new_state = (
-            obj.id if id is None else int(id),
+            new_id,
             obj.name if name is None else name,
-            obj.group if group is None else group,
-            list(obj.tags) if tags is None else list(tags),
+            new_group,
+            new_tags,
             obj.non_blockable if non_blockable is None else bool(non_blockable),
             obj.pickable if pickable is None else bool(pickable),
             obj.colpf3 if colpf3 is None else bool(colpf3),
             new_frames,
             int(obj.animation_speed if animation_speed is None else animation_speed),
+            new_alt,
         )
+        target_name = self._new_state[1]
+        target_group = self._new_state[2]
+        for other in project.objects:
+            if other is not obj and other.group == target_group and other.name == target_name:
+                raise ValueError(
+                    f"Object name '{target_name}' already exists in group '{target_group}'."
+                )
         # Clear non-zero instance amounts when pickable is turned OFF (restorable on undo)
         self._cleared_amounts: list[tuple[Room, int, int]] = []
         if self._old_state[5] and not self._new_state[5]:
@@ -914,13 +1005,26 @@ class UpdateObjectCommand(Command):
                 for idx, inst in enumerate(room.instances):
                     if inst.object_id == old_oid and inst.amount > 0:
                         self._cleared_amounts.append((room, idx, inst.amount))
+        # Track other objects whose `alternative` references this object if its group, size, or tags change
+        old_w = obj.w
+        old_h = obj.h
+        old_oid = self._old_state[0]
+        self._cleared_incoming_alts: list[tuple[GameObject, int]] = []
+        if (
+            obj.group != new_group
+            or (old_w, old_h) != (new_w, new_h)
+            or set(obj.tags) != set(new_tags)
+        ):
+            for other in project.objects:
+                if other is not obj and other.alternative == old_oid:
+                    self._cleared_incoming_alts.append((other, old_oid))
 
     def _apply(
         self,
-        state: tuple[int, str, str, list[str], bool, bool, bool, list[StampRegion], int],
+        state: tuple[int, str, str, list[str], bool, bool, bool, list[StampRegion], int, int | None],
         prev_id: int,
     ) -> None:
-        nid, nname, ngroup, ntags, nnb, npick, ncolpf3, nframes, nspeed = state
+        nid, nname, ngroup, ntags, nnb, npick, ncolpf3, nframes, nspeed, nalt = state
         self._obj.id = nid
         self._obj.name = nname
         self._obj.group = ngroup
@@ -930,21 +1034,34 @@ class UpdateObjectCommand(Command):
         self._obj.colpf3 = ncolpf3
         self._obj.frames = list(nframes)
         self._obj.animation_speed = nspeed
+        self._obj.alternative = nalt
         if prev_id != nid:
             for room in self._project.rooms:
                 for inst in room.instances:
                     if inst.object_id == prev_id:
                         inst.object_id = nid
+            for other in self._project.objects:
+                if other is not self._obj and other.alternative == prev_id:
+                    other.alternative = nid
+            for tp in self._project.teleports:
+                if tp.a.object_id == prev_id:
+                    tp.a.object_id = nid
+                if tp.b.object_id == prev_id:
+                    tp.b.object_id = nid
         self._project.rebuild_glyph_tables()
 
     def execute(self) -> None:
         for room, idx, _amt in self._cleared_amounts:
             if idx < len(room.instances):
                 room.instances[idx].amount = 0
+        for other, _alt_id in self._cleared_incoming_alts:
+            other.alternative = None
         self._apply(self._new_state, self._old_state[0])
 
     def undo(self) -> None:
         self._apply(self._old_state, self._new_state[0])
+        for other, alt_id in self._cleared_incoming_alts:
+            other.alternative = alt_id
         for room, idx, amt in self._cleared_amounts:
             if idx < len(room.instances):
                 room.instances[idx].amount = amt
@@ -1734,9 +1851,6 @@ class ResizeEnemyAreaCommand(Command):
 
     def undo(self) -> None:
         self._room.enemy_areas = [a.copy() for a in self._old_areas]
-
-
-_UNSET = object()
 
 
 def _coerce_enemy_speed(speed: EnemySpeed | str) -> EnemySpeed:

@@ -59,6 +59,8 @@ ROOM_DLIST_LEN          = 36        ; 3 blanks + ANTIC 2 LMS/DLI + BLANK1 + 24x 
 room_dlist              = $3440     ; Dynamic room Display List (36 bytes: $3440..$3463)
 hero_jump_cooldown      = $3464     ; 1 B: Grounded/ladder jump cooldown (0=ready, 1..HERO_JUMP_COOLDOWN_FRAMES)
 hero_fall_start_y       = $3465     ; 1 B: PMG Y recorded on first frame of fall (preserved across room edges)
+hero_keys               = $3466     ; 1 B: Global collected keys bitmask (bit 0..3 = key IDs 1..4)
+opened_doors            = $3467     ; 1 B: Global opened teleport bitmask (bit 0..3 = teleport IDs 1..4)
 cur_row_style           = $3468     ; Active room per-row style cache (24 bytes: $3468..$347F)
 room_dli_style          = $3480     ; Target style ID per DLI transition (24 bytes: $3480..$3497)
 room_dli_count          = $3498     ; Active DLI count for current room (1..24; #0 = status->row 0)
@@ -75,8 +77,14 @@ pickup_collected_bits   = $349A     ; Persistent collected pickables bitmap (cle
     .if (hero_jump_cooldown + 1) > hero_fall_start_y
         .error "hero_jump_cooldown overflows into hero_fall_start_y!"
     .endif
-    .if (hero_fall_start_y + 1) > cur_row_style
-        .error "hero_fall_start_y overflows into cur_row_style!"
+    .if (hero_fall_start_y + 1) > hero_keys
+        .error "hero_fall_start_y overflows into hero_keys!"
+    .endif
+    .if (hero_keys + 1) > opened_doors
+        .error "hero_keys overflows into opened_doors!"
+    .endif
+    .if (opened_doors + 1) > cur_row_style
+        .error "opened_doors overflows into cur_row_style!"
     .endif
     .if (cur_row_style + ROOM_HEIGHT) > room_dli_style
         .error "cur_row_style overflows into room_dli_style!"
@@ -220,10 +228,19 @@ bul_tmp2                = bul_tmp + 1                             ; 1 B: Main-lo
 bul_tmp3                = bul_tmp2 + 1                            ; 1 B: Main-loop scratch
 BULLET_RAM_END          = bul_tmp3 + 1
 
+; --- Door / Teleport Runtime Mailbox & Scratch (BULLET_RAM_END+, below room_block_map=$3700) ---
+TELEPORT_RAM_START      = BULLET_RAM_END
+tp_req_idx              = TELEPORT_RAM_START + 0                  ; 1 B: $FF=none, 0..TELEPORT_COUNT-1=pending teleport
+tp_req_side             = TELEPORT_RAM_START + 1                  ; 1 B: 0=entered A (->B), 1=entered B (->A)
+room_render_id          = TELEPORT_RAM_START + 2                  ; 1 B: Active room ID during room_draw/room_redraw_rect
+tp_tmp                  = TELEPORT_RAM_START + 3                  ; 1 B: Teleport box / arrival scratch
+tp_tmp2                 = TELEPORT_RAM_START + 4                  ; 1 B: Teleport box / arrival scratch
+TELEPORT_RAM_END        = tp_tmp2 + 1
+
 room_block_map          = $3700                             ; 120 B ($3700..$3777): 40x24 cell blocking bitmap
 room_ladder_map         = $3778                             ; 120 B ($3778..$37EF): 40x24 cell ladder bitmap
-    .if BULLET_RAM_END > room_block_map
-        .error "Animation + rect repair + enemy + bullet RAM overflows into room_block_map ($3700)!"
+    .if TELEPORT_RAM_END > room_block_map
+        .error "Animation + rect repair + enemy + bullet + teleport RAM overflows into room_block_map ($3700)!"
     .endif
 
 PMG_BASE                = $3800     ; 2 KB PMG single-line buffer ($3800..$3FFF)
@@ -402,6 +419,7 @@ status_font
     icl 'engine/sfx.asm'
     icl 'engine/status.asm'
     icl 'engine/pickups.asm'
+    icl 'engine/teleports.asm'
     icl 'scenes/intro.asm'
     icl 'scenes/game.asm'
     icl 'scenes/gameover.asm'

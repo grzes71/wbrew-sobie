@@ -299,6 +299,33 @@ def test_error_duplicates_and_limits() -> None:
     assert "DUPLICATE_OBJECT_ID" in codes2
     assert "DUPLICATE_OBJECT_NAME" in codes2
 
+    # Same object name in a different group is valid (no DUPLICATE_OBJECT_NAME),
+    # while duplicate object ID across groups is still an error.
+    proj2b = _valid_project()
+    proj2b.object_groups.append(ObjectGroup(name="cave", image_path="c.png", image=_sample_image()))
+    proj2b.objects.append(GameObject(id=2, name="brick", group="cave", region=StampRegion(1, 0, 1, 1)))
+    codes2b = _codes(proj2b)
+    assert "DUPLICATE_OBJECT_NAME" not in codes2b
+    assert "DUPLICATE_OBJECT_ID" not in codes2b
+    assert "DUPLICATE_OBJECT_SYMBOL" not in codes2b
+
+    proj2c = _valid_project()
+    proj2c.object_groups.append(ObjectGroup(name="cave", image_path="c.png", image=_sample_image()))
+    proj2c.objects.append(GameObject(id=1, name="rock", group="cave", region=StampRegion(1, 0, 1, 1)))
+    codes2c = _codes(proj2c)
+    assert "DUPLICATE_OBJECT_ID" in codes2c
+    assert "DUPLICATE_OBJECT_NAME" not in codes2c
+
+    # Sanitized symbol collision across groups (a_b/c vs a/b_c -> both OBJ_A_B_C)
+    proj2d = _valid_project()
+    proj2d.object_groups.append(ObjectGroup(name="a_b", image_path="ab.png", image=_sample_image()))
+    proj2d.object_groups.append(ObjectGroup(name="a", image_path="a.png", image=_sample_image()))
+    proj2d.objects.append(GameObject(id=10, name="c", group="a_b", region=StampRegion(1, 0, 1, 1)))
+    proj2d.objects.append(GameObject(id=11, name="b_c", group="a", region=StampRegion(1, 0, 1, 1)))
+    codes2d = _codes(proj2d)
+    assert "DUPLICATE_OBJECT_NAME" not in codes2d
+    assert "DUPLICATE_OBJECT_SYMBOL" in codes2d
+
     proj3 = _valid_project()
     proj3.object_groups.append(ObjectGroup(name="walls", image_path="w.png", image=_sample_image()))
     assert "DUPLICATE_GROUP_NAME" in _codes(proj3)
@@ -330,13 +357,25 @@ def test_error_teleports() -> None:
 
     proj.teleports.append(
         Teleport(
-            a=TeleportEndpoint(room_id=99, x=0, y=0),
-            b=TeleportEndpoint(room_id=1, x=0, y=24),
+            a=TeleportEndpoint(room_id=99, x=0, y=0, object_id=99),
+            b=TeleportEndpoint(room_id=1, x=0, y=24, object_id=1),
         )
     )
     codes = _codes(proj)
     assert "TELEPORT_INVALID_ROOM" in codes
     assert "TELEPORT_OUT_OF_BOUNDS" in codes
+    assert "TELEPORT_INVALID_OBJECT" in codes
+    assert "TELEPORT_MISSING_INSTANCE" in codes
+
+    # Same endpoint on both sides
+    proj2 = _valid_project()
+    proj2.teleports.append(
+        Teleport(
+            a=TeleportEndpoint(room_id=1, x=0, y=0, object_id=1),
+            b=TeleportEndpoint(room_id=1, x=0, y=0, object_id=1),
+        )
+    )
+    assert "TELEPORT_SAME_ENDPOINT" in _codes(proj2)
 
 
 def test_warnings_all_types_positive_and_negative() -> None:
@@ -369,7 +408,12 @@ def test_warnings_all_types_positive_and_negative() -> None:
     assert "UNUSED_OBJECT" in codes
     assert "UNUSED_GROUP" in codes
 
-    proj.teleports.append(Teleport(a=TeleportEndpoint(1, 1, 1), b=TeleportEndpoint(3, 1, 1)))
+    proj.teleports.append(
+        Teleport(
+            a=TeleportEndpoint(1, 0, 0, object_id=1),
+            b=TeleportEndpoint(3, 2, 2, object_id=2),
+        )
+    )
     r2.instances.pop(0)
     r2.row_groups[0] = RowAssignment("walls", "default")
     proj.objects[1].group = "alt"

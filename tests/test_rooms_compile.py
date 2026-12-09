@@ -24,6 +24,7 @@ from scripts.rooms_compile import (
     RoomCompileError,
     compile_rooms,
     main as compiler_main,
+    object_symbol,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -425,7 +426,7 @@ def test_all_in_one_fixture_player_crosscheck_and_features(tmp_path: Path) -> No
         "settings": {
             "default_palette": {"colbk": 0, "colpf0": 40, "colpf1": 202, "colpf2": 148, "colpf3": 15}
         },
-        "tags": ["Drabina", "Ściana", "Złoto"],
+        "tags": ["Drabina", "Ściana", "Złoto", "door", "1", "2"],
         "object_groups": [
             {
                 "name": "Zamek Główny",
@@ -504,6 +505,27 @@ def test_all_in_one_fixture_player_crosscheck_and_features(tmp_path: Path) -> No
                 "animation_speed": 0,
                 "frames": [{"x": 0, "y": 0, "w": 2, "h": 2}],
             },
+            # id 8 & 9: door objects for teleports (keeps object_id_gaps == 2: gaps 3 and 6)
+            {
+                "id": 8,
+                "name": "Drzwi1",
+                "group": "Zamek Główny",
+                "tags": ["door", "1"],
+                "non-blockable": True,
+                "colpf3": False,
+                "animation_speed": 0,
+                "frames": [{"x": 2, "y": 0, "w": 1, "h": 1}],
+            },
+            {
+                "id": 9,
+                "name": "Drzwi2",
+                "group": "Zamek Główny",
+                "tags": ["door", "2"],
+                "non-blockable": True,
+                "colpf3": False,
+                "animation_speed": 0,
+                "frames": [{"x": 2, "y": 0, "w": 1, "h": 1}],
+            },
         ],
         "rooms": [
             {
@@ -527,6 +549,7 @@ def test_all_in_one_fixture_player_crosscheck_and_features(tmp_path: Path) -> No
                     {"object": 4, "x": 5, "y": 5},
                     {"object": 1, "x": 4, "y": 5},
                     {"object": 4, "x": 4, "y": 5},
+                    {"object": 8, "x": 2, "y": 2},
                 ],
             },
             # Room id 2 skipped -> room ID gap!
@@ -541,6 +564,8 @@ def test_all_in_one_fixture_player_crosscheck_and_features(tmp_path: Path) -> No
                 ],
                 "placed": [
                     {"object": 1, "x": 2, "y": 3, "repeat-xy": [2, 2]},  # 2x1 repeated 2x2 -> step (2,1)
+                    {"object": 9, "x": 5, "y": 5},
+                    {"object": 9, "x": 30, "y": 20},
                 ],
             },
             # Room id 4 skipped -> room ID gap!
@@ -555,12 +580,13 @@ def test_all_in_one_fixture_player_crosscheck_and_features(tmp_path: Path) -> No
                 ],
                 "placed": [
                     {"object": 7, "x": 4, "y": 14},  # 2x2 placed in Jaskinia row? Wait: Zamek Główny row -> emits mismatch warning
+                    {"object": 8, "x": 10, "y": 10},
                 ],
             },
         ],
         "teleports": [
-            {"a": {"room": 1, "x": 2, "y": 2}, "b": {"room": 5, "x": 10, "y": 10}},
-            {"a": {"room": 3, "x": 5, "y": 5}, "b": {"room": 3, "x": 30, "y": 20}},  # same-room teleport
+            {"a": {"room": 1, "object": 8, "x": 2, "y": 2}, "b": {"room": 5, "object": 8, "x": 10, "y": 10}},
+            {"a": {"room": 3, "object": 9, "x": 5, "y": 5}, "b": {"room": 3, "object": 9, "x": 30, "y": 20}},  # same-room teleport
         ],
         "start": {"room": 1, "x": 3, "y": 3},
     }
@@ -592,8 +618,8 @@ def test_all_in_one_fixture_player_crosscheck_and_features(tmp_path: Path) -> No
     editor_proj = load_project(yaml_path).project
 
     # Check sanitized Polish identifiers
-    assert asm_img.equates["OBJ_OKNO_POL"] == 1
-    assert asm_img.equates["OBJ_CEGLA"] == 2
+    assert asm_img.equates["OBJ_ZAMEK_GLOWNY_OKNO_POL"] == 1
+    assert asm_img.equates["OBJ_ZAMEK_GLOWNY_CEGLA"] == 2
     assert asm_img.equates["TAG_ZLOTO_IDX"] == 2
     assert asm_img.equates["ROOM_KOMNATA_WSCHOD"] == 3
     assert asm_img.equates["STYLE_ZAMEK_GLOWNY_DZIEN"] == 0
@@ -889,11 +915,15 @@ def test_real_rooms_yaml_compile_player_and_mads(tmp_path: Path) -> None:
             except ValueError:
                 pass
 
+    real_doc = yaml.safe_load(real_yaml.read_text(encoding="utf-8"))
+    first_obj = real_doc["objects"][0]
+    expected_obj_sym = f"OBJ_{object_symbol(first_obj['group'], first_obj['name'])}"
+
     for expected_sym in (
         "ROOM_WIDTH",
         "ROOM_HEIGHT",
         "ROOM_K1",
-        "OBJ_BRICKS",
+        expected_obj_sym,
         "STYLE_CASTLE_DEFAULT",
         "TAG_LADDER",
         "CHARSET_CASTLE",
@@ -2337,4 +2367,382 @@ def test_compile_v6_v7_v8_without_enemies_emits_empty_enemy_tables_and_rejects_v
         )
         with pytest.raises(RoomCompileError, match="version"):
             compile_rooms(bad_file, out_dir=tmp_path / f"out_bad_{bad_ver}")
+
+
+def _write_two_group_yaml(
+    tmp_path: Path,
+    *,
+    group_a: str = "castle",
+    group_b: str = "cave",
+    objects: list[dict],
+) -> Path:
+    """Create a minimal valid 2-group YAML project with distinct non-empty glyphs."""
+    def _save_2glyph_png(path: Path, left_val: int, right_val: int) -> None:
+        im = Image.new("P", (8, 8))
+        im.putpalette([0, 0, 0, 80, 80, 80, 160, 160, 160, 240, 240, 240] + [0] * (768 - 12))
+        px = [left_val if x < 4 else right_val for _y in range(8) for x in range(8)]
+        im.putdata(px)
+        im.save(path, format="PNG")
+
+    _save_2glyph_png(tmp_path / "a.png", 1, 2)
+    _save_2glyph_png(tmp_path / "b.png", 3, 1)
+    doc = {
+        "version": 8,
+        "tags": [],
+        "object_groups": [
+            {
+                "name": group_a,
+                "image": "a.png",
+                "pixel_mapping": [0, 1, 2, 3],
+                "palettes": [{"name": "default", "colbk": 0, "colpf0": 4, "colpf1": 8, "colpf2": 12, "colpf3": 14}],
+            },
+            {
+                "name": group_b,
+                "image": "b.png",
+                "pixel_mapping": [0, 1, 2, 3],
+                "palettes": [{"name": "default", "colbk": 0, "colpf0": 4, "colpf1": 8, "colpf2": 12, "colpf3": 14}],
+            },
+        ],
+        "objects": objects,
+        "rooms": [
+            {
+                "id": 1,
+                "name": "R1",
+                "pos": [0, 0],
+                "row_groups": [group_a if r < 12 else group_b for r in range(ROOM_HEIGHT)],
+                "placed": [],
+            }
+        ],
+        "teleports": [],
+        "start": {"room": 1, "x": 0, "y": 0},
+    }
+    yp = tmp_path / "proj.yaml"
+    yp.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return yp
+
+
+def test_object_name_unique_per_group_and_equates(tmp_path: Path) -> None:
+    """Same object name in two groups compiles with distinct OBJ_<GROUP>_<NAME> equates."""
+    yp = _write_two_group_yaml(
+        tmp_path,
+        objects=[
+            {"id": 1, "name": "wall", "group": "castle", "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}]},
+            {"id": 5, "name": "wall", "group": "cave", "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}]},
+        ],
+    )
+    out = tmp_path / "out"
+    compile_rooms(yp, out_dir=out)
+    asm_img = parse_generated_asm(out)
+    assert asm_img.equates["OBJ_CASTLE_WALL"] == 1
+    assert asm_img.equates["OBJ_CAVE_WALL"] == 5
+    defs_text = (out / "rooms_defs.asm").read_text(encoding="utf-8")
+    assert "'castle/wall'" in defs_text
+    assert "'cave/wall'" in defs_text
+
+
+def test_object_name_duplicate_in_same_group_fails(tmp_path: Path) -> None:
+    """Duplicate object name within the same group raises RoomCompileError."""
+    yp = _write_two_group_yaml(
+        tmp_path,
+        objects=[
+            {"id": 1, "name": "wall", "group": "castle", "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}]},
+            {"id": 2, "name": "wall", "group": "castle", "frames": [{"x": 1, "y": 0, "w": 1, "h": 1}]},
+        ],
+    )
+    with pytest.raises(RoomCompileError, match="Duplicate object name 'wall' in group 'castle'"):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+def test_object_sanitized_symbol_collision_across_groups_fails(tmp_path: Path) -> None:
+    """Sanitized OBJ_<GROUP>_<NAME> collision across different groups raises RoomCompileError."""
+    yp = _write_two_group_yaml(
+        tmp_path,
+        group_a="a_b",
+        group_b="a",
+        objects=[
+            {"id": 1, "name": "c", "group": "a_b", "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}]},
+            {"id": 2, "name": "b_c", "group": "a", "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}]},
+        ],
+    )
+    with pytest.raises(RoomCompileError, match=r"OBJ_A_B_C.*a_b/c.*a/b_c"):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+def test_object_symbol_collision_with_reserved_emitted_symbol_fails(tmp_path: Path) -> None:
+    """OBJ_<G>_<N> colliding case-insensitively with an emitted compiler symbol fails."""
+    yp = _write_two_group_yaml(
+        tmp_path,
+        group_a="data",
+        group_b="cave",
+        objects=[
+            {"id": 1, "name": "lo", "group": "data", "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}]},
+        ],
+    )
+    with pytest.raises(RoomCompileError, match=r"OBJ_DATA_LO.*reserved/emitted"):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+def test_object_duplicate_id_across_groups_still_fails(tmp_path: Path) -> None:
+    """Object IDs remain globally unique even across different groups."""
+    yp = _write_two_group_yaml(
+        tmp_path,
+        objects=[
+            {"id": 3, "name": "wall", "group": "castle", "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}]},
+            {"id": 3, "name": "rock", "group": "cave", "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}]},
+        ],
+    )
+    with pytest.raises(RoomCompileError, match="Duplicate object ID 3"):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+def test_animated_objects_same_name_across_groups(tmp_path: Path) -> None:
+    """Animated objects with the same name in different groups get distinct ANIM_<G>_<N> equates."""
+    yp = _write_two_group_yaml(
+        tmp_path,
+        objects=[
+            {
+                "id": 1,
+                "name": "torch",
+                "group": "castle",
+                "animation_speed": 6,
+                "frames": [
+                    {"x": 0, "y": 0, "w": 1, "h": 1},
+                    {"x": 1, "y": 0, "w": 1, "h": 1},
+                ],
+            },
+            {
+                "id": 2,
+                "name": "torch",
+                "group": "cave",
+                "animation_speed": 8,
+                "frames": [
+                    {"x": 0, "y": 0, "w": 1, "h": 1},
+                    {"x": 1, "y": 0, "w": 1, "h": 1},
+                ],
+            },
+        ],
+    )
+    out = tmp_path / "out"
+    compile_rooms(yp, out_dir=out)
+    asm_img = parse_generated_asm(out)
+    assert asm_img.equates["OBJ_CASTLE_TORCH"] == 1
+    assert asm_img.equates["OBJ_CAVE_TORCH"] == 2
+    assert asm_img.equates["ANIM_CASTLE_TORCH"] == 0
+    assert asm_img.equates["ANIM_CAVE_TORCH"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Teleport limit (4) & door tag-pairing validation
+# ---------------------------------------------------------------------------
+
+
+def _write_teleport_test_yaml(
+    tmp_path: Path,
+    *,
+    tags: list[str],
+    objects: list[dict],
+    rooms: list[dict],
+    teleports: list[dict],
+) -> Path:
+    img_path = tmp_path / "tiles.png"
+    _write_png(img_path, 4, 1, lambda gx, gy: [[1, 2, 1, 2]] * 8)
+    doc = {
+        "version": 8,
+        "settings": {
+            "default_palette": {"colbk": 0, "colpf0": 0x06, "colpf1": 0x0A, "colpf2": 0x0E, "colpf3": 0x36}
+        },
+        "tags": tags,
+        "object_groups": [
+            {
+                "name": "castle",
+                "image": "tiles.png",
+                "pixel_mapping": [0, 1, 2, 3],
+                "palettes": [
+                    {"name": "default", "colbk": 0, "colpf0": 0x06, "colpf1": 0x0A, "colpf2": 0x0E, "colpf3": 0x36}
+                ],
+            }
+        ],
+        "objects": objects,
+        "rooms": rooms,
+        "teleports": teleports,
+        "start": {"room": 1, "x": 0, "y": 0},
+    }
+    yp = tmp_path / "tp_test.yaml"
+    yp.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return yp
+
+
+def _door_obj(oid: int, name: str, tags: list[str]) -> dict:
+    return {
+        "id": oid,
+        "name": name,
+        "group": "castle",
+        "tags": tags,
+        "non-blockable": True,
+        "pickable": False,
+        "colpf3": False,
+        "animation_speed": 0,
+        "frames": [{"x": 0, "y": 0, "w": 1, "h": 1}],
+    }
+
+
+def test_teleports_max_4_accepted_and_5_rejected(tmp_path: Path) -> None:
+    tags = ["door", "1", "2", "3", "4", "5"]
+    objs = [_door_obj(i, f"door_{i}", ["door", str(i)]) for i in range(1, 6)]
+    r1_placed = [{"object": i, "x": i * 2, "y": 2} for i in range(1, 6)]
+    r2_placed = [{"object": i, "x": i * 2, "y": 4} for i in range(1, 6)]
+    rooms = [
+        {"id": 1, "name": "R1", "pos": [0, 0], "row_groups": ["castle"], "placed": r1_placed},
+        {"id": 2, "name": "R2", "pos": [1, 0], "row_groups": ["castle"], "placed": r2_placed},
+    ]
+    tps_4 = [
+        {"a": {"room": 1, "object": i, "x": i * 2, "y": 2}, "b": {"room": 2, "object": i, "x": i * 2, "y": 4}}
+        for i in range(1, 5)
+    ]
+
+    yp4 = _write_teleport_test_yaml(tmp_path, tags=tags, objects=objs, rooms=rooms, teleports=tps_4)
+    out4 = tmp_path / "out4"
+    compile_rooms(yp4, out_dir=out4)
+    asm_img = parse_generated_asm(out4)
+    assert asm_img.equates["TELEPORT_COUNT"] == 4
+
+    tps_5 = tps_4 + [
+        {"a": {"room": 1, "object": 5, "x": 10, "y": 2}, "b": {"room": 2, "object": 5, "x": 10, "y": 4}}
+    ]
+    yp5 = _write_teleport_test_yaml(tmp_path, tags=tags, objects=objs, rooms=rooms, teleports=tps_5)
+    with pytest.raises(RoomCompileError, match=r"Too many teleports \(5\); maximum 4"):
+        compile_rooms(yp5, out_dir=tmp_path / "out5")
+
+
+@pytest.mark.parametrize("missing_side", ["a", "b"])
+def test_teleports_missing_object_rejected(tmp_path: Path, missing_side: str) -> None:
+    objs = [_door_obj(1, "door_1", ["door", "1"])]
+    rooms = [
+        {"id": 1, "name": "R1", "pos": [0, 0], "row_groups": ["castle"], "placed": [{"object": 1, "x": 2, "y": 2}]},
+        {"id": 2, "name": "R2", "pos": [1, 0], "row_groups": ["castle"], "placed": [{"object": 1, "x": 4, "y": 4}]},
+    ]
+    tp = {
+        "a": {"room": 1, "object": 1, "x": 2, "y": 2},
+        "b": {"room": 2, "object": 1, "x": 4, "y": 4},
+    }
+    del tp[missing_side]["object"]
+    yp = _write_teleport_test_yaml(tmp_path, tags=["door", "1"], objects=objs, rooms=rooms, teleports=[tp])
+    with pytest.raises(RoomCompileError, match=rf"teleports\[0\]\.{missing_side}\.object"):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+def test_teleports_missing_door_tag_rejected(tmp_path: Path) -> None:
+    objs = [
+        _door_obj(1, "door_1", ["door", "1"]),
+        _door_obj(2, "not_door", ["1"]),
+    ]
+    rooms = [
+        {"id": 1, "name": "R1", "pos": [0, 0], "row_groups": ["castle"], "placed": [{"object": 1, "x": 2, "y": 2}]},
+        {"id": 2, "name": "R2", "pos": [1, 0], "row_groups": ["castle"], "placed": [{"object": 2, "x": 4, "y": 4}]},
+    ]
+    tp = {"a": {"room": 1, "object": 1, "x": 2, "y": 2}, "b": {"room": 2, "object": 2, "x": 4, "y": 4}}
+    yp = _write_teleport_test_yaml(tmp_path, tags=["door", "1"], objects=objs, rooms=rooms, teleports=[tp])
+    with pytest.raises(RoomCompileError, match=r"teleports\[0\]\.b.*object ID 2.*missing required 'door' tag"):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+@pytest.mark.parametrize(
+    "bad_tags,pattern",
+    [
+        (["door"], r"exactly one numeric teleport ID tag"),
+        (["door", "1", "2"], r"exactly one numeric teleport ID tag"),
+        (["door", "0"], r"outside allowed teleport IDs"),
+        (["door", "5"], r"outside allowed teleport IDs"),
+        (["door", "-2"], r"outside allowed teleport IDs"),
+        (["door", "01"], r"outside allowed teleport IDs"),
+    ],
+)
+def test_teleports_numeric_tag_validation(tmp_path: Path, bad_tags: list[str], pattern: str) -> None:
+    all_tags = list(dict.fromkeys(["door", "1", *bad_tags]))
+    objs = [
+        _door_obj(1, "door_1", ["door", "1"]),
+        _door_obj(2, "door_bad", bad_tags),
+    ]
+    rooms = [
+        {"id": 1, "name": "R1", "pos": [0, 0], "row_groups": ["castle"], "placed": [{"object": 1, "x": 2, "y": 2}]},
+        {"id": 2, "name": "R2", "pos": [1, 0], "row_groups": ["castle"], "placed": [{"object": 2, "x": 4, "y": 4}]},
+    ]
+    tp = {"a": {"room": 1, "object": 1, "x": 2, "y": 2}, "b": {"room": 2, "object": 2, "x": 4, "y": 4}}
+    yp = _write_teleport_test_yaml(tmp_path, tags=all_tags, objects=objs, rooms=rooms, teleports=[tp])
+    with pytest.raises(RoomCompileError, match=pattern):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+def test_teleports_mismatched_numeric_tags_rejected(tmp_path: Path) -> None:
+    objs = [
+        _door_obj(1, "door_1", ["door", "1"]),
+        _door_obj(2, "door_2", ["door", "2"]),
+    ]
+    rooms = [
+        {"id": 1, "name": "R1", "pos": [0, 0], "row_groups": ["castle"], "placed": [{"object": 1, "x": 2, "y": 2}]},
+        {"id": 2, "name": "R2", "pos": [1, 0], "row_groups": ["castle"], "placed": [{"object": 2, "x": 4, "y": 4}]},
+    ]
+    tp = {"a": {"room": 1, "object": 1, "x": 2, "y": 2}, "b": {"room": 2, "object": 2, "x": 4, "y": 4}}
+    yp = _write_teleport_test_yaml(tmp_path, tags=["door", "1", "2"], objects=objs, rooms=rooms, teleports=[tp])
+    with pytest.raises(RoomCompileError, match=r"teleports\[0\].*mismatch"):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+def test_teleports_duplicate_id_rejected(tmp_path: Path) -> None:
+    objs = [_door_obj(1, "door_1", ["door", "1"])]
+    rooms = [
+        {
+            "id": 1,
+            "name": "R1",
+            "pos": [0, 0],
+            "row_groups": ["castle"],
+            "placed": [{"object": 1, "x": 2, "y": 2}, {"object": 1, "x": 6, "y": 2}],
+        },
+        {
+            "id": 2,
+            "name": "R2",
+            "pos": [1, 0],
+            "row_groups": ["castle"],
+            "placed": [{"object": 1, "x": 4, "y": 4}, {"object": 1, "x": 8, "y": 4}],
+        },
+    ]
+    tps = [
+        {"a": {"room": 1, "object": 1, "x": 2, "y": 2}, "b": {"room": 2, "object": 1, "x": 4, "y": 4}},
+        {"a": {"room": 1, "object": 1, "x": 6, "y": 2}, "b": {"room": 2, "object": 1, "x": 8, "y": 4}},
+    ]
+    yp = _write_teleport_test_yaml(tmp_path, tags=["door", "1"], objects=objs, rooms=rooms, teleports=tps)
+    with pytest.raises(RoomCompileError, match=r"teleports\[1\] duplicate teleport ID '1'"):
+        compile_rooms(yp, out_dir=tmp_path / "out")
+
+
+def test_teleports_same_room_matching_tags_accepted(tmp_path: Path) -> None:
+    objs = [_door_obj(1, "door_1", ["door", "1"])]
+    rooms = [
+        {
+            "id": 1,
+            "name": "R1",
+            "pos": [0, 0],
+            "row_groups": ["castle"],
+            "placed": [{"object": 1, "x": 2, "y": 2}, {"object": 1, "x": 30, "y": 20}],
+        },
+    ]
+    tp = {"a": {"room": 1, "object": 1, "x": 2, "y": 2}, "b": {"room": 1, "object": 1, "x": 30, "y": 20}}
+    yp = _write_teleport_test_yaml(tmp_path, tags=["door", "1"], objects=objs, rooms=rooms, teleports=[tp])
+    out = tmp_path / "out"
+    compile_rooms(yp, out_dir=out)
+    asm_img = parse_generated_asm(out)
+    assert asm_img.equates["TELEPORT_COUNT"] == 1
+    assert asm_img.memory[asm_img.symbols["tp_a_room"]] == 1
+    assert asm_img.memory[asm_img.symbols["tp_b_room"]] == 1
+    assert asm_img.memory[asm_img.symbols["tp_a_obj"]] == 1
+    assert asm_img.memory[asm_img.symbols["tp_b_obj"]] == 1
+
+
+def test_live_rooms_yaml_compiles_with_teleport_rules(tmp_path: Path) -> None:
+    live_yaml = Path("rooms.yaml")
+    assert live_yaml.is_file()
+    out = tmp_path / "live_gen"
+    res = compile_rooms(live_yaml, out_dir=out)
+    assert "teleports.asm" in res.files
+
 

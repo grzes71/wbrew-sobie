@@ -452,8 +452,8 @@ def test_ledge_fall_no_cooldown_and_ceiling_hit_arms_cooldown() -> None:
     while model.x < 22 * 4 or model.jump_cooldown > 0:
         _step_move(mpu, mem, labels, model, JOY_RIGHT if model.x < 22 * 4 else JOY_CENTRE)
 
-    # Vertical jump into low ceiling -> snaps to ceiling, enters FALLING, cooldown armed & frozen
-    _step_move(mpu, mem, labels, model, JOY_UP)
+    # Diagonal jump into low ceiling -> snaps to ceiling, enters FALLING, cooldown armed & frozen
+    _step_move(mpu, mem, labels, model, JOY_UP_RIGHT)
     hit_fall = False
     while model.state != labels["HERO_STATE_STANDING"]:
         _step_move(mpu, mem, labels, model, JOY_CENTRE)

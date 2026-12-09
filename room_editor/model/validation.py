@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Literal
+import unicodedata
 
 from room_editor.model.enemies import (
     ENEMY_AREA_MAX_PLAYERS,
@@ -35,10 +37,58 @@ from room_editor.model.project import (
     ROOM_HEIGHT,
     ROOM_PIXEL_WIDTH,
     ROOM_WIDTH,
+    GameObject,
     Project,
 )
 
 Severity = Literal["error", "warning"]
+
+_POLISH_TRANS = str.maketrans(
+    {
+        "ą": "a",
+        "ć": "c",
+        "ę": "e",
+        "ł": "l",
+        "ń": "n",
+        "ó": "o",
+        "ś": "s",
+        "ź": "z",
+        "ż": "z",
+        "Ą": "A",
+        "Ć": "C",
+        "Ę": "E",
+        "Ł": "L",
+        "Ń": "N",
+        "Ó": "O",
+        "Ś": "S",
+        "Ź": "Z",
+        "Ż": "Z",
+    }
+)
+
+
+def sanitize_identifier(name: str, *, upper: bool = True) -> str:
+    """Convert a project identifier to an ASCII MADS-safe symbol fragment.
+
+    Matches `scripts/rooms_compile.py:sanitize_identifier` exactly.
+    """
+    text = name.strip().translate(_POLISH_TRANS)
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    text = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")
+    if not text:
+        text = "UNNAMED"
+    if text[0].isdigit():
+        text = f"_{text}"
+    return text.upper() if upper else text.lower()
+
+
+def object_symbol(group: str, name: str) -> str:
+    """Return the sanitized uppercase `<GROUP>_<NAME>` symbol stem for an object."""
+    return f"{sanitize_identifier(group, upper=True)}_{sanitize_identifier(name, upper=True)}"
+
+
+def _obj_label(obj: GameObject) -> str:
+    return f"{obj.group}/{obj.name}" if obj.group else obj.name
 
 
 @dataclass(frozen=True)
@@ -274,15 +324,17 @@ def validate_project(project: Project) -> list[ValidationIssue]:
 
     # --- Objects ---
     seen_obj_ids: set[int] = set()
-    seen_obj_names: set[str] = set()
+    seen_obj_names: set[tuple[str, str]] = set()
+    seen_obj_symbols: dict[str, tuple[str, str, int]] = {}
     objects_by_id = {}
     for obj in project.objects:
+        olabel = _obj_label(obj)
         if not (1 <= obj.id <= MAX_OBJECTS):
             issues.append(
                 ValidationIssue(
                     severity="error",
                     code="INVALID_OBJECT_ID",
-                    message=f"Object '{obj.name}' has invalid ID {obj.id} (must be 1..{MAX_OBJECTS}).",
+                    message=f"Object '{olabel}' has invalid ID {obj.id} (must be 1..{MAX_OBJECTS}).",
                     target_type="object",
                     target_id=obj.id,
                 )
@@ -292,7 +344,7 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                 ValidationIssue(
                     severity="error",
                     code="DUPLICATE_OBJECT_ID",
-                    message=f"Duplicate object ID {obj.id} ('{obj.name}').",
+                    message=f"Duplicate object ID {obj.id} ('{olabel}').",
                     target_type="object",
                     target_id=obj.id,
                 )
@@ -301,7 +353,9 @@ def validate_project(project: Project) -> list[ValidationIssue]:
             seen_obj_ids.add(obj.id)
             objects_by_id[obj.id] = obj
 
-        if not obj.name.strip():
+        stripped_name = obj.name.strip()
+        stripped_group = obj.group.strip()
+        if not stripped_name:
             issues.append(
                 ValidationIssue(
                     severity="error",
@@ -311,18 +365,37 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                     target_id=obj.id,
                 )
             )
-        elif obj.name in seen_obj_names:
+        elif (obj.group, obj.name) in seen_obj_names:
             issues.append(
                 ValidationIssue(
                     severity="error",
                     code="DUPLICATE_OBJECT_NAME",
-                    message=f"Duplicate object name '{obj.name}'.",
+                    message=f"Duplicate object name '{obj.name}' in group '{obj.group}'.",
                     target_type="object",
                     target_id=obj.id,
                 )
             )
         else:
-            seen_obj_names.add(obj.name)
+            seen_obj_names.add((obj.group, obj.name))
+            if stripped_group:
+                sym = object_symbol(stripped_group, stripped_name)
+                if sym in seen_obj_symbols:
+                    prev_grp, prev_name, prev_id = seen_obj_symbols[sym]
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            code="DUPLICATE_OBJECT_SYMBOL",
+                            message=(
+                                f"Duplicate compiled object symbol 'OBJ_{sym}': "
+                                f"'{prev_grp}/{prev_name}' (ID {prev_id}) collides with "
+                                f"'{olabel}' (ID {obj.id})."
+                            ),
+                            target_type="object",
+                            target_id=obj.id,
+                        )
+                    )
+                else:
+                    seen_obj_symbols[sym] = (obj.group, obj.name, obj.id)
 
         if len(obj.frames) < 1 or len(obj.frames) > MAX_OBJECT_FRAMES:
             issues.append(
@@ -603,6 +676,74 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                         target_id=obj.id,
                     )
                 )
+
+    for obj in project.objects:
+        if obj.alternative is None:
+            continue
+        olabel = _obj_label(obj)
+        alt_obj = objects_by_id.get(obj.alternative)
+        if alt_obj is None:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_OBJECT_ALTERNATIVE",
+                    message=(
+                        f"Object '{olabel}' (ID {obj.id}) references unknown "
+                        f"alternative object ID {obj.alternative}."
+                    ),
+                    target_type="object",
+                    target_id=obj.id,
+                )
+            )
+        elif alt_obj.id == obj.id:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_OBJECT_ALTERNATIVE",
+                    message=f"Object '{olabel}' (ID {obj.id}) cannot be its own alternative.",
+                    target_type="object",
+                    target_id=obj.id,
+                )
+            )
+        elif alt_obj.group != obj.group:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_OBJECT_ALTERNATIVE",
+                    message=(
+                        f"Object '{olabel}' (ID {obj.id}) group '{obj.group}' does not match "
+                        f"alternative '{_obj_label(alt_obj)}' (ID {alt_obj.id}) group '{alt_obj.group}'."
+                    ),
+                    target_type="object",
+                    target_id=obj.id,
+                )
+            )
+        elif (alt_obj.w, alt_obj.h) != (obj.w, obj.h):
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_OBJECT_ALTERNATIVE",
+                    message=(
+                        f"Object '{olabel}' (ID {obj.id}) size {obj.w}×{obj.h} does not match "
+                        f"alternative '{_obj_label(alt_obj)}' (ID {alt_obj.id}) size {alt_obj.w}×{alt_obj.h}."
+                    ),
+                    target_type="object",
+                    target_id=obj.id,
+                )
+            )
+        elif set(alt_obj.tags) != set(obj.tags):
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_OBJECT_ALTERNATIVE",
+                    message=(
+                        f"Object '{olabel}' (ID {obj.id}) tags {obj.tags} do not match "
+                        f"alternative '{_obj_label(alt_obj)}' (ID {alt_obj.id}) tags {alt_obj.tags}."
+                    ),
+                    target_type="object",
+                    target_id=obj.id,
+                )
+            )
 
     # --- Rooms ---
     seen_room_ids: set[int] = set()
@@ -1183,8 +1324,19 @@ def validate_project(project: Project) -> list[ValidationIssue]:
 
     # --- Teleports ---
     for idx, tp in enumerate(project.teleports):
+        if tp.a == tp.b:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="TELEPORT_SAME_ENDPOINT",
+                    message=f"Teleport #{idx + 1} connects an object instance to itself.",
+                    target_type="teleport",
+                    target_id=idx,
+                )
+            )
         for label, ep in (("A", tp.a), ("B", tp.b)):
-            if ep.room_id not in rooms_by_id:
+            room = rooms_by_id.get(ep.room_id)
+            if room is None:
                 issues.append(
                     ValidationIssue(
                         severity="error",
@@ -1212,6 +1364,41 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                         y=ep.y,
                     )
                 )
+            obj = objects_by_id.get(ep.object_id)
+            if ep.object_id <= 0 or obj is None:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="TELEPORT_INVALID_OBJECT",
+                        message=(
+                            f"Teleport #{idx + 1} endpoint {label} references unknown or missing "
+                            f"object ID {ep.object_id}."
+                        ),
+                        target_type="teleport",
+                        target_id=idx,
+                    )
+                )
+            elif room is not None:
+                has_inst = any(
+                    inst.object_id == ep.object_id and inst.x == ep.x and inst.y == ep.y
+                    for inst in room.instances
+                )
+                if not has_inst:
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            code="TELEPORT_MISSING_INSTANCE",
+                            message=(
+                                f"Teleport #{idx + 1} endpoint {label} references object "
+                                f"'{_obj_label(obj)}' (ID {ep.object_id}) at ({ep.x}, {ep.y}), "
+                                f"which is not placed in room '{room.name}' (ID {room.id})."
+                            ),
+                            target_type="teleport",
+                            target_id=idx,
+                            x=ep.x,
+                            y=ep.y,
+                        )
+                    )
 
     # --- Warnings: unreachable rooms ---
     if project.start is not None and project.start.room_id in rooms_by_id:
@@ -1260,7 +1447,7 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                 ValidationIssue(
                     severity="warning",
                     code="UNUSED_OBJECT",
-                    message=f"Object '{obj.name}' (ID {obj.id}) is not placed in any room.",
+                    message=f"Object '{_obj_label(obj)}' (ID {obj.id}) is not placed in any room.",
                     target_type="object",
                     target_id=obj.id,
                 )

@@ -108,7 +108,10 @@
     sta GRAFP2
     sta GRAFP3
     sta GRAFM
-    jsr pickups_reset           ; Clear persistent collected-pickables bitmap & hazard_timer
+    jsr pickups_reset           ; Clear persistent collected-pickables bitmap, hero_keys, opened_doors & hazard timers
+    .ifdef TELEPORT_RAM_START
+    jsr teleports_reset         ; Clear pending door teleport mailbox
+    .endif
     .ifdef BULLET_RAM_START
     jsr bullets_reset_full      ; Clear bullet slots, HPOSM0/1, SIZEM & all M0/M1 PMG bits
     .endif
@@ -330,6 +333,70 @@
     rts
 .endp
 
+; ------------------------------------------------------------------------------
+; game_exec_teleport — Executes pending door teleport (tp_req_idx, tp_req_side)
+; Loads destination room (drawing open door variants via opened_doors), places
+; hero at destination endpoint in neutral STANDING state, preserves hero_keys,
+; opened_doors, pickup_collected_bits, and hero_prev_up (so holding UP never
+; triggers an immediate second teleport).
+; ------------------------------------------------------------------------------
+    .ifdef TELEPORT_RAM_START
+.proc game_exec_teleport
+    jsr teleport_compute_dest_pos ; Sets zp_hero_x/y for dest endpoint; returns A = dest_room
+    beq @abort
+    sta zp_room_edge_hit        ; Preserve dest_room across room_draw / setup / anim / enemies
+
+    jsr game_begin_display_blank
+    ldx zp_room_edge_hit
+    jsr room_draw               ; Renders destination room with opened_doors applied
+    ldx zp_room_edge_hit
+    jsr room_setup_display
+    ldx zp_room_edge_hit
+    jsr room_anim_init
+    .ifdef ENEMY_RAM_START
+    ldx zp_room_edge_hit
+    jsr enemies_init
+    .endif
+    .ifdef BULLET_RAM_START
+    jsr bullets_reset           ; Clear in-flight bullets on teleport
+    .endif
+
+    ; Place hero in neutral standing state (no velocity/jump/fall/walk carryover)
+    ; Note: hero_prev_up is deliberately preserved so holding UP cannot re-trigger.
+    lda #0
+    sta zp_hero_jump_idx
+    sta zp_hero_fell_out
+    jsr hero_check_support
+    bcc @arrive_fall
+    jsr hero_enter_standing
+    jmp @arrive_draw
+@arrive_fall
+    jsr hero_enter_falling
+@arrive_draw
+    jsr status_draw_keys        ; Keep central key HUD synchronized across room/layer switches
+    lda #1
+    sta zp_hero_dirty
+    jsr hero_pmg_draw
+
+    lda #0
+    sta hazard_timer
+    sta hazard_enemy_timer
+    sta HITCLR
+    lda #1
+    sta hazard_grace
+    jsr wait_frame
+    jsr game_commit_display
+
+@abort
+    lda #TELEPORT_REQ_NONE
+    sta tp_req_idx
+    lda #ROOM_EDGE_NONE
+    sta zp_room_change_req
+    sta zp_room_edge_hit
+    rts
+.endp
+    .endif
+
 .proc game_update
     ; Keep top-of-frame DLI index synchronized every VBLANK
     lda #0
@@ -392,7 +459,15 @@
     lda hero_energy
     beq @failure
 
-    ; 5. Room transition: handle pending transition requested by hero_check_room_edge
+    ; 5. Teleport / Room transition:
+    ;    Pending door teleport takes priority over ordinary room-edge transitions.
+    .ifdef TELEPORT_RAM_START
+    lda tp_req_idx
+    bmi @chk_room_edge
+    jsr game_exec_teleport
+    jmp @no_room_change
+@chk_room_edge
+    .endif
     lda zp_room_change_req
     beq @no_room_change
     jsr game_try_room_transition

@@ -319,6 +319,31 @@ class HeroLadderModel:
         col_l, col_r = self.footprint_cols()
         return self.row_range_support(row, col_l, col_r)
 
+    def check_vjump_headroom(self) -> bool:
+        head_pf = self.y - self.labels["PLAYFIELD_TOP_PMG_Y"]
+        if head_pf < 0:
+            return True
+        head_row = head_pf >> 3
+        if head_row == 0:
+            return True
+        headroom = self.labels["HERO_VJUMP_HEADROOM_ROWS"]
+        min_row = max(0, head_row - headroom)
+        col_l, col_r = self.footprint_cols()
+        for r in range(head_row - 1, min_row - 1, -1):
+            if self.row_range_blocked(r, col_l, col_r):
+                return False
+        return True
+
+    def check_jump_clearance_1(self) -> bool:
+        head_pf = self.y - self.labels["PLAYFIELD_TOP_PMG_Y"]
+        if head_pf < 0 or (head_pf & 7) != 0:
+            return True
+        head_row = head_pf >> 3
+        if head_row == 0:
+            return True
+        col_l, col_r = self.footprint_cols()
+        return not self.row_range_blocked(head_row - 1, col_l, col_r)
+
     def ladder_under_feet(self) -> bool:
         bottom_pf = self.y - self.labels["HERO_TOP_TO_PF_BOTTOM"]
         if (bottom_pf & 7) != 0:
@@ -483,7 +508,7 @@ class HeroLadderModel:
                 return
             if self.fire_pressed:
                 if self.ladder_under_feet():
-                    if self.jump_cooldown == 0:
+                    if self.jump_cooldown == 0 and self.check_jump_clearance_1():
                         self.jump_from_ladder(joy_byte)
                         return
                 elif self.ammo > 0:
@@ -506,7 +531,7 @@ class HeroLadderModel:
             elif cmd in (1, 2):
                 self._step_walk(cmd)
             elif cmd in (3, 4):
-                if self.jump_cooldown != 0:
+                if self.jump_cooldown != 0 or not self.check_jump_clearance_1():
                     self._step_walk(cmd - 2)
                 else:
                     self.jump_cooldown = self.labels["HERO_JUMP_COOLDOWN_FRAMES"]
@@ -525,7 +550,7 @@ class HeroLadderModel:
                 if self.ladder_behind():
                     self.enter_ladder()
                     self._step_ladder(joy_byte)
-                elif self.prev_up != 0 and self.jump_cooldown == 0:
+                elif self.prev_up != 0 and self.jump_cooldown == 0 and self.check_vjump_headroom():
                     self.jump_cooldown = self.labels["HERO_JUMP_COOLDOWN_FRAMES"]
                     self.jump_dir = self.labels["HERO_JUMP_DIR_NONE"]
                     self.anim_set = self.jump_set_for(self.facing)
@@ -608,7 +633,13 @@ class HeroLadderModel:
             self.enter_ladder()
             return
         min_y = self.labels["HERO_MIN_PMG_Y"]
-        if self.jump_idx >= len(self.jump_steps) or self.y <= min_y:
+        if self.jump_idx >= len(self.jump_steps):
+            self.state = self.labels["HERO_STATE_FALLING"]
+            self.fall_idx = 0
+        elif self.y <= min_y:
+            if self.check_support():
+                self.enter_standing()
+                return
             self.state = self.labels["HERO_STATE_FALLING"]
             self.fall_idx = 0
         else:
@@ -625,6 +656,9 @@ class HeroLadderModel:
                 col_l, col_r = self.footprint_cols()
                 if self.row_range_blocked(new_hr, col_l, col_r):
                     snapped = ((new_hr + 1) << 3) + pf_top
+                    if snapped == self.y and self.check_support():
+                        self.enter_standing()
+                        return
                     if snapped != self.y:
                         self.y = snapped
                         self.dirty = 1
@@ -709,7 +743,7 @@ class HeroLadderModel:
                 self.dirty = 1
 
     def _step_ladder(self, joy_byte: int) -> None:
-        if self.fire_pressed and self.jump_cooldown == 0:
+        if self.fire_pressed and self.jump_cooldown == 0 and self.check_jump_clearance_1():
             self.jump_from_ladder(joy_byte)
             return
         moved = False

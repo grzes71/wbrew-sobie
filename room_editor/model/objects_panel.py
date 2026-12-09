@@ -209,7 +209,7 @@ class ObjectsPanelViewModel:
         if new_id is None:
             return None
         if name is None:
-            existing_names = {o.name for o in self._project.objects}
+            existing_names = {o.name for o in self._project.objects if o.group == grp.name}
             idx = new_id
             while f"obj_{idx}" in existing_names:
                 idx += 1
@@ -233,6 +233,8 @@ class ObjectsPanelViewModel:
         """Delete the currently selected object via UndoStack and clear selection."""
         obj = self.selected_object()
         if obj is None:
+            return False
+        if self._project.objects_using_as_alternative(obj.id):
             return False
         undo_stack.push_and_execute(DeleteObjectCommand(self._project, obj.id))
         self._selected_object_id = None

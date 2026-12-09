@@ -63,13 +63,14 @@ MAX_FRAME_DURATION = 255
 MAX_GROUP_REPEAT = 255
 MAX_INSTANCES_PER_ROOM = 255
 MAX_STYLES = 256
-MAX_TELEPORTS = 255
+MAX_TELEPORTS = 4
 MAX_INSTANCE_AMOUNT = 255
 MAX_PICKUPS = 255
 
 OBJ_FLAG_NON_BLOCKABLE = 0x01
 OBJ_FLAG_COLPF3 = 0x02
 OBJ_FLAG_PICKABLE = 0x04
+OBJ_FLAG_DOOR = 0x08
 ROOM_FLAG_UNIFORM_STYLE = 0x01
 INST_Y_REPEAT_MASK = 0x80
 INST_FLAG_AMOUNT = 0x40
@@ -78,6 +79,20 @@ PICKUP_KIND_ENERGY = 0x01
 PICKUP_KIND_AMMO = 0x02
 PICKUP_KIND_BLOCKABLE = 0x04
 PICKUP_KIND_COLPF3 = 0x08
+PICKUP_KIND_KEY1 = 0x10
+PICKUP_KIND_KEY2 = 0x20
+PICKUP_KIND_KEY3 = 0x40
+PICKUP_KIND_KEY4 = 0x80
+PICKUP_KIND_KEY_MASK = 0xF0
+
+VALID_TELEPORT_ID_TAGS: frozenset[str] = frozenset(str(i) for i in range(1, MAX_TELEPORTS + 1))
+
+
+def _is_numeric_tag(tag: str) -> bool:
+    if not tag:
+        return False
+    s = tag[1:] if tag[0] in "+-" else tag
+    return bool(s) and s.isdigit()
 
 _POLISH_TRANS = str.maketrans(
     {
@@ -185,6 +200,7 @@ class CompiledObject:
     id: int
     name: str
     ident_upper: str
+    sym_upper: str
     group: str
     tags: list[str]
     non_blockable: bool
@@ -193,6 +209,8 @@ class CompiledObject:
     frames: list[CompiledFrame]
     animation_speed: int = 0
     groups: list[CompiledFrameGroup] = field(default_factory=list)
+    alternative: int | None = None
+    key_id: int = 0  # 1..MAX_TELEPORTS if 'key'-tagged object, else 0
     cells: bytes = b""
     has_pixel11: bool = False
     cell_block_name: str = ""
@@ -202,6 +220,10 @@ class CompiledObject:
     dedicated_slot_codes: list[int] = field(default_factory=list)
     dedicated_slot_frames: list[tuple[bytes, ...]] = field(default_factory=list)
     dedicated_slot_cells: list[tuple[tuple[int, int], ...]] = field(default_factory=list)
+
+    @property
+    def qualified_name(self) -> str:
+        return f"{self.group}/{self.name}"
 
     @property
     def dedicated_slot_count(self) -> int:
@@ -236,6 +258,8 @@ class CompiledObject:
             val |= OBJ_FLAG_COLPF3
         if self.pickable:
             val |= OBJ_FLAG_PICKABLE
+        if "door" in self.tags:
+            val |= OBJ_FLAG_DOOR
         return val
 
 
@@ -341,6 +365,11 @@ class CompiledTeleport:
     b_room: int
     b_x: int
     b_y: int
+    a_obj: int = 0
+    b_obj: int = 0
+    tp_id: int = 1
+    a_alt: int = 0
+    b_alt: int = 0
 
 
 @dataclass(frozen=True)
@@ -537,6 +566,24 @@ def sanitize_identifier(name: str, *, upper: bool = True) -> str:
     if text[0].isdigit():
         text = f"_{text}"
     return text.upper() if upper else text.lower()
+
+
+def object_symbol(group: str, name: str) -> str:
+    """Return the sanitized uppercase `<GROUP>_<NAME>` symbol stem for an object."""
+    return f"{sanitize_identifier(group, upper=True)}_{sanitize_identifier(name, upper=True)}"
+
+
+_ASM_SYMBOL_DEF_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\s*=|\s*(?:;.*)?$)")
+
+
+def _extract_asm_symbols(lines: Sequence[str]) -> set[str]:
+    """Extract all top-level MADS equate and label names (uppercased) from ASM lines."""
+    symbols: set[str] = set()
+    for line in lines:
+        m = _ASM_SYMBOL_DEF_RE.match(line)
+        if m:
+            symbols.add(m.group(1).upper())
+    return symbols
 
 
 def _is_int(value: Any) -> bool:
@@ -872,8 +919,8 @@ def compile_project(
 
     objects: list[CompiledObject] = []
     objects_by_id: dict[int, CompiledObject] = {}
-    obj_names_seen: set[str] = set()
-    obj_idents_upper: set[str] = set()
+    obj_names_seen: set[tuple[str, str]] = set()
+    obj_syms_seen: dict[str, tuple[str, str, int]] = {}
 
     for idx, o in enumerate(raw_objects):
         if not isinstance(o, Mapping):
@@ -884,27 +931,34 @@ def compile_project(
         oname = str(o.get("name") or "").strip()
         if not oname:
             raise RoomCompileError(f"Object ID {oid} has empty name.")
-        if oname in obj_names_seen:
-            raise RoomCompileError(f"Duplicate object name '{oname}'.")
-        ident_u = sanitize_identifier(oname, upper=True)
-        if ident_u in obj_idents_upper:
-            raise RoomCompileError(f"Duplicate sanitized object identifier 'OBJ_{ident_u}'.")
-        obj_names_seen.add(oname)
-        obj_idents_upper.add(ident_u)
 
         ogroup = str(o.get("group") or "").strip()
         grp = groups_by_name.get(ogroup)
         if grp is None:
             raise RoomCompileError(f"Object '{oname}' (ID {oid}) references unknown group '{ogroup}'.")
 
+        qname = f"{ogroup}/{oname}"
+        if (ogroup, oname) in obj_names_seen:
+            raise RoomCompileError(f"Duplicate object name '{oname}' in group '{ogroup}'.")
+        ident_u = sanitize_identifier(oname, upper=True)
+        sym_u = f"{grp.ident_upper}_{ident_u}"
+        if sym_u in obj_syms_seen:
+            prev_grp, prev_name, prev_id = obj_syms_seen[sym_u]
+            raise RoomCompileError(
+                f"Duplicate sanitized object identifier 'OBJ_{sym_u}': "
+                f"'{prev_grp}/{prev_name}' (ID {prev_id}) collides with '{qname}' (ID {oid})."
+            )
+        obj_names_seen.add((ogroup, oname))
+        obj_syms_seen[sym_u] = (ogroup, oname, oid)
+
         raw_otags = o.get("tags") or []
         if not isinstance(raw_otags, list):
-            raise RoomCompileError(f"Object '{oname}' tags must be a list.")
+            raise RoomCompileError(f"Object '{qname}' (ID {oid}) tags must be a list.")
         otags: list[str] = []
         for t in raw_otags:
             ts = str(t).strip()
             if ts not in tag_to_idx:
-                raise RoomCompileError(f"Object '{oname}' references unknown tag '{ts}'.")
+                raise RoomCompileError(f"Object '{qname}' (ID {oid}) references unknown tag '{ts}'.")
             if ts not in otags:
                 otags.append(ts)
 
@@ -913,12 +967,38 @@ def compile_project(
         pf3 = bool(o.get("colpf3", False))
         if "ladder" in otags and not nb:
             raise RoomCompileError(
-                f"Object '{oname}' (ID {oid}) has tag 'ladder' but is blockable; "
+                f"Object '{qname}' (ID {oid}) has tag 'ladder' but is blockable; "
                 "'ladder' tag is only allowed on non-blockable objects."
             )
+        key_id = 0
+        if "key" in otags:
+            if not pick:
+                raise RoomCompileError(
+                    f"Object '{qname}' (ID {oid}) has tag 'key' but is not pickable; "
+                    "'key' objects must have pickable: true."
+                )
+            key_num_tags = [t for t in otags if _is_numeric_tag(t)]
+            if len(key_num_tags) != 1:
+                raise RoomCompileError(
+                    f"Object '{qname}' (ID {oid}, tags={otags!r}) with 'key' tag must have "
+                    f"exactly one numeric key ID tag in '1'..'{MAX_TELEPORTS}' "
+                    f"(found {key_num_tags!r})."
+                )
+            if key_num_tags[0] not in VALID_TELEPORT_ID_TAGS:
+                raise RoomCompileError(
+                    f"Object '{qname}' (ID {oid}, tags={otags!r}) has numeric key tag "
+                    f"{key_num_tags[0]!r} outside allowed key IDs '1'..'{MAX_TELEPORTS}'."
+                )
+            key_id = int(key_num_tags[0])
+        raw_alt = o.get("alternative")
+        alt_id: int | None = (
+            _req_int(raw_alt, f"object '{qname}'.alternative", min_val=1, max_val=MAX_OBJECTS)
+            if raw_alt is not None
+            else None
+        )
         anim_speed = _req_int(
             o.get("animation_speed", 0),
-            f"object '{oname}'.animation_speed",
+            f"object '{qname}'.animation_speed",
             min_val=0,
             max_val=MAX_ANIMATION_SPEED,
         )
@@ -926,11 +1006,11 @@ def compile_project(
         raw_frames = o.get("frames")
         if not isinstance(raw_frames, list) or not raw_frames:
             raise RoomCompileError(
-                f"Object '{oname}' (ID {oid}) missing valid non-empty 'frames' list."
+                f"Object '{qname}' (ID {oid}) missing valid non-empty 'frames' list."
             )
         if len(raw_frames) > MAX_OBJECT_FRAMES:
             raise RoomCompileError(
-                f"Object '{oname}' (ID {oid}) defines {len(raw_frames)} frames; "
+                f"Object '{qname}' (ID {oid}) defines {len(raw_frames)} frames; "
                 f"maximum is {MAX_OBJECT_FRAMES}."
             )
 
@@ -939,43 +1019,43 @@ def compile_project(
         for f_idx, reg in enumerate(raw_frames):
             if not isinstance(reg, Mapping):
                 raise RoomCompileError(
-                    f"Object '{oname}' frames[{f_idx}] must be a mapping."
+                    f"Object '{qname}' (ID {oid}) frames[{f_idx}] must be a mapping."
                 )
-            rx = _req_int(reg.get("x"), f"object {oname}.frames[{f_idx}].x", min_val=0)
-            ry = _req_int(reg.get("y"), f"object {oname}.frames[{f_idx}].y", min_val=0)
+            rx = _req_int(reg.get("x"), f"object '{qname}'.frames[{f_idx}].x", min_val=0)
+            ry = _req_int(reg.get("y"), f"object '{qname}'.frames[{f_idx}].y", min_val=0)
             rw = _req_int(
                 reg.get("w"),
-                f"object {oname}.frames[{f_idx}].w",
+                f"object '{qname}'.frames[{f_idx}].w",
                 min_val=1,
                 max_val=MAX_OBJECT_CELLS,
             )
             rh = _req_int(
                 reg.get("h"),
-                f"object {oname}.frames[{f_idx}].h",
+                f"object '{qname}'.frames[{f_idx}].h",
                 min_val=1,
                 max_val=MAX_OBJECT_CELLS,
             )
             if rw * rh > MAX_OBJECT_CELLS:
                 raise RoomCompileError(
-                    f"Object '{oname}' (ID {oid}) frame {f_idx} size {rw}x{rh}={rw * rh} "
+                    f"Object '{qname}' (ID {oid}) frame {f_idx} size {rw}x{rh}={rw * rh} "
                     f"exceeds {MAX_OBJECT_CELLS} cells."
                 )
             if base_wh is None:
                 base_wh = (rw, rh)
             elif (rw, rh) != base_wh:
                 raise RoomCompileError(
-                    f"Object '{oname}' (ID {oid}) frame {f_idx} size {rw}x{rh} "
+                    f"Object '{qname}' (ID {oid}) frame {f_idx} size {rw}x{rh} "
                     f"differs from frame 0 size {base_wh[0]}x{base_wh[1]}."
                 )
             fdur = _req_int(
                 reg.get("duration", 0),
-                f"object {oname}.frames[{f_idx}].duration",
+                f"object '{qname}'.frames[{f_idx}].duration",
                 min_val=0,
                 max_val=MAX_FRAME_DURATION,
             )
             if grp.has_image and (rx + rw > grp.width_glyphs or ry + rh > grp.height_glyphs):
                 raise RoomCompileError(
-                    f"Object '{oname}' (ID {oid}) frame {f_idx} ({rx},{ry},{rw},{rh}) "
+                    f"Object '{qname}' (ID {oid}) frame {f_idx} ({rx},{ry},{rw},{rh}) "
                     f"exceeds PNG glyph bounds {grp.width_glyphs}x{grp.height_glyphs} of group '{grp.name}'."
                 )
             parsed_frames.append(CompiledFrame(x=rx, y=ry, w=rw, h=rh, duration=fdur))
@@ -983,45 +1063,45 @@ def compile_project(
         if anim_speed > 0 and len(parsed_frames) == 1:
             warn(
                 "ANIM_SPEED_SINGLE_FRAME",
-                f"Object '{oname}' (ID {oid}) has animation_speed={anim_speed} with only 1 frame.",
+                f"Object '{qname}' (ID {oid}) has animation_speed={anim_speed} with only 1 frame.",
             )
         elif anim_speed == 0 and len(parsed_frames) > 1:
             warn(
                 "ANIM_FRAMES_SPEED_ZERO",
-                f"Object '{oname}' (ID {oid}) has {len(parsed_frames)} frames with animation_speed=0 (unused).",
+                f"Object '{qname}' (ID {oid}) has {len(parsed_frames)} frames with animation_speed=0 (unused).",
             )
         if anim_speed == 0 and any(f.duration > 0 for f in parsed_frames):
             warn(
                 "ANIM_FRAME_DURATION_SPEED_ZERO",
-                f"Object '{oname}' (ID {oid}) has frame duration override(s) > 0 with animation_speed=0 (ignored).",
+                f"Object '{qname}' (ID {oid}) has frame duration override(s) > 0 with animation_speed=0 (ignored).",
             )
 
         parsed_groups: list[CompiledFrameGroup] = []
         raw_groups = o.get("groups")
         if raw_groups is not None:
             if not isinstance(raw_groups, list):
-                raise RoomCompileError(f"Object '{oname}' (ID {oid}) 'groups' must be a list.")
+                raise RoomCompileError(f"Object '{qname}' (ID {oid}) 'groups' must be a list.")
             for g_idx, g_raw in enumerate(raw_groups):
                 if not isinstance(g_raw, Mapping):
                     raise RoomCompileError(
-                        f"Object '{oname}' (ID {oid}) groups[{g_idx}] must be a mapping."
+                        f"Object '{qname}' (ID {oid}) groups[{g_idx}] must be a mapping."
                     )
-                gf = _req_int(g_raw.get("first"), f"object {oname}.groups[{g_idx}].first")
-                gl = _req_int(g_raw.get("last"), f"object {oname}.groups[{g_idx}].last")
+                gf = _req_int(g_raw.get("first"), f"object '{qname}'.groups[{g_idx}].first")
+                gl = _req_int(g_raw.get("last"), f"object '{qname}'.groups[{g_idx}].last")
                 gr = _req_int(
                     g_raw.get("repeat", 1),
-                    f"object {oname}.groups[{g_idx}].repeat",
+                    f"object '{qname}'.groups[{g_idx}].repeat",
                     min_val=1,
                     max_val=MAX_GROUP_REPEAT,
                 )
                 if gf < 0 or gl < 0 or gf >= len(parsed_frames) or gl >= len(parsed_frames):
                     raise RoomCompileError(
-                        f"Object '{oname}' (ID {oid}) groups[{g_idx}] ({gf}..{gl}) "
+                        f"Object '{qname}' (ID {oid}) groups[{g_idx}] ({gf}..{gl}) "
                         f"is outside frame range 0..{len(parsed_frames) - 1}."
                     )
                 if gl - gf + 1 < 2:
                     raise RoomCompileError(
-                        f"Object '{oname}' (ID {oid}) groups[{g_idx}] ({gf}..{gl}) "
+                        f"Object '{qname}' (ID {oid}) groups[{g_idx}] ({gf}..{gl}) "
                         "must contain at least 2 consecutive frames."
                     )
                 parsed_groups.append(CompiledFrameGroup(first=gf, last=gl, repeat=gr))
@@ -1029,25 +1109,26 @@ def compile_project(
             for pg, cg in zip(parsed_groups, parsed_groups[1:]):
                 if pg.last >= cg.first:
                     raise RoomCompileError(
-                        f"Object '{oname}' (ID {oid}) has overlapping frame groups "
+                        f"Object '{qname}' (ID {oid}) has overlapping frame groups "
                         f"({pg.first}..{pg.last}) and ({cg.first}..{cg.last})."
                     )
             for cfg in parsed_groups:
                 if cfg.repeat == 1:
                     warn(
                         "ANIM_GROUP_REPEAT_ONE",
-                        f"Object '{oname}' (ID {oid}) frame group ({cfg.first}..{cfg.last}) has repeat=1 (no repetition).",
+                        f"Object '{qname}' (ID {oid}) frame group ({cfg.first}..{cfg.last}) has repeat=1 (no repetition).",
                     )
             if not (len(parsed_frames) >= 2 and anim_speed > 0):
                 warn(
                     "ANIM_GROUPS_NOT_ANIMATED",
-                    f"Object '{oname}' (ID {oid}) defines frame group(s) while not animated (ignored).",
+                    f"Object '{qname}' (ID {oid}) defines frame group(s) while not animated (ignored).",
                 )
 
         obj = CompiledObject(
             id=oid,
             name=oname,
             ident_upper=ident_u,
+            sym_upper=sym_u,
             group=ogroup,
             tags=otags,
             non_blockable=nb,
@@ -1056,11 +1137,41 @@ def compile_project(
             frames=parsed_frames,
             animation_speed=anim_speed,
             groups=parsed_groups,
+            alternative=alt_id,
+            key_id=key_id,
         )
         objects.append(obj)
         objects_by_id[oid] = obj
 
     objects.sort(key=lambda obj: obj.id)
+
+    for obj in objects:
+        if obj.alternative is None:
+            continue
+        alt_obj = objects_by_id.get(obj.alternative)
+        if alt_obj is None:
+            raise RoomCompileError(
+                f"Object '{obj.qualified_name}' (ID {obj.id}) references unknown alternative object ID {obj.alternative}."
+            )
+        if alt_obj.id == obj.id:
+            raise RoomCompileError(
+                f"Object '{obj.qualified_name}' (ID {obj.id}) cannot be its own alternative."
+            )
+        if alt_obj.group != obj.group:
+            raise RoomCompileError(
+                f"Object '{obj.qualified_name}' (ID {obj.id}) group '{obj.group}' does not match "
+                f"alternative '{alt_obj.qualified_name}' (ID {alt_obj.id}) group '{alt_obj.group}'."
+            )
+        if (alt_obj.w, alt_obj.h) != (obj.w, obj.h):
+            raise RoomCompileError(
+                f"Object '{obj.qualified_name}' (ID {obj.id}) size {obj.w}x{obj.h} does not match "
+                f"alternative '{alt_obj.qualified_name}' (ID {alt_obj.id}) size {alt_obj.w}x{alt_obj.h}."
+            )
+        if set(alt_obj.tags) != set(obj.tags):
+            raise RoomCompileError(
+                f"Object '{obj.qualified_name}' (ID {obj.id}) tags {obj.tags!r} do not match "
+                f"alternative '{alt_obj.qualified_name}' (ID {alt_obj.id}) tags {alt_obj.tags!r}."
+            )
 
     # --- Build deterministic glyph tables per group (ascending object ID, row-major) ---
     def _bytes_have_11(gb: bytes) -> bool:
@@ -1119,7 +1230,7 @@ def compile_project(
             if not obj.is_animated:
                 if not grp.has_image:
                     raise RoomCompileError(
-                        f"Object group '{grp.name}': PNG file required for static object '{obj.name}' (ID {obj.id}), not found: '{grp.image_path.as_posix()}'."
+                        f"Object group '{grp.name}': PNG file required for static object '{obj.qualified_name}' (ID {obj.id}), not found: '{grp.image_path.as_posix()}'."
                     )
                 raw_codes = bytearray()
                 any_11 = False
@@ -1142,7 +1253,7 @@ def compile_project(
                                 if code > MAX_GLYPHS_PER_GROUP:
                                     raise RoomCompileError(
                                         f"Object group '{grp.name}' exceeds {MAX_GLYPHS_PER_GROUP} unique glyphs "
-                                        f"(reached at object '{obj.name}' ID {obj.id})."
+                                        f"(reached at object '{obj.qualified_name}' ID {obj.id})."
                                     )
                                 glyph_to_code[gbytes] = code
                                 grp.glyphs.append(gbytes)
@@ -1152,7 +1263,7 @@ def compile_project(
 
                 if all_empty:
                     raise RoomCompileError(
-                        f"Object '{obj.name}' (ID {obj.id}) consists solely of empty cells (code 0)."
+                        f"Object '{obj.qualified_name}' (ID {obj.id}) consists solely of empty cells (code 0)."
                     )
                 obj.cells = bytes(raw_codes)
                 obj.constant_cell_count = obj.w * obj.h
@@ -1161,7 +1272,7 @@ def compile_project(
                 if obj.colpf3 and not any_11:
                     warn(
                         "OBJECT_COLPF3_NO_EFFECT",
-                        f"Object '{obj.name}' (ID {obj.id}) has colpf3=true but no %11 pixels.",
+                        f"Object '{obj.qualified_name}' (ID {obj.id}) has colpf3=true but no %11 pixels.",
                     )
             else:
                 # Animated object: classify cells (constant -> shared static pool, varying -> shared per-sequence dedicated slots)
@@ -1181,7 +1292,7 @@ def compile_project(
                     ded_yaml = yaml_ded_by_obj.get(obj.id)
                     if not ded_yaml:
                         raise RoomCompileError(
-                            f"Object group '{grp.name}': PNG '{grp.image_path.as_posix()}' missing and no dedicated YAML glyphs for animated object '{obj.name}' (ID {obj.id})."
+                            f"Object group '{grp.name}': PNG '{grp.image_path.as_posix()}' missing and no dedicated YAML glyphs for animated object '{obj.qualified_name}' (ID {obj.id})."
                         )
                     cell_seqs = [[(EMPTY_GLYPH_BYTES,) * len(obj.frames) for _ in range(obj.w)] for _ in range(obj.h)]
                     seen_coords: set[tuple[int, int]] = set()
@@ -1229,7 +1340,7 @@ def compile_project(
 
                 if not has_non_empty:
                     raise RoomCompileError(
-                        f"Object '{obj.name}' (ID {obj.id}) consists solely of empty cells in all frames."
+                        f"Object '{obj.qualified_name}' (ID {obj.id}) consists solely of empty cells in all frames."
                     )
 
                 obj.constant_cell_count = const_cnt
@@ -1255,7 +1366,7 @@ def compile_project(
                                 if code > MAX_GLYPHS_PER_GROUP:
                                     raise RoomCompileError(
                                         f"Object group '{grp.name}' exceeds {MAX_GLYPHS_PER_GROUP} unique glyphs "
-                                        f"(reached at object '{obj.name}' ID {obj.id})."
+                                        f"(reached at object '{obj.qualified_name}' ID {obj.id})."
                                     )
                                 glyph_to_code[gb] = code
                                 grp.glyphs.append(gb)
@@ -1269,7 +1380,7 @@ def compile_project(
                                 if code > MAX_GLYPHS_PER_GROUP:
                                     raise RoomCompileError(
                                         f"Object group '{grp.name}' exceeds {MAX_GLYPHS_PER_GROUP} glyphs "
-                                        f"(reached at animated object '{obj.name}' ID {obj.id})."
+                                        f"(reached at animated object '{obj.qualified_name}' ID {obj.id})."
                                     )
                                 seq_to_code[seq] = code
                                 cells_tuple = tuple(seq_cells[seq])
@@ -1291,12 +1402,12 @@ def compile_project(
                 if obj.colpf3 and not has_11:
                     warn(
                         "OBJECT_COLPF3_NO_EFFECT",
-                        f"Object '{obj.name}' (ID {obj.id}) has colpf3=true but no %11 pixels.",
+                        f"Object '{obj.qualified_name}' (ID {obj.id}) has colpf3=true but no %11 pixels.",
                     )
                 if vary_cnt == 0:
                     warn(
                         "ANIM_NO_VARYING_CELLS",
-                        f"Object '{obj.name}' (ID {obj.id}): animated object without any varying cell (all frames identical).",
+                        f"Object '{obj.qualified_name}' (ID {obj.id}): animated object without any varying cell (all frames identical).",
                     )
 
         grp.static_glyph_count = len(static_unique_bytes)
@@ -1379,7 +1490,7 @@ def compile_project(
 
         if len(obj_pats_ordered) > MAX_PATTERNS_PER_BANK:
             raise RoomCompileError(
-                f"Animated object '{obj.name}' (ID {obj.id}) uses {len(obj_pats_ordered)} distinct 8-byte patterns, "
+                f"Animated object '{obj.qualified_name}' (ID {obj.id}) uses {len(obj_pats_ordered)} distinct 8-byte patterns, "
                 f"exceeding the {MAX_PATTERNS_PER_BANK}-pattern bank limit."
             )
 
@@ -1596,7 +1707,7 @@ def compile_project(
             AnimObjectStats(
                 anim_idx=obj.anim_index,
                 object_id=obj.id,
-                name=obj.name,
+                name=obj.qualified_name,
                 frame_count=F,
                 constant_cells=obj.constant_cell_count,
                 varying_cells=obj.varying_cell_count,
@@ -1755,19 +1866,19 @@ def compile_project(
             span_y = rh * obj.h
             if ix + span_x > ROOM_WIDTH or iy + span_y > ROOM_HEIGHT:
                 raise RoomCompileError(
-                    f"Room '{rname}' placed[{p_idx}] (object '{obj.name}' ID {oid}) extends outside "
+                    f"Room '{rname}' placed[{p_idx}] (object '{obj.qualified_name}' ID {oid}) extends outside "
                     f"{ROOM_WIDTH}x{ROOM_HEIGHT}: x={ix}+{span_x}, y={iy}+{span_y}."
                 )
 
             amount = _req_int(
                 p.get("amount", 0),
-                f"room '{rname}' (ID {rid}) placed[{p_idx}] (object '{obj.name}' ID {oid}).amount",
+                f"room '{rname}' (ID {rid}) placed[{p_idx}] (object '{obj.qualified_name}' ID {oid}).amount",
                 min_val=0,
                 max_val=MAX_INSTANCE_AMOUNT,
             )
             if amount > 0 and not obj.pickable:
                 raise RoomCompileError(
-                    f"Room '{rname}' (ID {rid}) placed[{p_idx}] (object '{obj.name}' ID {oid}): "
+                    f"Room '{rname}' (ID {rid}) placed[{p_idx}] (object '{obj.qualified_name}' ID {oid}): "
                     f"amount={amount} is only allowed on pickable objects."
                 )
 
@@ -1787,14 +1898,14 @@ def compile_project(
                             if row_grp_name != obj.group:
                                 if obj.is_animated:
                                     raise RoomCompileError(
-                                        f"Room '{rname}': animated object '{obj.name}' (ID {oid}, group '{obj.group}') "
+                                        f"Room '{rname}': animated object '{obj.qualified_name}' (ID {oid}) "
                                         f"placed in row {cy} assigned to foreign group '{row_grp_name}'."
                                     )
                                 if oid not in mismatch_reported:
                                     mismatch_reported.add(oid)
                                     warn(
                                         "OBJECT_ROW_GROUP_MISMATCH",
-                                        f"Room '{rname}': object '{obj.name}' (group '{obj.group}') used in row {cy} ('{row_grp_name}').",
+                                        f"Room '{rname}': object '{obj.qualified_name}' (ID {oid}) used in row {cy} ('{row_grp_name}').",
                                     )
                             if not obj.non_blockable:
                                 prev_id = blockable_occupied.get((cx, cy))
@@ -1841,6 +1952,7 @@ def compile_project(
 
     # --- Expand global pickables in exact room_draw / room_build_maps iteration order ---
     pickups: list[CompiledPickup] = []
+    seen_key_ids: dict[int, tuple[int, str]] = {}
     for room in rooms:
         p_start = len(pickups)
         for inst in room.ordered_placed:
@@ -1856,8 +1968,19 @@ def compile_project(
                 kind |= PICKUP_KIND_BLOCKABLE
             if obj.colpf3:
                 kind |= PICKUP_KIND_COLPF3
+            if obj.key_id > 0:
+                kind |= 1 << (3 + obj.key_id)
             for ry in range(inst.repeat_h):
                 for rx in range(inst.repeat_w):
+                    if obj.key_id > 0:
+                        if obj.key_id in seen_key_ids:
+                            prev_rid, prev_rname = seen_key_ids[obj.key_id]
+                            raise RoomCompileError(
+                                f"Duplicate physical key ID {obj.key_id} ('{obj.qualified_name}'): "
+                                f"placed in room '{room.name}' (ID {room.id}) and already placed "
+                                f"in room '{prev_rname}' (ID {prev_rid})."
+                            )
+                        seen_key_ids[obj.key_id] = (room.id, room.name)
                     if len(pickups) >= MAX_PICKUPS:
                         raise RoomCompileError(
                             f"Total pickable copies exceed {MAX_PICKUPS} (reached in room '{room.name}' ID {room.id})."
@@ -1870,7 +1993,7 @@ def compile_project(
                     y2 = (cy + obj.h) * 8
                     if not (0 <= x1 < x2 <= ROOM_WIDTH * 4 and 0 <= y1 < y2 <= ROOM_HEIGHT * 8):
                         raise RoomCompileError(
-                            f"Pickable copy of '{obj.name}' in room '{room.name}' at ({cx},{cy}) exceeds playfield bounds."
+                            f"Pickable copy of '{obj.qualified_name}' (ID {obj.id}) in room '{room.name}' at ({cx},{cy}) exceeds playfield bounds."
                         )
                     pickups.append(
                         CompiledPickup(
@@ -2066,6 +2189,7 @@ def compile_project(
         raise RoomCompileError(f"Too many teleports ({len(raw_tps)}); maximum {MAX_TELEPORTS}.")
 
     teleports: list[CompiledTeleport] = []
+    seen_tp_ids: dict[str, int] = {}
     for idx, tp in enumerate(raw_tps):
         if not isinstance(tp, Mapping):
             raise RoomCompileError(f"teleports[{idx}] must be a mapping.")
@@ -2076,14 +2200,86 @@ def compile_project(
         ar = _req_int(ep_a.get("room"), f"teleports[{idx}].a.room", min_val=1, max_val=MAX_ROOMS)
         ax = _req_int(ep_a.get("x"), f"teleports[{idx}].a.x", min_val=0, max_val=ROOM_WIDTH - 1)
         ay = _req_int(ep_a.get("y"), f"teleports[{idx}].a.y", min_val=0, max_val=ROOM_HEIGHT - 1)
+        a_obj = _req_int(ep_a.get("object"), f"teleports[{idx}].a.object", min_val=1, max_val=MAX_OBJECTS)
         br = _req_int(ep_b.get("room"), f"teleports[{idx}].b.room", min_val=1, max_val=MAX_ROOMS)
         bx = _req_int(ep_b.get("x"), f"teleports[{idx}].b.x", min_val=0, max_val=ROOM_WIDTH - 1)
         by = _req_int(ep_b.get("y"), f"teleports[{idx}].b.y", min_val=0, max_val=ROOM_HEIGHT - 1)
+        b_obj = _req_int(ep_b.get("object"), f"teleports[{idx}].b.object", min_val=1, max_val=MAX_OBJECTS)
         if ar not in rooms_by_id:
             raise RoomCompileError(f"teleports[{idx}].a references unknown room ID {ar}.")
         if br not in rooms_by_id:
             raise RoomCompileError(f"teleports[{idx}].b references unknown room ID {br}.")
-        teleports.append(CompiledTeleport(a_room=ar, a_x=ax, a_y=ay, b_room=br, b_x=bx, b_y=by))
+        ep_tp_ids: dict[str, str] = {}
+        for ep_lbl, ep_r, ep_o, ep_x, ep_y in (
+            ("a", ar, a_obj, ax, ay),
+            ("b", br, b_obj, bx, by),
+        ):
+            if ep_o not in objects_by_id:
+                raise RoomCompileError(
+                    f"teleports[{idx}].{ep_lbl} references unknown object ID {ep_o}."
+                )
+            rm = rooms_by_id[ep_r]
+            if not any(
+                inst.object_id == ep_o and inst.x == ep_x and inst.y == ep_y
+                for inst in rm.raw_placed
+            ):
+                raise RoomCompileError(
+                    f"teleports[{idx}].{ep_lbl} references object ID {ep_o} at ({ep_x}, {ep_y}), "
+                    f"which is not placed in room ID {ep_r}."
+                )
+            obj = objects_by_id[ep_o]
+            if "door" not in obj.tags:
+                raise RoomCompileError(
+                    f"teleports[{idx}].{ep_lbl} object ID {ep_o} ('{obj.qualified_name}', tags={obj.tags!r}) "
+                    "is missing required 'door' tag."
+                )
+            numeric_tags = [t for t in obj.tags if _is_numeric_tag(t)]
+            if len(numeric_tags) != 1:
+                raise RoomCompileError(
+                    f"teleports[{idx}].{ep_lbl} object ID {ep_o} ('{obj.qualified_name}', tags={obj.tags!r}) "
+                    f"must have exactly one numeric teleport ID tag in '1'..'{MAX_TELEPORTS}' "
+                    f"(found {numeric_tags!r})."
+                )
+            tp_id_tag = numeric_tags[0]
+            if tp_id_tag not in VALID_TELEPORT_ID_TAGS:
+                raise RoomCompileError(
+                    f"teleports[{idx}].{ep_lbl} object ID {ep_o} ('{obj.qualified_name}', tags={obj.tags!r}) "
+                    f"has numeric tag {tp_id_tag!r} outside allowed teleport IDs '1'..'{MAX_TELEPORTS}'."
+                )
+            ep_tp_ids[ep_lbl] = tp_id_tag
+        if ep_tp_ids["a"] != ep_tp_ids["b"]:
+            obj_a = objects_by_id[a_obj]
+            obj_b = objects_by_id[b_obj]
+            raise RoomCompileError(
+                f"teleports[{idx}] teleport ID tag mismatch: "
+                f"teleports[{idx}].a object ID {a_obj} (tags={obj_a.tags!r}, id={ep_tp_ids['a']!r}) != "
+                f"teleports[{idx}].b object ID {b_obj} (tags={obj_b.tags!r}, id={ep_tp_ids['b']!r})."
+            )
+        tp_id = ep_tp_ids["a"]
+        if tp_id in seen_tp_ids:
+            raise RoomCompileError(
+                f"teleports[{idx}] duplicate teleport ID {tp_id!r} "
+                f"(teleports[{idx}].a object ID {a_obj}, teleports[{idx}].b object ID {b_obj}); "
+                f"already used by teleports[{seen_tp_ids[tp_id]}]."
+            )
+        seen_tp_ids[tp_id] = idx
+        a_alt = objects_by_id[a_obj].alternative or a_obj
+        b_alt = objects_by_id[b_obj].alternative or b_obj
+        teleports.append(
+            CompiledTeleport(
+                a_room=ar,
+                a_x=ax,
+                a_y=ay,
+                b_room=br,
+                b_x=bx,
+                b_y=by,
+                a_obj=a_obj,
+                b_obj=b_obj,
+                tp_id=int(tp_id),
+                a_alt=a_alt,
+                b_alt=b_alt,
+            )
+        )
 
     # --- Start position ---
     raw_start = doc.get("start")
@@ -2096,10 +2292,12 @@ def compile_project(
     start_y = _req_int(raw_start.get("y"), "start.y", min_val=0, max_val=ROOM_HEIGHT - 1)
 
     # --- Graph & usage warnings ---
-    placed_obj_ids = {inst.object_id for r in rooms for inst in r.raw_placed}
+    placed_obj_ids = {inst.object_id for r in rooms for inst in r.raw_placed} | {
+        oid for tp in teleports for oid in (tp.a_alt, tp.b_alt) if oid > 0
+    }
     for obj in objects:
         if obj.id not in placed_obj_ids:
-            warn("UNUSED_OBJECT", f"Object '{obj.name}' (ID {obj.id}) is not placed in any room.")
+            warn("UNUSED_OBJECT", f"Object '{obj.qualified_name}' (ID {obj.id}) is not placed in any room.")
 
     used_group_names = {obj.group for obj in objects} | {ra[0] for r in rooms for ra in r.row_assignments}
     for grp in groups:
@@ -2266,6 +2464,7 @@ def compile_project(
             f"OBJ_FLAG_NON_BLOCKABLE  = ${OBJ_FLAG_NON_BLOCKABLE:02X}",
             f"OBJ_FLAG_COLPF3         = ${OBJ_FLAG_COLPF3:02X}",
             f"OBJ_FLAG_PICKABLE       = ${OBJ_FLAG_PICKABLE:02X}",
+            f"OBJ_FLAG_DOOR           = ${OBJ_FLAG_DOOR:02X}",
             f"ROOM_FLAG_UNIFORM_STYLE = ${ROOM_FLAG_UNIFORM_STYLE:02X}",
             f"INST_Y_REPEAT_MASK      = ${INST_Y_REPEAT_MASK:02X}",
             f"INST_FLAG_AMOUNT        = ${INST_FLAG_AMOUNT:02X}",
@@ -2274,6 +2473,11 @@ def compile_project(
             f"PICKUP_KIND_AMMO        = ${PICKUP_KIND_AMMO:02X}",
             f"PICKUP_KIND_BLOCKABLE   = ${PICKUP_KIND_BLOCKABLE:02X}",
             f"PICKUP_KIND_COLPF3      = ${PICKUP_KIND_COLPF3:02X}",
+            f"PICKUP_KIND_KEY1        = ${PICKUP_KIND_KEY1:02X}",
+            f"PICKUP_KIND_KEY2        = ${PICKUP_KIND_KEY2:02X}",
+            f"PICKUP_KIND_KEY3        = ${PICKUP_KIND_KEY3:02X}",
+            f"PICKUP_KIND_KEY4        = ${PICKUP_KIND_KEY4:02X}",
+            f"PICKUP_KIND_KEY_MASK    = ${PICKUP_KIND_KEY_MASK:02X}",
             "",
             "; --- Hero Start Position ---",
             f"START_ROOM              = {start_room}",
@@ -2305,25 +2509,29 @@ def compile_project(
             defs_lines.append(f"TAG_{t_ident}_IDX        = {t_idx}")
             defs_lines.append(f"TAG_{t_ident}_PLANE      = {t_plane}")
         defs_lines.append("")
+    reserved_symbols = _extract_asm_symbols(defs_lines)
     if objects:
         defs_lines.append("; --- Object IDs (1..OBJ_MAX_ID) ---")
         for obj in objects:
-            defs_lines.append(f"OBJ_{obj.ident_upper:<19s} = {obj.id} ; '{obj.name}'")
+            defs_lines.append(f"OBJ_{obj.sym_upper:<19s} = {obj.id} ; '{obj.qualified_name}'")
         defs_lines.append("")
     if animations:
         defs_lines.append("; --- Animated Object Indexes (0..ANIM_COUNT-1, PAL 50 Hz) ---")
         for anim in animations:
             defs_lines.append(
-                f"ANIM_{anim.obj.ident_upper:<18s} = {anim.index} ; obj #{anim.obj.id} '{anim.obj.name}' "
+                f"ANIM_{anim.obj.sym_upper:<18s} = {anim.index} ; obj #{anim.obj.id} '{anim.obj.qualified_name}' "
                 f"({anim.frame_count}f x {anim.slot_count}s @ {anim.speed})"
             )
         defs_lines.append("")
+    tail_defs_lines: list[str] = []
     if rooms:
-        defs_lines.append("; --- Room IDs (1..ROOM_MAX_ID) ---")
+        tail_defs_lines.append("; --- Room IDs (1..ROOM_MAX_ID) ---")
         for room in rooms:
-            defs_lines.append(f"ROOM_{room.ident_upper:<18s} = {room.id} ; '{room.name}'")
-        defs_lines.append("")
-    defs_lines.extend(_emit_enemy_defs(enemy_data))
+            tail_defs_lines.append(f"ROOM_{room.ident_upper:<18s} = {room.id} ; '{room.name}'")
+        tail_defs_lines.append("")
+    tail_defs_lines.extend(_emit_enemy_defs(enemy_data))
+    reserved_symbols |= _extract_asm_symbols(tail_defs_lines)
+    defs_lines.extend(tail_defs_lines)
 
     files["rooms_defs.asm"] = "\n".join(defs_lines)
     section_bytes["rooms_defs.asm"] = 0
@@ -2647,10 +2855,15 @@ def compile_project(
         ("Bidirectional teleports SoA (0..TELEPORT_COUNT-1). Check both A->B and B->A endpoints.",),
     )
     tp_fields: list[tuple[str, list[int]]] = [
+        ("tp_id_mask", [1 << (tp.tp_id - 1) for tp in teleports]),
         ("tp_a_room", [tp.a_room for tp in teleports]),
+        ("tp_a_obj", [tp.a_obj for tp in teleports]),
+        ("tp_a_alt", [tp.a_alt for tp in teleports]),
         ("tp_a_x", [tp.a_x for tp in teleports]),
         ("tp_a_y", [tp.a_y for tp in teleports]),
         ("tp_b_room", [tp.b_room for tp in teleports]),
+        ("tp_b_obj", [tp.b_obj for tp in teleports]),
+        ("tp_b_alt", [tp.b_alt for tp in teleports]),
         ("tp_b_x", [tp.b_x for tp in teleports]),
         ("tp_b_y", [tp.b_y for tp in teleports]),
     ]
@@ -2810,6 +3023,25 @@ def compile_project(
     enemies_text, enemies_bytes = _emit_enemies_asm(enemy_data, source_label, input_hash)
     files["enemies.asm"] = enemies_text
     section_bytes["enemies.asm"] = enemies_bytes
+
+    # --- Detect MADS case-insensitive collisions between OBJ_*/ANIM_* equates and emitted symbols ---
+    for fname, content in files.items():
+        if fname != "rooms_defs.asm":
+            reserved_symbols |= _extract_asm_symbols(content.splitlines())
+    for obj in objects:
+        obj_sym = f"OBJ_{obj.sym_upper}"
+        if obj_sym in reserved_symbols:
+            raise RoomCompileError(
+                f"Object '{obj.qualified_name}' (ID {obj.id}) produces symbol '{obj_sym}' "
+                "which collides with a reserved/emitted compiler symbol."
+            )
+    for anim in animations:
+        anim_sym = f"ANIM_{anim.obj.sym_upper}"
+        if anim_sym in reserved_symbols:
+            raise RoomCompileError(
+                f"Animated object '{anim.obj.qualified_name}' (ID {anim.obj.id}) produces symbol '{anim_sym}' "
+                "which collides with a reserved/emitted compiler symbol."
+            )
 
     # --- Compute ID-gap waste statistics ---
     obj_id_gaps = obj_max_id - len(objects)

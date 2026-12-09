@@ -227,7 +227,7 @@ def test_ceiling_hit_jump_no_damage() -> None:
     energy_writes: list[int] = []
     om.subscribe_to_write([labels["HERO_ENERGY"]], lambda addr, val: energy_writes.append(val))
 
-    _step_and_check(mpu, om, labels, model, JOY_UP)
+    _step_and_check(mpu, om, labels, model, JOY_UP_RIGHT)
     hit_fall = False
     for _ in range(60):
         _step_and_check(mpu, om, labels, model, JOY_CENTRE)

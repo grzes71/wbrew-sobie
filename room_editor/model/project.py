@@ -145,6 +145,7 @@ class GameObject:
     frames: list[StampRegion] = field(default_factory=lambda: [StampRegion(0, 0, 1, 1)])
     animation_speed: int = 0
     groups: list[FrameGroup] = field(default_factory=list)
+    alternative: int | None = None
     chars: list[list[int]] = field(default_factory=list, repr=False, compare=False)
     dedicated_slots: list[tuple[int, tuple[tuple[int, int], ...]]] = field(
         default_factory=list, repr=False, compare=False
@@ -164,6 +165,7 @@ class GameObject:
         frames: Sequence[StampRegion | dict[str, Any]] | None = None,
         animation_speed: int = 0,
         groups: Sequence[FrameGroup | dict[str, Any]] | None = None,
+        alternative: int | None = None,
         *,
         region: StampRegion | dict[str, Any] | None = None,
         chars: list[list[int]] | None = None,
@@ -186,6 +188,7 @@ class GameObject:
         else:
             self.frames = [StampRegion(0, 0, 1, 1)]
         self.animation_speed = int(animation_speed)
+        self.alternative = int(alternative) if alternative is not None else None
         if groups is not None:
             self.groups = sorted(
                 (g if isinstance(g, FrameGroup) else FrameGroup.from_dict(g) for g in groups),
@@ -482,16 +485,18 @@ class Room:
 
 @dataclass
 class TeleportEndpoint:
-    """One end of a bidirectional teleport link."""
+    """One end of a bidirectional teleport link targeting a placed object instance."""
 
     room_id: int
     x: int
     y: int
+    object_id: int = 0
 
     def __post_init__(self) -> None:
         self.room_id = int(self.room_id)
         self.x = int(self.x)
         self.y = int(self.y)
+        self.object_id = int(self.object_id)
 
 
 @dataclass
@@ -885,6 +890,40 @@ class Project:
             if obj.id == obj_id:
                 return obj
         return None
+
+    def valid_alternative_objects(
+        self,
+        obj: GameObject,
+        *,
+        width: int | None = None,
+        height: int | None = None,
+        tags: Sequence[str] | None = None,
+        group: str | None = None,
+    ) -> list[GameObject]:
+        """Return existing objects eligible as `obj`'s alternative (same group, w×h, and tags)."""
+        target_w = obj.w if width is None else int(width)
+        target_h = obj.h if height is None else int(height)
+        target_tags = set(obj.tags if tags is None else tags)
+        target_group = obj.group if group is None else group
+        return sorted(
+            (
+                other
+                for other in self.objects
+                if other.id != obj.id
+                and other.group == target_group
+                and other.w == target_w
+                and other.h == target_h
+                and set(other.tags) == target_tags
+            ),
+            key=lambda o: o.id,
+        )
+
+    def objects_using_as_alternative(self, obj_id: int) -> list[GameObject]:
+        """Return objects whose `alternative` references `obj_id`, sorted by ID."""
+        return sorted(
+            (other for other in self.objects if other.alternative == obj_id),
+            key=lambda o: o.id,
+        )
 
     def get_room(self, room_id: int) -> Room | None:
         """Look up a Room by numeric ID."""

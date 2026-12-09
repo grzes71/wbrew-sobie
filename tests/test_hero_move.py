@@ -279,6 +279,31 @@ class HeroModel:
         col_l, col_r = self.footprint_cols()
         return self.row_range_blocked(row, col_l, col_r)
 
+    def check_vjump_headroom(self) -> bool:
+        head_pf = self.y - self.labels["PLAYFIELD_TOP_PMG_Y"]
+        if head_pf < 0:
+            return True
+        head_row = head_pf >> 3
+        if head_row == 0:
+            return True
+        headroom = self.labels["HERO_VJUMP_HEADROOM_ROWS"]
+        min_row = max(0, head_row - headroom)
+        col_l, col_r = self.footprint_cols()
+        for r in range(head_row - 1, min_row - 1, -1):
+            if self.row_range_blocked(r, col_l, col_r):
+                return False
+        return True
+
+    def check_jump_clearance_1(self) -> bool:
+        head_pf = self.y - self.labels["PLAYFIELD_TOP_PMG_Y"]
+        if head_pf < 0 or (head_pf & 7) != 0:
+            return True
+        head_row = head_pf >> 3
+        if head_row == 0:
+            return True
+        col_l, col_r = self.footprint_cols()
+        return not self.row_range_blocked(head_row - 1, col_l, col_r)
+
     def try_step_x(self, direction: int, step_cc: int) -> bool:
         w = self.labels["HERO_COLLISION_WIDTH_CC"]
         max_x = self.labels["HERO_MAX_X_CC"]
@@ -404,9 +429,12 @@ class HeroModel:
                 self.enter_shoot()
                 return
             cmd = self.read_input(joy_byte)
-            if cmd in (3, 4) and self.jump_cooldown != 0:
+            if cmd in (3, 4) and (self.jump_cooldown != 0 or not self.check_jump_clearance_1()):
                 cmd -= 2
-            if cmd == 0 or (cmd == 8 and (self.prev_up == 0 or self.jump_cooldown != 0)):
+            if cmd == 0 or (
+                cmd == 8
+                and (self.prev_up == 0 or self.jump_cooldown != 0 or not self.check_vjump_headroom())
+            ):
                 self.walk_sub = 0
                 if self.anim_set != self.stand_set_for(self.facing) or self.anim_frame != self.labels["HERO_STAND_FRAME"]:
                     self.enter_standing()
@@ -478,7 +506,13 @@ class HeroModel:
     def _step_jump(self) -> None:
         min_y = self.labels["HERO_MIN_PMG_Y"]
         top_pf = self.labels["PLAYFIELD_TOP_PMG_Y"]
-        if self.jump_idx >= len(self.jump_steps) or self.y <= min_y:
+        if self.jump_idx >= len(self.jump_steps):
+            self.state = self.labels["HERO_STATE_FALLING"]
+            self.fall_idx = 0
+        elif self.y <= min_y:
+            if self.check_support():
+                self.enter_standing()
+                return
             self.state = self.labels["HERO_STATE_FALLING"]
             self.fall_idx = 0
         else:
@@ -493,6 +527,9 @@ class HeroModel:
             col_l, col_r = self.footprint_cols()
             if new_head != old_head and self.row_range_blocked(new_head, col_l, col_r):
                 snapped = ((new_head + 1) << 3) + top_pf
+                if snapped == self.y and self.check_support():
+                    self.enter_standing()
+                    return
                 if snapped != self.y:
                     self.y = snapped
                     self.dirty = 1
@@ -1223,14 +1260,18 @@ def test_vertical_jump_held_up_no_bunny_hop_and_repress() -> None:
 
 
 def test_vertical_jump_ceiling_and_room_edge_safety() -> None:
-    """Vertical jump snaps cleanly under a low ceiling and never triggers ROOM_EDGE_LEFT/RIGHT/UP."""
-    # 1. Low ceiling directly overhead
+    """Vertical jump is denied under a low ceiling (diagonal still snaps) and never triggers ROOM_EDGE_*."""
+    # 1. Low ceiling overhead: pure UP denied (no launch); diagonal UP+RIGHT still snaps cleanly
     mpu, mem, labels = _fresh_emu()
-    grid = _build_block_grid(floors=[(15, 0, 39), (10, 11, 14)])
+    grid = _build_block_grid(floors=[(15, 0, 39), (10, 11, 20)])
     _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=12, start_y_cell=14)
     model = HeroModel.from_emu(mem, labels, grid, 12, 14)
 
     _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.state == labels["HERO_STATE_STANDING"]
+    assert model.jump_cooldown == 0
+
+    _step_and_check(mpu, mem, labels, model, JOY_UP_RIGHT)
     while model.state == labels["HERO_STATE_JUMPING"]:
         _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
     assert model.state == labels["HERO_STATE_FALLING"]

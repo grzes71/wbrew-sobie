@@ -90,6 +90,7 @@ hero_jump_steps
 HERO_JUMP_STEP_COUNT    = * - hero_jump_steps
 HERO_JUMP_MAX_STEP      = 4
 HERO_JUMP_HEIGHT        = 27
+HERO_VJUMP_HEADROOM_ROWS = (HERO_JUMP_HEIGHT + 7) / 8 ; 4 rows above head for 27-scanline vertical arc
 
 ; --- Joystick 0 Command Lookup Table (16 entries indexed by zp_joy_curr & $0F, active-low %RLDU) ---
 hero_joy_cmd_tbl
@@ -187,6 +188,12 @@ HERO_STEP_SND_TBL_LEN   = * - hero_step_snd_tbl
     .endif
     .if (HERO_FALL_DMG_PER_CELL < 1) || (HERO_FALL_DMG_PER_CELL > 255)
         .error 'HERO_FALL_DMG_PER_CELL must be in 1..255'
+    .endif
+    .if (HERO_VJUMP_HEADROOM_ROWS < 1) || (HERO_VJUMP_HEADROOM_ROWS > ROOM_HEIGHT)
+        .error 'HERO_VJUMP_HEADROOM_ROWS must be in 1..ROOM_HEIGHT'
+    .endif
+    .if (HERO_VJUMP_HEADROOM_ROWS * 8) < HERO_JUMP_HEIGHT
+        .error 'HERO_VJUMP_HEADROOM_ROWS * 8 must cover HERO_JUMP_HEIGHT'
     .endif
 
 ; ------------------------------------------------------------------------------
@@ -372,6 +379,104 @@ hero_pmg_clear_p0 = hero_pmg_clear
 @unsupported
     lda #0                              ; 2
     clc                                 ; 2
+    rts                                 ; 6
+.endp
+
+; ------------------------------------------------------------------------------
+; hero_check_vjump_headroom — Checks that all HERO_VJUMP_HEADROOM_ROWS rows
+;                             strictly above the hero's head are unblocked over
+;                             hero_footprint_cols. Rows above row 0 do not block.
+; Outputs:
+;   C = 1 if headroom is clear (vertical jump allowed), C = 0 if blocked
+; Clobbers:
+;   A, X, Y, zp_hero_tmp, zp_hero_tmp2, zp_hero_tmp3, zp_room_*
+; ------------------------------------------------------------------------------
+.proc hero_check_vjump_headroom
+    lda zp_hero_y                       ; 3  (3)
+    sec                                 ; 2  (5)
+    sbc #PLAYFIELD_TOP_PMG_Y            ; 2  (7)  head_pf = zp_hero_y - 37
+    bcc @ok                             ; 2/3(9/10) Above row 0 -> allowed (clamps at top)
+    lsr                                 ; 2  (11)
+    lsr                                 ; 2  (13)
+    lsr                                 ; 2  (15) A = head_row (0..23)
+    beq @ok                             ; 2/3(17/18) head_row == 0 -> no rows above -> allowed
+    sec                                 ; 2  (19)
+    sbc #1                              ; 2  (21) A = cur_row = head_row - 1
+    sta zp_hero_tmp2                    ; 3  (24) cur_row (walks upward toward min_row)
+    sec                                 ; 2  (26)
+    sbc #(HERO_VJUMP_HEADROOM_ROWS - 1) ; 2  (28) min_row = head_row - HERO_VJUMP_HEADROOM_ROWS
+    bcs @min_ok                         ; 2/3(30/31)
+    lda #0                              ; 2  (32) Clamp min_row at row 0 (rows < 0 never block)
+@min_ok
+    sta zp_hero_tmp3                    ; 3  (34) min_row (inclusive)
+
+    jsr hero_footprint_cols             ; 6+ (40+24=64) A = col_left, X = col_right
+    sta zp_hero_tmp                     ; 3  (67) Save col_left
+    txa                                 ; 2  (69)
+    pha                                 ; 3  (72) Stack: [col_right]
+
+@row_loop
+    pla                                 ; 4  (+4) A = col_right
+    pha                                 ; 3  (+7) Keep col_right on stack
+    tax                                 ; 2  (+9) X = col_right
+    lda zp_hero_tmp                     ; 3  (+12) A = col_left
+    ldy zp_hero_tmp2                    ; 3  (+15) Y = cur_row
+    jsr row_range_blocked               ; 6+ (+21+) C=1 if any footprint col blocked in cur_row
+    bcs @blocked                        ; 2/3(+23/24)
+    lda zp_hero_tmp2                    ; 3  (+26)
+    cmp zp_hero_tmp3                    ; 3  (+29) Reached min_row?
+    beq @clear_pop                      ; 2/3(+31/32)
+    dec zp_hero_tmp2                    ; 5  (+36) Next row upward
+    bpl @row_loop                       ; 3  (+39) Unconditional (cur_row >= 0)
+
+@clear_pop
+    pla                                 ; 4  Discard col_right
+@ok
+    sec                                 ; 2  C = 1 (clear -> allowed)
+    rts                                 ; 6
+
+@blocked
+    pla                                 ; 4  Discard col_right
+    clc                                 ; 2  C = 0 (blocked -> denied)
+    rts                                 ; 6
+.endp
+
+; ------------------------------------------------------------------------------
+; hero_check_jump_clearance_1 — Zero-rise launch gate for diagonal & ladder FIRE jumps.
+;                               Denies launch iff head is on a row boundary
+;                               ((zp_hero_y - PLAYFIELD_TOP_PMG_Y) & 7 == 0) AND
+;                               row (head_row - 1) is blocked over hero_footprint_cols.
+;                               Unaligned Y (e.g. mid-ladder) and head_row == 0 are allowed.
+; Outputs:
+;   C = 1 if jump launch is allowed, C = 0 if blocked (zero-rise ceiling)
+; Clobbers:
+;   A, X, Y, zp_hero_tmp2, zp_room_*
+; ------------------------------------------------------------------------------
+.proc hero_check_jump_clearance_1
+    lda zp_hero_y                       ; 3  (3)
+    sec                                 ; 2  (5)
+    sbc #PLAYFIELD_TOP_PMG_Y            ; 2  (7)  head_pf = zp_hero_y - 37
+    bcc @ok                             ; 2/3(9/10) Above row 0 -> allowed
+    tay                                 ; 2  (11)
+    and #$07                            ; 2  (13) Aligned to 8-scanline row boundary?
+    bne @ok                             ; 2/3(15/16) Unaligned (e.g. mid-ladder) -> partial rise allowed
+    tya                                 ; 2  (17)
+    lsr                                 ; 2  (19)
+    lsr                                 ; 2  (21)
+    lsr                                 ; 2  (23) A = head_row (0..23)
+    beq @ok                             ; 2/3(25/26) head_row == 0 -> rows above 0 never block -> allowed
+    sec                                 ; 2  (27)
+    sbc #1                              ; 2  (29) A = head_row - 1
+    sta zp_hero_tmp2                    ; 3  (32) Save row above head
+    jsr hero_footprint_cols             ; 6+ (38+24=62) A = col_left, X = col_right
+    ldy zp_hero_tmp2                    ; 3  (65) Y = head_row - 1
+    jsr row_range_blocked               ; 6+ (71+) C=1 if blocked, C=0 if clear
+    bcs @blocked                        ; 2/3
+@ok
+    sec                                 ; 2  C = 1 (clear -> allowed)
+    rts                                 ; 6
+@blocked
+    clc                                 ; 2  C = 0 (blocked -> denied)
     rts                                 ; 6
 .endp
 
@@ -1188,6 +1293,9 @@ hero_pmg_clear_p0 = hero_pmg_clear
     lda #ROOM_EDGE_NONE
     sta zp_room_change_req
     sta zp_room_edge_hit
+    .ifdef TELEPORT_RAM_START
+    jsr teleports_reset
+    .endif
     lda #HERO_JUMP_DIR_NONE
     sta zp_hero_jump_dir
     lda #JOY_MASK_UP
@@ -1282,6 +1390,10 @@ hero_pmg_clear_p0 = hero_pmg_clear
     lda #ROOM_EDGE_NONE                 ; 2
     sta zp_room_edge_hit                ; 3
     sta zp_room_change_req              ; 3
+    .ifdef TELEPORT_RAM_START
+    lda #TELEPORT_REQ_NONE              ; 2
+    sta tp_req_idx                      ; 4
+    .endif
     jsr hero_update_state               ; 6+
     lda hero_jump_cooldown              ; 4  (4)  Jump cooldown tick (grounded/ladder only)
     beq @cd_done                        ; 2/3(6/7) 0 = ready -> fast exit (7 cyc)
@@ -1339,6 +1451,8 @@ hero_pmg_clear_p0 = hero_pmg_clear
     bcc @check_ammo_shoot               ; 2/3
     lda hero_jump_cooldown              ; 4  (4)  Cooldown active -> ignore FIRE (no shot, normal input)
     bne @no_ladder_fire                 ; 2/3(6/7)
+    jsr hero_check_jump_clearance_1     ; 6+      Zero-rise ceiling -> ignore FIRE (no shot, normal input)
+    bcc @no_ladder_fire                 ; 2/3
     jmp hero_jump_from_ladder           ; 3+
 @check_ammo_shoot
     lda hero_ammo_lo                    ; 4
@@ -1364,19 +1478,34 @@ hero_pmg_clear_p0 = hero_pmg_clear
     cmp #HERO_CMD_CLIMB_UP              ; 2
     bne @cmd_down                       ; 2/3   5..7 = DOWN / DOWN+L / DOWN+R
 
-    ; HERO_CMD_CLIMB_UP (8): grab ladder if behind hero, else vertical jump on fresh UP press
+    ; HERO_CMD_CLIMB_UP (8):
+    ; Priority 1 (MECHANIKA.md §2.5.4 / §3.1): inside door interaction area on ground ->
+    ;   fresh UP triggers/unlocks teleport; held or locked UP does nothing (@cmd_idle).
+    ; Priority 2: grab ladder if behind hero.
+    ; Priority 3: vertical jump on fresh UP press.
+    .ifdef TELEPORT_RAM_START
+    jsr teleport_try_activate           ; 6+      C=1 iff inside a door interaction area
+    bcs @cmd_idle_door                  ; 2/3     Door area takes priority over ladder & vjump
+    .endif
     jsr hero_ladder_behind              ; 6+
     bcc @maybe_vjump                    ; 2/3
     jsr hero_enter_ladder               ; 6+
     jmp hero_update_ladder              ; 3+
+
+    .ifdef TELEPORT_RAM_START
+@cmd_idle_door
+    jmp @cmd_idle                       ; 3       Out-of-range-safe jump to @cmd_idle
+    .endif
 
 @maybe_vjump
     lda hero_prev_up                    ; 4  (4)  Non-zero iff UP was released last frame
     beq @cmd_idle                       ; 2/3(6/7) UP held from previous frame -> idle (no bunny-hop)
     lda hero_jump_cooldown              ; 4  (10)
     bne @cmd_idle                       ; 2/3(12/13) Cooldown active -> ignore (idle, no buffer)
-    lda #HERO_JUMP_DIR_NONE             ; 2  (14) Preserve zp_hero_facing; vertical-only arc
-    sta zp_hero_jump_dir                ; 3  (17)
+    jsr hero_check_vjump_headroom       ; 6+      C=1 iff full vertical jump arc is clear
+    bcc @cmd_idle                       ; 2/3     Low ceiling -> ignore (idle, no cooldown/sfx/draw)
+    lda #HERO_JUMP_DIR_NONE             ; 2       Preserve zp_hero_facing; vertical-only arc
+    sta zp_hero_jump_dir                ; 3
     jmp hero_launch_jump                ; 3+
 
 @cmd_down
@@ -1411,26 +1540,6 @@ hero_pmg_clear_p0 = hero_pmg_clear
     sta zp_hero_dirty                   ; 3
     jmp hero_pmg_draw                   ; 3+
 
-@cmd_walk
-    jmp hero_update_walk                ; 3+
-
-@cmd_jump
-    ; HERO_CMD_JUMP_RIGHT (3) / HERO_CMD_JUMP_LEFT (4)
-    ; During jump cooldown, act as plain walk in the held direction; once cooldown
-    ; expires, holding UP+LEFT/RIGHT starts the next jump automatically.
-    ldx hero_jump_cooldown              ; 4  (4)
-    beq @do_cmd_jump                    ; 2/3(6/7) Cooldown expired -> launch jump
-    sec                                 ; 2  (8)
-    sbc #(HERO_CMD_JUMP_RIGHT - HERO_CMD_WALK_RIGHT) ; 2 (10) 3->1 (WALK_RIGHT), 4->2 (WALK_LEFT)
-    sta zp_hero_cmd                     ; 3  (13)
-    jmp hero_update_walk                ; 3  (16) Act as plain walk during cooldown
-@do_cmd_jump
-    sec                                 ; 2  (9)
-    sbc #HERO_CMD_JUMP_RIGHT            ; 2  (11) 0=RIGHT, 1=LEFT
-    sta zp_hero_facing                  ; 3  (14)
-    sta zp_hero_jump_dir                ; 3  (17)
-    jmp hero_launch_jump                ; 3+
-
 @cmd_idle
     lda #0                              ; 2
     sta zp_hero_walk_sub                ; 3     Reset fractional walk phase when idle
@@ -1445,6 +1554,31 @@ hero_pmg_clear_p0 = hero_pmg_clear
     jsr hero_enter_standing             ; 6+
 @stand_draw
     jmp hero_pmg_draw                   ; 3+
+
+@cmd_walk
+    jmp hero_update_walk                ; 3+
+
+@cmd_jump
+    ; HERO_CMD_JUMP_RIGHT (3) / HERO_CMD_JUMP_LEFT (4)
+    ; During jump cooldown or when the row directly above the head is blocked,
+    ; act as plain walk in the held direction; once clear/expired, holding UP+L/R jumps.
+    ldx hero_jump_cooldown              ; 4  (4)
+    bne @cmd_jump_walk                  ; 2/3(6/7) Cooldown active -> plain walk
+    jsr hero_check_jump_clearance_1     ; 6+      Zero-rise ceiling -> plain walk
+    bcc @cmd_jump_walk_reload           ; 2/3
+    lda zp_hero_cmd                     ; 3
+    sec                                 ; 2
+    sbc #HERO_CMD_JUMP_RIGHT            ; 2       0=RIGHT, 1=LEFT
+    sta zp_hero_facing                  ; 3
+    sta zp_hero_jump_dir                ; 3
+    jmp hero_launch_jump                ; 3+
+@cmd_jump_walk_reload
+    lda zp_hero_cmd                     ; 3
+@cmd_jump_walk
+    sec                                 ; 2
+    sbc #(HERO_CMD_JUMP_RIGHT - HERO_CMD_WALK_RIGHT) ; 2  3->1 (WALK_RIGHT), 4->2 (WALK_LEFT)
+    sta zp_hero_cmd                     ; 3
+    jmp hero_update_walk                ; 3       Act as plain walk
 .endp
 
 ; ------------------------------------------------------------------------------
@@ -1534,7 +1668,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     bcs @at_min_y                       ; 2/3
     lda zp_hero_y                       ; 3
     cmp #(HERO_MIN_PMG_Y + 1)           ; 2     zp_hero_y <= HERO_MIN_PMG_Y?
-    bcc @at_min_y                       ; 2/3
+    bcc @zero_rise_chk                  ; 2/3   Defense-in-depth: never fall through floor at top row
 
     lda hero_jump_steps,x               ; 4     step (1..8 scanlines)
     sta zp_hero_tmp2                    ; 3
@@ -1591,7 +1725,7 @@ hero_pmg_clear_p0 = hero_pmg_clear
     clc                                 ; 2
     adc #PLAYFIELD_TOP_PMG_Y            ; 2     snapped_y
     cmp zp_hero_y                       ; 3
-    beq @at_min_y                       ; 2/3
+    beq @zero_rise_chk                  ; 2/3   Zero rise on ceiling hit -> safety net
     sta zp_hero_y                       ; 3
     lda #1                              ; 2
     sta zp_hero_dirty                   ; 3
@@ -1601,6 +1735,11 @@ hero_pmg_clear_p0 = hero_pmg_clear
     lda #0                              ; 2
     sta zp_hero_fall_idx                ; 3
     jmp @horiz_step                     ; 3
+@zero_rise_chk
+    jsr hero_check_support              ; 6+    Defense-in-depth: never enter FALLING while supported
+    bcc @at_min_y                       ; 2/3
+    jsr hero_enter_standing             ; 6+
+    jmp hero_pmg_draw                   ; 3+
 
 @no_ceiling
     pla                                 ; 4     Discard new_head_row
@@ -1809,6 +1948,8 @@ hero_pmg_clear_p0 = hero_pmg_clear
     beq @no_fire                        ; 2/3
     lda hero_jump_cooldown              ; 4  (4)  Cooldown active -> ignore FIRE, keep climbing
     bne @no_fire                        ; 2/3(6/7)
+    jsr hero_check_jump_clearance_1     ; 6+      Aligned under ceiling -> ignore FIRE, stay on ladder
+    bcc @no_fire                        ; 2/3
     jmp hero_jump_from_ladder           ; 3+
 @no_fire
     lda #0                              ; 2

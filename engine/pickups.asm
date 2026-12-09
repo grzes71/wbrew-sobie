@@ -42,8 +42,16 @@ HAZARD_ENEMY_COL_MASK   = (PL_COL_P2 | PL_COL_P3) ; Bits 2..3 ($0C) of P0PL/P1PL
         .error 'Hero box bottom PF scanline must fit in 8-bit unsigned coordinates'
     .endif
 
+    .ifndef hero_keys
+hero_keys               = $3466     ; Fallback for standalone test harnesses
+    .endif
+    .ifndef opened_doors
+opened_doors            = $3467     ; Fallback for standalone test harnesses
+    .endif
+
 ; ------------------------------------------------------------------------------
-; pickups_reset — Clears persistent collected-pickables bitmap and hazard timer
+; pickups_reset — Clears persistent collected-pickables bitmap, global key/door
+;                 bitmasks, and hazard timers.
 ; Called ONLY on new game start (game_enter), NEVER on room transitions.
 ; Clobbers: A, X
 ; ------------------------------------------------------------------------------
@@ -52,7 +60,9 @@ HAZARD_ENEMY_COL_MASK   = (PL_COL_P2 | PL_COL_P3) ; Bits 2..3 ($0C) of P0PL/P1PL
     sta hazard_timer                ; 4  (6)
     sta hazard_enemy_timer          ; 4  (10)
     sta pickup_took_flag            ; 4  (14)
-    ldx #(PICKUP_BITMAP_CAP - 1)    ; 2  (12)
+    sta hero_keys                   ; 4  (18) Reset collected keys bitmask (new game)
+    sta opened_doors                ; 4  (22) Reset opened doors bitmask (new game)
+    ldx #(PICKUP_BITMAP_CAP - 1)    ; 2  (24)
 @clr_loop
     sta pickup_collected_bits,x     ; 5  (17)
     dex                             ; 2  (19)
@@ -261,10 +271,30 @@ HAZARD_ENEMY_COL_MASK   = (PL_COL_P2 | PL_COL_P3) ; Bits 2..3 ($0C) of P0PL/P1PL
     ldx pickup_tmp                  ; 4       Restore X
     lda pickup_kind,x               ; 4
     and #PICKUP_KIND_AMMO           ; 2
-    beq @after_apply                ; 2/3
+    beq @chk_key                    ; 2/3
     lda pickup_amount,x             ; 4
-    beq @after_apply                ; 2/3     Amount 0 -> no ammo change
+    beq @chk_key                    ; 2/3     Amount 0 -> no ammo change
     jsr status_ammo_add             ; 6+      Clamps to HERO_AMMO_MAX (999) & redraws digits
+
+@chk_key
+    .ifdef PICKUP_KIND_KEY_MASK
+    ldx pickup_tmp                  ; 4       Restore X
+    lda pickup_kind,x               ; 4
+    and #PICKUP_KIND_KEY_MASK       ; 2       Upper nibble ($F0): bits 4..7 = keys 1..4
+    beq @after_apply                ; 2/3
+    lsr                             ; 2       Shift bits 4..7 -> bits 0..3 ($01/$02/$04/$08)
+    lsr                             ; 2
+    lsr                             ; 2
+    lsr                             ; 2
+    pha                             ; 3       Save key_mask for same-room door visual refresh
+    ora hero_keys                   ; 4       Set bit in global key inventory (never cleared on room switch)
+    sta hero_keys                   ; 4
+    jsr status_draw_keys            ; 6+      Immediately update central key HUD slots
+    pla                             ; 4       Restore key_mask ($01/$02/$04/$08)
+    .ifdef TELEPORT_RAM_START
+    jsr teleport_refresh_room_doors ; 6+      Immediately switch any matching door in cur_room_id to alternative
+    .endif
+    .endif
 
 @after_apply
     ldx pickup_tmp                  ; 4       Restore global pickable index

@@ -382,7 +382,10 @@ class RoomGridCanvas(QWidget):
         for tp in self._project.teleports:
             for ep in (tp.a, tp.b):
                 if ep.room_id == self._room.id:
-                    r = QRect(ep.x * cw + 2, ep.y * ch + 2, cw - 4, ch - 4)
+                    obj = self._project.get_object(ep.object_id) if ep.object_id > 0 else None
+                    ow = obj.w if obj is not None else 1
+                    oh = obj.h if obj is not None else 1
+                    r = QRect(ep.x * cw + 2, ep.y * ch + 2, ow * cw - 4, oh * ch - 4)
                     painter.setPen(QPen(QColor(255, 95, 220), 2))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.drawRect(r)
@@ -791,7 +794,7 @@ class RoomGridCanvas(QWidget):
             h_inst = self._room.instances[hover_idx]
             h_obj = self._project.get_object(h_inst.object_id)
             if h_obj is not None and h_obj.pickable and h_inst.amount > 0:
-                self.setToolTip(f"{h_obj.name} — Amount: {h_inst.amount}")
+                self.setToolTip(f"{h_obj.group}/{h_obj.name} — Amount: {h_inst.amount}")
             else:
                 self.setToolTip("")
         else:

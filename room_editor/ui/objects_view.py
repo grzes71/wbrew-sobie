@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -252,6 +254,8 @@ class ObjectsView(QWidget):
         self._spin_obj_id.setRange(1, MAX_OBJECTS)
         self._edit_obj_name = QLineEdit()
         self._combo_obj_group = QComboBox()
+        self._combo_obj_group.currentIndexChanged.connect(self._on_region_dim_changed)
+        self._combo_obj_alt = QComboBox()
 
         reg_row = QHBoxLayout()
         self._spin_reg_x = QSpinBox()
@@ -260,8 +264,10 @@ class ObjectsView(QWidget):
         self._spin_reg_y.setRange(0, 512)
         self._spin_reg_w = QSpinBox()
         self._spin_reg_w.setRange(1, MAX_OBJECT_CELLS)
+        self._spin_reg_w.valueChanged.connect(self._on_region_dim_changed)
         self._spin_reg_h = QSpinBox()
         self._spin_reg_h.setRange(1, MAX_OBJECT_CELLS)
+        self._spin_reg_h.valueChanged.connect(self._on_region_dim_changed)
         for lbl_txt, sp in (
             ("x:", self._spin_reg_x),
             ("y:", self._spin_reg_y),
@@ -296,6 +302,7 @@ class ObjectsView(QWidget):
         obj_form.addRow("ID (1..255):", self._spin_obj_id)
         obj_form.addRow("Name:", self._edit_obj_name)
         obj_form.addRow("Group:", self._combo_obj_group)
+        obj_form.addRow("Alternative:", self._combo_obj_alt)
         obj_form.addRow("Region (glyphs):", reg_row)
         obj_form.addRow("Animation speed:", anim_row)
         obj_form.addRow("Animation cells:", self._lbl_anim_cells)
@@ -306,7 +313,21 @@ class ObjectsView(QWidget):
         obj_layout.addLayout(obj_form)
 
         tags_box = QGroupBox("Tags")
-        self._tags_layout = QVBoxLayout(tags_box)
+        tags_box_layout = QVBoxLayout(tags_box)
+        tags_box_layout.setContentsMargins(4, 4, 4, 4)
+        tags_scroll = QScrollArea()
+        tags_scroll.setWidgetResizable(True)
+        tags_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        tags_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        tags_container = QWidget()
+        self._tags_layout = QVBoxLayout(tags_container)
+        self._tags_layout.setContentsMargins(2, 2, 2, 2)
+        self._tags_layout.setSpacing(2)
+        self._tags_layout.addStretch(1)
+        tags_scroll.setWidget(tags_container)
+        tags_box_layout.addWidget(tags_scroll)
+        tags_box.setMinimumHeight(80)
+        tags_box.setMaximumHeight(140)
         obj_layout.addWidget(tags_box)
 
         root.addWidget(obj_col, 1)
@@ -472,7 +493,7 @@ class ObjectsView(QWidget):
             for tag in self._vm.available_tags():
                 cb = QCheckBox(tag)
                 cb.toggled.connect(self._on_tag_toggled)
-                self._tags_layout.addWidget(cb)
+                self._tags_layout.insertWidget(self._tags_layout.count() - 1, cb)
                 self._tag_checkboxes[tag] = cb
 
             self._sync_group_panel()
@@ -545,6 +566,7 @@ class ObjectsView(QWidget):
         self._spin_obj_id.setEnabled(enabled)
         self._edit_obj_name.setEnabled(enabled)
         self._combo_obj_group.setEnabled(enabled)
+        self._combo_obj_alt.setEnabled(enabled)
         self._spin_reg_x.setEnabled(enabled)
         self._spin_reg_y.setEnabled(enabled)
         self._spin_reg_w.setEnabled(enabled)
@@ -564,6 +586,7 @@ class ObjectsView(QWidget):
             idx = self._combo_obj_group.findData(obj.group)
             if idx >= 0:
                 self._combo_obj_group.setCurrentIndex(idx)
+            self._populate_alternative_combo(obj, obj.w, obj.h, obj.alternative)
             self._spin_reg_x.setValue(obj.region.x)
             self._spin_reg_y.setValue(obj.region.y)
             self._spin_reg_w.setValue(obj.region.w)
@@ -590,6 +613,7 @@ class ObjectsView(QWidget):
             self._stamp_widget.set_data(self._project, display_grp, obj, pal_name)
         else:
             self._edit_obj_name.clear()
+            self._populate_alternative_combo(None, 0, 0, None)
             self._spin_anim_speed.setValue(0)
             self._on_anim_speed_changed(0)
             self._lbl_anim_cells.setStyleSheet("color: #888;")
@@ -602,6 +626,47 @@ class ObjectsView(QWidget):
             grp = self._vm.selected_group()
             pal_name = self._active_preview_palette_name(grp)
             self._stamp_widget.set_data(self._project, grp, None, pal_name)
+
+    def _populate_alternative_combo(
+        self,
+        obj: GameObject | None,
+        width: int,
+        height: int,
+        selected_alt_id: int | None,
+        tags: list[str] | None = None,
+        group: str | None = None,
+    ) -> None:
+        self._combo_obj_alt.clear()
+        self._combo_obj_alt.addItem("(None)", None)
+        if obj is None or width <= 0 or height <= 0:
+            return
+        for other in self._project.valid_alternative_objects(
+            obj, width=width, height=height, tags=tags, group=group
+        ):
+            label = f"#{other.id} {other.group}/{other.name}" if other.group else f"#{other.id} {other.name}"
+            self._combo_obj_alt.addItem(label, other.id)
+        if selected_alt_id is not None:
+            idx = self._combo_obj_alt.findData(selected_alt_id)
+            if idx >= 0:
+                self._combo_obj_alt.setCurrentIndex(idx)
+
+    def _on_region_dim_changed(self, _value: int) -> None:
+        if self._block_signals:
+            return
+        obj = self._vm.selected_object()
+        if obj is None:
+            return
+        prev_alt = self._combo_obj_alt.currentData()
+        tags = [t for t, cb in self._tag_checkboxes.items() if cb.isChecked()]
+        group = self._combo_obj_group.currentData()
+        self._populate_alternative_combo(
+            obj,
+            self._spin_reg_w.value(),
+            self._spin_reg_h.value(),
+            prev_alt,
+            tags=tags,
+            group=group if isinstance(group, str) else obj.group,
+        )
 
     def _on_group_list_changed(self, row: int) -> None:
         if self._block_signals:
@@ -1335,6 +1400,21 @@ class ObjectsView(QWidget):
         obj = self._project.get_object(self._selected_object_id)
         if obj is None:
             return
+        alt_users = self._project.objects_using_as_alternative(obj.id)
+        if alt_users:
+            lines = "\n".join(
+                f"• #{o.id} {o.group}/{o.name}" if o.group else f"• #{o.id} {o.name}"
+                for o in alt_users
+            )
+            obj_label = f"{obj.group}/{obj.name}" if obj.group else obj.name
+            QMessageBox.warning(
+                self,
+                "Cannot Delete Object",
+                f"Object '{obj_label}' cannot be deleted because it is set as "
+                f"the alternative in the following object(s):\n\n{lines}\n\n"
+                "Please remove the alternative reference from those object(s) first.",
+            )
+            return
         usage_count = sum(
             1
             for r in self._project.rooms
@@ -1345,7 +1425,7 @@ class ObjectsView(QWidget):
             ans = QMessageBox.question(
                 self,
                 "Delete Object",
-                f"Object '{obj.name}' is placed {usage_count} time(s) in rooms. "
+                f"Object '{obj.group}/{obj.name}' is placed {usage_count} time(s) in rooms. "
                 "Deleting it will remove all of its instances. Continue?",
             )
             if ans != QMessageBox.StandardButton.Yes:
@@ -1398,8 +1478,12 @@ class ObjectsView(QWidget):
                 if other.id == new_id:
                     QMessageBox.warning(self, "Duplicate ID", f"Object ID {new_id} is already in use.")
                     return
-                if other.name == new_name:
-                    QMessageBox.warning(self, "Duplicate Name", f"Object name '{new_name}' is already in use.")
+                if other.group == new_group and other.name == new_name:
+                    QMessageBox.warning(
+                        self,
+                        "Duplicate Name",
+                        f"Object name '{new_name}' already exists in group '{new_group}'.",
+                    )
                     return
 
         new_frames = [new_region] + list(obj.frames[1:])
@@ -1439,6 +1523,7 @@ class ObjectsView(QWidget):
                 self._sync_object_panel()
                 return
 
+        new_alt = self._combo_obj_alt.currentData()
         tags = [t for t, cb in self._tag_checkboxes.items() if cb.isChecked()]
         self._undo_stack.push_and_execute(
             UpdateObjectCommand(
@@ -1453,6 +1538,7 @@ class ObjectsView(QWidget):
                 colpf3=new_colpf3,
                 frames=new_frames,
                 animation_speed=new_speed,
+                alternative=new_alt,
             )
         )
         if new_group == self._vm.selected_group_name:

@@ -38,7 +38,8 @@ ustalona.
 Każda warstwa posiada własną mapę pomieszczeń. Warstwy są odrębnymi
 obszarami świata, a nie kolejnymi piętrami tego samego budynku.
 
-Przejście pomiędzy warstwami odbywa się przez drzwi.
+Przejście pomiędzy warstwami odbywa się przez drzwi (połączenia
+teleportowe, patrz 2.5).
 
 ### 2.2. Pomieszczenia (Rooms)
 
@@ -82,6 +83,10 @@ pomieszczenie i umieszcza postać przy przeciwległej krawędzi:
     ścianie, bez migotania ekranu.
 -   Połączenia są określane jawnie na siatce `pos` i mogą być
     jednokierunkowe lub nieobecne.
+-   Zwykłe przejścia przez krawędzie pomieszczeń nie wymagają kluczy i są
+    całkowicie niezależne od przejść przez drzwi (teleportów, patrz 2.5).
+    Sąsiedztwo na siatce nie wyznacza celu teleportu, a teleporty nie
+    zmieniają połączeń na siatce.
 
 ### 2.4. Piętra w pomieszczeniu (Floors)
 
@@ -102,17 +107,139 @@ kolizji.
 
 ### 2.5. Drzwi i przejścia między warstwami
 
-Drzwi mogą znajdować się w dowolnym pomieszczeniu i na dowolnym piętrze.
+> **Stan bieżący:** teleporty, klucze i drzwi opisane poniżej są
+> założeniami projektowymi; według `docs/rooms-data-format.md` teleporty
+> nie są jeszcze zaimplementowane w silniku, a `TELEPORT_COUNT` jest tam
+> opisany jako `0..255` --- docelowo limit wynosi `4` (patrz 2.5.1).
 
-Drzwi mogą prowadzić do dowolnego pomieszczenia w dowolnej warstwie.
-Pozycja pomieszczenia docelowego nie musi odpowiadać pozycji
-pomieszczenia źródłowego na siatce.
+W grze istnieją dwa niezależne mechanizmy przemieszczania się między
+pomieszczeniami:
 
-Drzwi mogą być: - otwarte, - zamknięte, - zamknięte na klucz.
+  Mechanizm                  Zwykłe przejście (2.3)         Przejście przez drzwi (teleport)
+  -------------------------- ------------------------------ ----------------------------------
+  Definicja                  Jawne połączenia na siatce     Jawne połączenia dwóch drzwi w
+                             pomieszczeń (`pos`)            `rooms.yaml`
+  Wyzwolenie                 Wyjście poza krawędź ekranu    Wciśnięcie `Góra` w obszarze
+                                                            interakcji drzwi
+  Kierunek                   Może być jednokierunkowe lub   Dwukierunkowe po otwarciu
+                             nieobecne
+  Klucz                      Nigdy niewymagany              Wymagany, dopóki połączenie jest
+                                                            `CLOSED`
+  Zasięg                     Sąsiednie pole siatki w tej    Dowolne pomieszczenie w dowolnej
+                             samej warstwie                 warstwie (wyjątkowo to samo)
 
-Szczegółowe zasady typów kluczy i ich zużywania wymagają jeszcze
-ustalenia. Nie należy zakładać, że klucz jest jednorazowy albo że
-istnieje kilka kolorów kluczy, dopóki nie zostanie to zdecydowane.
+Mechanizmów nie należy łączyć: cel teleportu nigdy nie wynika ze
+współrzędnych na siatce ani z sąsiedztwa pomieszczeń.
+
+#### 2.5.1. Drzwi (endpointy) i teleporty
+
+-   **Drzwi (endpoint):** fizyczne/logiczne wejście umieszczone w
+    konkretnym pomieszczeniu. Drzwi mogą znajdować się w dowolnym
+    pomieszczeniu i na dowolnym piętrze.
+-   **Teleport:** logiczne połączenie łączące **dokładnie dwa** endpointy
+    drzwi.
+-   **ID drzwi:** identyfikuje połączenie teleportowe i wyznacza jego
+    wspólny stan (zamknięte/otwarte). ID wynika z tagów obiektu drzwi w
+    `rooms.yaml`: obiekt drzwi ma tag `door` oraz tag numeryczny `'1'` ..
+    `'4'`, który jest ID teleportu.
+
+Zasady:
+
+-   Połączenia teleportowe definiuje `rooms.yaml` --- jest to jedyne
+    autorytatywne źródło informacji o tym, które dwa endpointy są ze sobą
+    połączone (format danych: `docs/rooms-data-format.md`).
+-   Oba endpointy jednego teleportu wskazują obiekty drzwi o identycznych
+    tagach (`door` == `door` oraz ten sam tag numeryczny, np. `'1'` ==
+    `'1'`). Zgodność tagów paruje endpointy i wyznacza ID teleportu.
+-   Zwykle oba endpointy leżą w dwóch różnych pomieszczeniach, także w
+    różnych warstwach świata. Rzadkim, dozwolonym wyjątkiem są oba
+    endpointy w tym samym pomieszczeniu.
+-   Pozycja pomieszczenia docelowego nie musi odpowiadać pozycji
+    pomieszczenia źródłowego na siatce.
+-   Gra obsługuje maksymalnie **cztery globalne logiczne połączenia
+    teleportowe** o ID `1`--`4` (`TELEPORT_COUNT <= 4`). Limit dotyczy
+    połączeń, a nie fizycznych drzwi: przy wykorzystaniu wszystkich
+    czterech połączeń istnieje do ośmiu endpointów.
+-   ID są globalne dla całej gry (nie lokalne dla pomieszczenia ani
+    warstwy). Oba endpointy tego samego teleportu mają jedno wspólne ID i
+    jeden wspólny stan --- endpointy nie mają niezależnych stanów.
+-   Po otwarciu połączenie jest dwukierunkowe: wejście w dowolny endpoint
+    przenosi Kovala do drugiego endpointu tego samego teleportu.
+
+#### 2.5.2. Stany drzwi
+
+Połączenie teleportowe ma dokładnie dwa stany: `CLOSED` i `OPEN`.
+
+-   Wszystkie połączenia na początku gry są w stanie `CLOSED`.
+-   Połączenie `N` otwiera wyłącznie klucz `N` (patrz 7.1).
+-   Otwarte połączenie pozostaje `OPEN` na stałe do końca bieżącej
+    rozgrywki; drzwi nie mogą zostać ponownie zamknięte.
+-   Stan połączeń (podobnie jak ekwipunek kluczy) jest globalny i
+    zachowywany przy przechodzeniu między pomieszczeniami i warstwami
+    (reprezentacja w pamięci: 8.2).
+-   **Grafika drzwi odzwierciedla dostępność/stan połączenia:** obiekt drzwi
+    zamkniętych i otwartych tworzą parę wariantów powiązanych
+    właściwością `alternative` w `rooms.yaml`. Drzwi są przełączane z
+    wariantu zamkniętego na wariant alternatywny (`alternative`) **od razu
+    po zdobyciu pasującego klucza** (`hero_keys`) lub otwarciu teleportu
+    (`opened_doors`), w tym natychmiast na ekranie, jeśli klucz został
+    zebrany w tej samej komnacie co drzwi. Oba endpointy tego samego
+    teleportu zawsze pokazują ten sam wariant wizualny.
+
+#### 2.5.3. Obszar interakcji drzwi
+
+Każdy endpoint ma przypisany logiczny obszar interakcji, z którego gracz
+może zainicjować przejście. Obszar jest związany z konkretnym endpointem,
+a więc z jego połączeniem teleportowym.
+
+-   Drzwi nie są obiektem kolizyjnym --- nie zatrzymują Kovala; może on
+    swobodnie przechodzić przez wizualny obszar drzwi, także zamkniętych.
+-   Samo wejście w obszar interakcji lub stanie w nim **nie** wyzwala
+    przejścia.
+-   Dokładne wymiary, współrzędne i kształt obszarów interakcji są
+    szczegółem implementacji i projektu poziomów i zostaną ustalone
+    osobno.
+
+#### 2.5.4. Przejście przez drzwi
+
+Przejście wymaga świadomego wciśnięcia joysticka **`Góra`**; `FIRE` nie
+jest do tego potrzebny. W obszarze interakcji drzwi próba przejścia ma
+priorytet nad wchodzeniem po drabinie i skokiem (patrz 3.1).
+
+1.  Koval normalnie podchodzi do drzwi.
+2.  Gdy znajduje się w obszarze interakcji, próbę przejścia uruchamia
+    wyłącznie **świeże, samodzielne** wciśnięcie `Góra` (poprzednia
+    klatka bez `Góra`, bez `Lewo`/`Prawo`) na podłożu, tj. poza stanami
+    skoku, spadania i `NA_DRABINIE`:
+    -   `Góra+Lewo` / `Góra+Prawo` nigdy nie uruchamia próby przejścia ---
+        działa jak dotychczas (skok ukośny, 3.3);
+    -   `Góra` podczas skoku, spadania lub wspinaczki po drabinie zachowuje
+        dotychczasowe działanie (np. chwycenie drabiny w locie, wspinanie)
+        i nie uruchamia interakcji z drzwiami;
+    -   przytrzymane (nieświeże) `Góra` na podłożu w obszarze interakcji
+        nie uruchamia próby przejścia ani skoku pionowego czy wchodzenia na
+        drabinę.
+3.  Gra ustala połączenie teleportowe przypisane do tego endpointu i
+    sprawdza jego stan:
+    -   `OPEN` --- Koval jest natychmiast przenoszony do drugiego
+        endpointu;
+    -   `CLOSED` i Koval ma pasujący klucz --- połączenie zmienia stan na
+        `OPEN` (klucz nie jest zużywany), a Koval jest natychmiast
+        przenoszony do drugiego endpointu;
+    -   `CLOSED` i brak pasującego klucza --- przejście jest odrzucane,
+        Koval pozostaje w bieżącym pomieszczeniu.
+4.  Odrzucona próba nie zatrzymuje Kovala, nie zmienia jego pozycji, nie
+    zadaje obrażeń, niczego nie zużywa i nie powoduje żadnej kary.
+5.  Przytrzymanie `Góra` po udanym przejściu nie wywołuje kolejnych
+    przejść --- każde następne przejście wymaga nowego, świadomego
+    wciśnięcia `Góra`.
+
+**Pojawienie się w drzwiach docelowych.** Po udanym przejściu Koval
+pojawia się w pozycji docelowego endpointu. Pozycja jest wyznaczana
+wyłącznie przez endpoint docelowy, a nie przez pozycję Kovala przed
+teleportacją. Koval przybywa w stanie neutralnym (stanie) --- bez
+przenoszenia prędkości ruchu, skoku ani spadania z poprzedniego
+pomieszczenia (w odróżnieniu od przejść poziomych z 2.3).
 
 ## 3. Koval --- poruszanie się
 
@@ -142,9 +269,12 @@ Kierunek, w którym zwrócony jest Koval, ma znaczenie dla strzelania.
   -------------------------- ------------------------------------------------
   Lewo / Prawo               Chodzenie w danym kierunku (zmiana zwrotu)
   Dół ("do tyłu")            Kucanie; na drabinie --- schodzenie
-  Góra ("do przodu")         Na drabinie za Kovalem --- wchodzenie; w
-                             przeciwnym razie (świeże wciśnięcie) --- skok
-                             pionowy w miejscu
+  Góra ("do przodu")         Na podłożu w obszarze interakcji drzwi ---
+                             próba przejścia przez drzwi (tylko świeże,
+                             samodzielne `Góra`, priorytet nad drabiną i
+                             skokiem, patrz 2.5.4); poza nim: na drabinie za
+                             Kovalem --- wchodzenie; w przeciwnym razie
+                             (świeże wciśnięcie) --- skok pionowy w miejscu
   Fire                       Na twardym podłożu (stanie/chód, bez drabiny pod
                              stopami) i z amunicją (`hero_ammo > 0`) ---
                              jednorazowa animacja strzału (`shoot-right` /
@@ -156,14 +286,32 @@ Kierunek, w którym zwrócony jest Koval, ma znaczenie dla strzelania.
                              drabiny (niezależnie od amunicji, bez dźwięku
                              strzału); ignorowany (bez animacji i bez dźwięku)
                              podczas kucania, skoku, spadania, wspinaczki i w
-                             trakcie animacji strzału.
+                             trakcie animacji strzału. `FIRE` nie służy do
+                             przechodzenia przez drzwi.
   START / SELECT (konsola)   Tymczasowe wyjścia debugowe z gry: `START` →
                              `STATE_GAME_OVER_SUCCESS`, `SELECT` →
                              `STATE_GAME_OVER_FAILURE` (wymagają świeżego
                              wciśnięcia w grze).
   Skok                       Skok w lewo / w prawo (`Góra+Lewo` / `Góra+Prawo`)
                              lub skok pionowy w miejscu (świeże `Góra` bez
-                             drabiny za Kovalem)
+                             drabiny za Kovalem, poza obszarem interakcji
+                             drzwi)
+
+Kontekstowe działanie `Góra` (w kolejności priorytetu):
+
+  Sytuacja Kovala                                  Działanie `Góra`
+  ------------------------------------------------ ------------------------------
+  Na podłożu w obszarze interakcji drzwi           Próba przejścia przez teleport
+  (świeże, samodzielne `Góra`)
+  Poza obszarem drzwi, z drabiną za Kovalem        Wchodzenie po drabinie (3.4)
+  Poza obszarem drzwi, bez drabiny za Kovalem      Skok wg istniejących zasad (3.3)
+
+Na podłożu w obszarze interakcji drzwi próba przejścia ma pierwszeństwo
+przed skokiem pionowym i wchodzeniem po drabinie. Interakcji z drzwiami
+nie uruchamiają: `Góra+Lewo`/`Góra+Prawo` (zawsze skok ukośny) ani
+`Góra` w stanach skoku, spadania i `NA_DRABINIE` (dotychczasowe
+działanie). Pozostałe kierunki (`Lewo`, `Prawo`, `Dół`) oraz `FIRE`
+działają bez zmian.
 
 Dokładne mapowanie przycisków (skok, strzał) wynika z implementacji
 sterowania w silniku i powinno być aktualizowane razem z kodem.
@@ -189,14 +337,38 @@ sterowania w silniku i powinno być aktualizowane razem z kodem.
 -   Skok jest możliwy w lewo, w prawo (`Góra+Lewo` / `Góra+Prawo`) oraz
     pionowo w miejscu (czyste, świeże wciśnięcie `Góra` na podłożu, gdy
     za Kovalem nie ma drabiny).
+-   Skok pionowy przez samodzielne `Góra` jest możliwy wyłącznie **poza
+    obszarem interakcji drzwi**; w obszarze interakcji samodzielne `Góra`
+    na podłożu oznacza próbę przejścia przez drzwi (2.5.4) i nie
+    uruchamia skoku. Skoki ukośne (`Góra+Lewo`/`Góra+Prawo`) działają
+    także w obszarze drzwi, a `Góra` w trakcie skoku i spadania zachowuje
+    dotychczasowe działanie. Fizyka skoku, cooldown i zasady kolizji
+    pozostają bez zmian.
 -   Skok pionowy w miejscu zachowuje bieżący zwrot i współrzędną `X`,
     używa tych samych klatek animacji (`HERO_JUMP_RIGHT` /
     `HERO_JUMP_LEFT`) i tej samej krzywej balistycznej (`27` linii
-    skanowania, zatrzymanie na suficie / górnej krawędzi ekranu bez
-    wyzwalania `ROOM_EDGE_UP`). Wymaga świeżego naciśnięcia `Góra`
-    (poprzednia klatka z puszczoną górą), więc wejście po drabinie na
-    najwyższy szczebel ani trzymanie `Góra` po lądowaniu nie powoduje
-    samoczynnego podskoku.
+    skanowania, zatrzymanie na górnej krawędzi ekranu bez wyzwalania
+    `ROOM_EDGE_UP`). Wymaga: (1) świeżego naciśnięcia `Góra` (poprzednia
+    klatka z puszczoną górą, więc wejście po drabinie na najwyższy szczebel
+    ani trzymanie `Góra` po lądowaniu nie powoduje samoczynnego podskoku)
+    oraz (2) **wolnej przestrzeni nad głową na cały łuk skoku**
+    (`HERO_VJUMP_HEADROOM_ROWS = (HERO_JUMP_HEIGHT + 7) / 8 = 4` wiersze
+    powyżej głowy Kovala nad kolumnami jego obrysu — obiekty `non-blockable`
+    i drabiny nie blokują). Jeżeli w tych wierszach znajduje się obiekt
+    `blockable`, wciśnięcie `Góra` nie robi nic (brak skoku, dźwięku,
+    cooldownu i buforowania). Górna krawędź ekranu (wiersze powyżej wiersza
+    `0`) nie jest przeszkodą — skok pionowy przy górze ekranu pozostaje
+    dozwolony i zaciska się na `HERO_MIN_PMG_Y`. Skoki ukośne
+    (`Góra+Lewo`/`Góra+Prawo`) oraz skok `FIRE` z drabiny nie wymagają pełnego
+    `4`-wierszowego zapasu (mogą odbić się od sufitu wyżej w locie), ale
+    **żaden skok nie może wystartować**, gdy Koval stoi wyrównany do granicy
+    wiersza (`(zp_hero_y - PLAYFIELD_TOP_PMG_Y) & 7 == 0`) a komórka `blockable`
+    leży bezpośrednio nad jego głową (`head_row - 1` nad kolumnami obrysu):
+    wtedy `Góra+Lewo`/`Góra+Prawo` zamienia się w zwykły chód, a `FIRE` na
+    drabinie jest ignorowane (bez dźwięku, cooldownu i strzału). Gdy Koval
+    wisi na drabinie pomiędzy granicami wierszy (niewyrównane `Y`), skok
+    `FIRE` nadal startuje, ponieważ ma wolną przestrzeń na uniesienie przed
+    wejściem w wyższy wiersz.
 -   Po skoku Koval wraca do normalnej fizyki i ląduje na podłożu
     blockable albo na drabinie (patrz 3.4).
 -   **Przerwa między skokami (cooldown):** po każdym skoku (ukośnym,
@@ -209,8 +381,9 @@ sterowania w silniku i powinno być aktualizowane razem z kodem.
     pokojami zachowują jej pozostały czas. W trakcie trwania przerwy:
     `Góra+Lewo`/`Góra+Prawo` działa jak zwykłe chodzenie w danym
     kierunku (po wygaśnięciu licznika przytrzymane klawisze uruchamiają
-    kolejny skok), czyste `Góra` (bez drabiny) jest ignorowane bez
-    buforowania, a `FIRE` na drabinie jest ignorowane (nie wywołuje
+    kolejny skok), czyste `Góra` (bez drabiny, poza obszarem interakcji
+    drzwi) jest ignorowane bez buforowania, a `FIRE` na drabinie jest
+    ignorowane (nie wywołuje
     strzału, nie kończy stanu drabiny i nie przerywa wspinaczki).
 -   Każde faktyczne rozpoczęcie skoku (ukośnego, pionowego w miejscu lub z
     drabiny przez `FIRE`) odtwarza krótki dźwięk skoku (POKEY CH1);
@@ -245,6 +418,12 @@ lewo/prawo, bez spadania.
 -   Gdy Koval stoi, a drabina znajduje się "za nim" (nakłada się na jego
     pozycję), wciśnięcie joysticka "do przodu" (góra) rozpoczyna
     wspinaczkę --- dopóki joystick jest wciśnięty.
+-   Rozpoczęcie wspinaczki z podłoża przez `Góra` jest obsługiwane
+    wyłącznie poza obszarem interakcji drzwi; w obszarze interakcji
+    samodzielne `Góra` na podłożu oznacza próbę przejścia przez drzwi
+    (2.5.4). W stanie `NA_DRABINIE` (oraz przy chwytaniu drabiny w locie)
+    `Góra` zawsze działa jak dotychczas i nie uruchamia interakcji z
+    drzwiami. Pozostałe zasady drabin bez zmian.
 -   Po dotarciu na najwyższy szczebel Koval może tam normalnie stanąć i
     poruszać się lewo/prawo tak, jakby szczebel był obiektem blockable.
 
@@ -422,7 +601,8 @@ szczególności:
 
 -   energia (tag `energy`, uzupełnia energię o `Amount`, maks. `100`),
 -   amunicja (tag `ammo`, zwiększa zapas o `Amount`, maks. `999` na pasku),
--   klucze i przedmioty bez tagów (znikają po zebraniu bez zmiany liczników).
+-   klucze (patrz 7.1),
+-   przedmioty bez tagów (znikają po zebraniu bez zmiany liczników).
 
 Przedmioty są umieszczane w konkretnych miejscach pomieszczeń (z
 opcjonalną wartością `Amount` per instancja; przy `repeat-x`/`repeat-y`
@@ -433,6 +613,42 @@ przedmiot znika na stałe na czas bieżącej rozgrywki (zarówno z ekranu z
 zachowaniem warstw tła, jak i z `room_block_map` dla obiektów
 `blockable`), nie pojawia się ponownie po powrocie do pomieszczenia i
 jest resetowany wyłącznie przy rozpoczęciu nowej gry (`game_enter`).
+
+### 7.1. Klucze
+
+-   Istnieją dokładnie cztery globalne ID kluczy: `1`, `2`, `3`, `4`.
+    ID są globalne dla całej gry (nie lokalne dla pomieszczenia ani
+    warstwy).
+-   Klucz `N` otwiera wyłącznie połączenie teleportowe `N` (2.5).
+-   Obiekt klucza w `rooms.yaml` ma tag `key` oraz tag numeryczny (np.
+    `'1'`), który określa, który teleport klucz otwiera.
+-   W całej grze może istnieć co najwyżej jeden fizyczny egzemplarz
+    każdego klucza.
+-   Klucze nie są zużywane przy otwieraniu drzwi. Zebrany klucz pozostaje
+    w ekwipunku do końca bieżącej rozgrywki; ekwipunek mieści maksymalnie
+    cztery klucze.
+
+Po zebraniu klucza:
+
+-   klucz zostaje dodany do globalnego ekwipunku;
+-   fizyczny obiekt klucza znika na stałe ze swojego pomieszczenia na czas
+    bieżącej rozgrywki;
+-   odtwarzany jest standardowy dwutonowy sygnał zebrania (POKEY CH3);
+-   odpowiedni slot ekwipunku jest natychmiast aktualizowany;
+-   oba endpointy drzwi powiązane z tym kluczem są odtąd rysowane za pomocą
+    obiektu `alternative` (w tym natychmiast odświeżane, jeśli znajdują się
+    w bieżącym pomieszczeniu).
+
+### 7.2. Wyświetlanie ekwipunku kluczy
+
+-   Ekwipunek kluczy jest stale widoczny w trakcie rozgrywki.
+-   Składa się z dokładnie czterech stałych slotów, po jednym dla każdego
+    ID klucza.
+-   Zebrany klucz jest pokazywany jako wyraźna, jasna ikona klucza z jego
+    numerem; niezebrany --- jako pusty lub przyciemniony slot.
+-   Ekwipunek jest globalny i nie zmienia się przy przechodzeniu między
+    pomieszczeniami i warstwami; aktualizuje się natychmiast po zebraniu
+    klucza.
 
 ## 8. Założenia techniczne i ograniczenia Atari
 
@@ -477,6 +693,29 @@ Przykładowo mapa 40 × 8 komórek zapisana jako jeden bajt na komórkę
 zajmuje 320 bajtów. To nie oznacza, że każda komórka musi zawierać pełną
 grafikę --- może przechowywać jedynie identyfikator znaku/kafelka z
 niewielkiego współdzielonego zestawu.
+
+**Globalny stan kluczy i drzwi.** Ekwipunek kluczy i stan otwartych
+połączeń teleportowych są globalnym stanem rozgrywki i muszą być
+zachowywane przy przechodzeniu między pomieszczeniami i warstwami.
+Najprostsza reprezentacja to dwie 8-bitowe maski bitowe (łącznie 2
+bajty RAM):
+
+```asm
+hero_keys    .byte 0
+opened_doors .byte 0
+```
+
+  Bit     ID klucza / teleportu
+  ------- -----------------------
+  bit 0   ID 1
+  bit 1   ID 2
+  bit 2   ID 3
+  bit 3   ID 4
+
+Przykłady: `hero_keys = %00000101` --- Koval ma klucze 1 i 3;
+`opened_doors = %00000010` --- połączenie teleportowe 2 jest `OPEN`.
+Oba endpointy teleportu zawsze korzystają z tego samego bitu w
+`opened_doors`.
 
 ### 8.3. Procesor i logika gry
 
@@ -532,12 +771,18 @@ Zalecenia:
 6.  Unikać mechanizmów wymagających skomplikowanej synchronizacji wielu
     obiektów.
 7.  Projektować przejścia i drzwi jawnie, tak aby można było łatwo
-    sprawdzić spójność mapy.
+    sprawdzić spójność mapy. Endpointy drzwi i łączące je połączenia
+    teleportowe (każde: dokładnie dwa endpointy, jedno globalne ID
+    `1`--`4`) są definiowane w `rooms.yaml` zgodnie z formatem opisanym w
+    `docs/rooms-data-format.md`; nie wynikają z układu siatki. Oba
+    endpointy mają identyczne tagi (`door` + numeryczne ID), warianty
+    zamknięty/otwarty drzwi są powiązane przez `alternative`, a klucz `N`
+    ma tagi `key` + `'N'`.
 8.  Nie wymagać od gracza precyzyjnych, pikselowych manewrów jako
     podstawowego sposobu rozwiązywania zagadek.
 
 Pomieszczenie powinno dać się opisać niewielkim zestawem danych: układ
-kafelków, połączenia, piętra, obiekty, przeciwnicy i przedmioty.
+kafelków, połączenia, piętra, obiekty, drzwi, przeciwnicy i przedmioty.
 
 ## 10. Pętla rozgrywki
 
@@ -546,8 +791,10 @@ Podstawowa pętla rozgrywki wygląda następująco:
 1.  Koval eksploruje pomieszczenia.
 2.  Napotyka drzwi, przeszkody i przeciwników.
 3.  Unika przeciwników lub eliminuje ich, jeśli uzna to za konieczne.
-4.  Znajduje klucze i inne potrzebne przedmioty.
-5.  Otwiera zablokowane przejścia.
+4.  Znajduje klucze (`1`--`4`) i inne potrzebne przedmioty.
+5.  Używa kluczy, aby otworzyć wcześniej niedostępne połączenia
+    teleportowe (wciśnięcie `Góra` w obszarze interakcji drzwi); otwarte
+    połączenia pozostają otwarte do końca rozgrywki.
 6.  Przemieszcza się pomiędzy pomieszczeniami, piętrami i warstwami
     świata.
 7.  Odkrywa kolejne obszary.
@@ -563,7 +810,8 @@ reguły:
 -   dokładna liczba warstw świata;
 -   dokładny rozmiar siatki pomieszczeń;
 -   początkowa ilość amunicji i wielkość znajdowanych zapasów;
--   rodzaje kluczy, ich liczba i zasady zużywania;
+-   dokładne wymiary, położenie i kształt obszarów interakcji drzwi;
+-   położenie i wygląd ekwipunku kluczy na ekranie;
 -   dokładna lista przeciwników i ich zachowania;
 -   konsekwencje kontaktu Kovala z przeciwnikiem;
 -   liczba punktów życia/energii Kovala;

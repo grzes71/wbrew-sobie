@@ -362,3 +362,46 @@ def test_room_palette_vm_no_group_disables_placement_and_undo_redo_load(tmp_path
     stack.push_and_execute(AddInstancesCommand(room, [ObjectInstance(1, 0, 0)]))
     assert len(room.instances) == 1
     assert room.instances[0].object_id == 1
+
+
+def test_default_object_name_per_group_and_move_conflict_rejected() -> None:
+    """Default `obj_<n>` naming is scoped per group, and moving into a conflicting group fails."""
+    import pytest
+    from room_editor.model import UpdateObjectCommand
+
+    proj = Project(
+        object_groups=[
+            ObjectGroup(name="castle", image_path="", image=None),
+            ObjectGroup(name="cave", image_path="", image=None),
+        ],
+        objects=[
+            GameObject(id=1, name="obj_2", group="castle", region=StampRegion(0, 0, 1, 1)),
+            GameObject(id=3, name="wall", group="castle", region=StampRegion(0, 0, 1, 1)),
+            GameObject(id=4, name="wall", group="cave", region=StampRegion(0, 0, 1, 1)),
+        ],
+    )
+    stack = UndoStack()
+    vm = ObjectsPanelViewModel(proj)
+
+    # In 'cave', 'obj_2' does NOT exist (only in 'castle'), so next free ID=2 gets 'obj_2'.
+    vm.select_group("cave")
+    created = vm.add_object(stack)
+    assert created is not None
+    assert created.id == 2
+    assert created.name == "obj_2"
+    assert created.group == "cave"
+
+    # Moving 'castle/wall' (id=3) into 'cave' where 'wall' already exists is rejected.
+    castle_wall = proj.get_object(3)
+    assert castle_wall is not None
+    with pytest.raises(ValueError, match="already exists in group 'cave'"):
+        UpdateObjectCommand(proj, castle_wall, group="cave")
+
+    # Adding an explicit duplicate name in the same group is rejected, but allowed in another group.
+    with pytest.raises(ValueError, match="already exists in group 'cave'"):
+        vm.add_object(stack, name="wall")
+    vm.select_group("castle")
+    # Renaming castle/wall to 'pillar' and moving to 'cave' succeeds.
+    stack.push_and_execute(UpdateObjectCommand(proj, castle_wall, name="pillar", group="cave"))
+    assert castle_wall.group == "cave"
+    assert castle_wall.name == "pillar"

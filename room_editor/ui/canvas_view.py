@@ -275,8 +275,18 @@ class RoomCanvasScene(QWidget):
             rb = self._project.get_room(tp.b.room_id)
             if ra is None or rb is None:
                 continue
-            pa = self._endpoint_pixel(ra, tp.a.x, tp.a.y)
-            pb = self._endpoint_pixel(rb, tp.b.x, tp.b.y)
+            oa = self._project.get_object(tp.a.object_id) if tp.a.object_id > 0 else None
+            ob = self._project.get_object(tp.b.object_id) if tp.b.object_id > 0 else None
+            pa = self._endpoint_pixel(
+                ra,
+                tp.a.x + (oa.w - 1) / 2.0 if oa is not None else tp.a.x,
+                tp.a.y + (oa.h - 1) / 2.0 if oa is not None else tp.a.y,
+            )
+            pb = self._endpoint_pixel(
+                rb,
+                tp.b.x + (ob.w - 1) / 2.0 if ob is not None else tp.b.x,
+                tp.b.y + (ob.h - 1) / 2.0 if ob is not None else tp.b.y,
+            )
             painter.setPen(tp_pen)
             if ra.id == rb.id:
                 # Self-loop arc inside/above room
@@ -312,7 +322,7 @@ class RoomCanvasScene(QWidget):
 
         painter.end()
 
-    def _endpoint_pixel(self, room: Room, x: int, y: int) -> QPointF:
+    def _endpoint_pixel(self, room: Room, x: float, y: float) -> QPointF:
         gx, gy = room.pos
         if room.id in self._dragging_ids:
             gx += self._drag_dx_cells
@@ -580,8 +590,13 @@ class RoomCanvasView(QWidget):
             rb = self._project.get_room(tp.b.room_id)
             name_a = ra.name if ra else f"#{tp.a.room_id}"
             name_b = rb.name if rb else f"#{tp.b.room_id}"
+            oa = self._project.get_object(tp.a.object_id) if tp.a.object_id > 0 else None
+            ob = self._project.get_object(tp.b.object_id) if tp.b.object_id > 0 else None
+            obj_a = f"{oa.name}@" if oa else (f"#{tp.a.object_id}@" if tp.a.object_id > 0 else "")
+            obj_b = f"{ob.name}@" if ob else (f"#{tp.b.object_id}@" if tp.b.object_id > 0 else "")
             self._tp_list.addItem(
-                f"{idx + 1}. {name_a}({tp.a.x},{tp.a.y}) <-> {name_b}({tp.b.x},{tp.b.y})"
+                f"{idx + 1}. {name_a} [{obj_a}({tp.a.x},{tp.a.y})] <-> "
+                f"{name_b} [{obj_b}({tp.b.x},{tp.b.y})]"
             )
 
         self._sync_room_fields()
@@ -719,7 +734,7 @@ class RoomCanvasView(QWidget):
     def _on_teleport_rooms_picked(self, room_a: int, room_b: int) -> None:
         self._btn_add_tp_mode.setChecked(False)
         dlg = TeleportDialog(
-            self._project.rooms,
+            self._project,
             initial_room_a=room_a,
             initial_room_b=room_b,
             parent=self,
@@ -733,7 +748,7 @@ class RoomCanvasView(QWidget):
         if not self._project.rooms:
             QMessageBox.information(self, "Teleports", "Create at least one room first.")
             return
-        dlg = TeleportDialog(self._project.rooms, parent=self)
+        dlg = TeleportDialog(self._project, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._undo_stack.push_and_execute(
                 AddTeleportCommand(self._project, dlg.build_teleport())
@@ -745,7 +760,7 @@ class RoomCanvasView(QWidget):
         if not (0 <= row < len(self._project.teleports)):
             return
         tp = self._project.teleports[row]
-        dlg = TeleportDialog(self._project.rooms, teleport=tp, parent=self)
+        dlg = TeleportDialog(self._project, teleport=tp, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             updated = dlg.build_teleport()
             from room_editor.model.commands import UpdateTeleportCommand

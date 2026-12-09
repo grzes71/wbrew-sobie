@@ -209,6 +209,8 @@ def _project_to_yaml_dict(project: Project) -> dict[str, Any]:
             obj_dict["groups"] = _FlowList(
                 [_FlowMap(g.to_dict()) for g in sorted(obj.groups, key=lambda gr: gr.first)]
             )
+        if obj.alternative is not None:
+            obj_dict["alternative"] = int(obj.alternative)
         objects_list.append(_FlowMap(obj_dict))
 
     rooms_list = []
@@ -265,11 +267,19 @@ def _project_to_yaml_dict(project: Project) -> dict[str, Any]:
             room_dict["enemy_areas"] = areas_list
         rooms_list.append(room_dict)
 
+    def _tp_ep_map(ep: TeleportEndpoint) -> _FlowMap:
+        d: dict[str, Any] = {"room": ep.room_id}
+        if ep.object_id > 0:
+            d["object"] = ep.object_id
+        d["x"] = ep.x
+        d["y"] = ep.y
+        return _FlowMap(d)
+
     teleports_list = [
         _FlowMap(
             {
-                "a": _FlowMap({"room": tp.a.room_id, "x": tp.a.x, "y": tp.a.y}),
-                "b": _FlowMap({"room": tp.b.room_id, "x": tp.b.x, "y": tp.b.y}),
+                "a": _tp_ep_map(tp.a),
+                "b": _tp_ep_map(tp.b),
             }
         )
         for tp in project.teleports
@@ -651,6 +661,10 @@ def deserialize_project_from_yaml(
                     raise ProjectIOError(
                         f"Object {oid} has overlapping frame groups ({pg.first}..{pg.last}) and ({cg.first}..{cg.last})."
                     )
+        alt_raw = obj_raw.get("alternative")
+        alternative = (
+            _parse_int(alt_raw, "objects[].alternative") if alt_raw is not None else None
+        )
         objects.append(
             GameObject(
                 id=oid,
@@ -663,6 +677,7 @@ def deserialize_project_from_yaml(
                 frames=frames,
                 animation_speed=anim_speed,
                 groups=parsed_groups,
+                alternative=alternative,
             )
         )
 
@@ -860,11 +875,13 @@ def deserialize_project_from_yaml(
                     room_id=_parse_int(a_raw.get("room"), "teleports[].a.room"),
                     x=_parse_int(a_raw.get("x", 0), "teleports[].a.x"),
                     y=_parse_int(a_raw.get("y", 0), "teleports[].a.y"),
+                    object_id=_parse_int(a_raw.get("object", 0), "teleports[].a.object"),
                 ),
                 b=TeleportEndpoint(
                     room_id=_parse_int(b_raw.get("room"), "teleports[].b.room"),
                     x=_parse_int(b_raw.get("x", 0), "teleports[].b.x"),
                     y=_parse_int(b_raw.get("y", 0), "teleports[].b.y"),
+                    object_id=_parse_int(b_raw.get("object", 0), "teleports[].b.object"),
                 ),
             )
         )

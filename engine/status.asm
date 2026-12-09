@@ -8,6 +8,8 @@ STATUS_LINE_COLS        = 40        ; 40 columns (normal ANTIC Mode 2 width)
 STATUS_ENERGY_ICON_COL  = 0         ; Energy icon column (col 1 is space)
 STATUS_ENERGY_DIGITS_COL = 2        ; 3-digit zero-padded energy readout (cols 2..4)
 HERO_ENERGY_MAX         = 100       ; Maximum hero energy (0..100, 1 unit = 1 displayed point)
+STATUS_KEYS_COL         = 16        ; 4 fixed 2-char key slots centered at cols 16..23 (11-col margin each side)
+STATUS_KEY_COUNT        = 4         ; Fixed 4 key inventory slots (IDs 1..4)
 STATUS_AMMO_ICON_COL    = 35        ; Ammo icon column (col 36 is space)
 STATUS_AMMO_DIGITS_COL  = 37        ; 3-digit zero-padded ammo counter (cols 37..39)
 HERO_AMMO_MAX           = 999       ; Maximum displayable ammo count (3 decimal digits)
@@ -17,6 +19,19 @@ STATUS_CH_EMPTY         = 0         ; Space (0 px)
 STATUS_CH_DIGIT0        = 16        ; '0' (digits '0'..'9' are 16..25)
 STATUS_CH_ENERGY        = 63        ; Energy icon glyph
 STATUS_CH_AMMO          = 64        ; Ammo icon glyph
+STATUS_CH_KEY_BASE      = 120       ; Key 1=(120,121), Key 2=(122,123), Key 3=(124,125), Key 4=(126,127)
+STATUS_CH_KEY1_L        = 120
+STATUS_CH_KEY1_R        = 121
+STATUS_CH_KEY2_L        = 122
+STATUS_CH_KEY2_R        = 123
+STATUS_CH_KEY3_L        = 124
+STATUS_CH_KEY3_R        = 125
+STATUS_CH_KEY4_L        = 126
+STATUS_CH_KEY4_R        = 127
+
+    .ifndef hero_keys
+hero_keys               = $3466     ; Fallback for standalone test harnesses
+    .endif
 
 ; --- Assembly-Time Safety Invariants ---
     .if ((STATUS_LINE_VRAM) & $F000) <> ((STATUS_LINE_VRAM + STATUS_LINE_COLS - 1) & $F000)
@@ -28,8 +43,11 @@ STATUS_CH_AMMO          = 64        ; Ammo icon glyph
     .if HERO_ENERGY_MAX > 999
         .error 'HERO_ENERGY_MAX must fit in 3 decimal digits (<= 999)'
     .endif
-    .if (STATUS_ENERGY_DIGITS_COL + 3) > STATUS_AMMO_ICON_COL
-        .error 'Energy readout overlaps STATUS_AMMO_ICON_COL'
+    .if STATUS_KEYS_COL < (STATUS_ENERGY_DIGITS_COL + 3)
+        .error 'Key slots overlap energy readout'
+    .endif
+    .if (STATUS_KEYS_COL + (STATUS_KEY_COUNT * 2)) > STATUS_AMMO_ICON_COL
+        .error 'Key slots overlap STATUS_AMMO_ICON_COL'
     .endif
     .if (STATUS_AMMO_DIGITS_COL + 3) > STATUS_LINE_COLS
         .error 'Ammo digits exceed STATUS_LINE_COLS (40)'
@@ -63,9 +81,10 @@ STATUS_CH_AMMO          = 64        ; Ammo icon glyph
     sta hero_ammo_lo                ; 4
     sta hero_ammo_hi                ; 4
 
-    ; Render energy readout (icon, space, 3 digits) and "000" ammo counter
+    ; Render energy readout (icon, space, 3 digits), "000" ammo counter, and 4 key slots
     jsr status_draw_energy          ; 6+
-    jmp status_draw_ammo            ; 3  Tail call
+    jsr status_draw_ammo            ; 6+
+    jmp status_draw_keys            ; 3  Tail call
 .endp
 
 ; ------------------------------------------------------------------------------
@@ -300,5 +319,42 @@ STATUS_CH_AMMO          = 64        ; Ammo icon glyph
     clc                             ; 2       Explicit CLC before ADC
     adc #STATUS_CH_DIGIT0           ; 2
     sta STATUS_LINE_VRAM + STATUS_AMMO_DIGITS_COL + 1 ; 4  Col 38 (tens)
+    rts                             ; 6
+.endp
+
+; ------------------------------------------------------------------------------
+; status_draw_keys — Renders the 4 fixed key inventory slots at cols 16..23
+; Bit 0..3 of hero_keys map to Key 1..4 -> screen codes (120,121)..(126,127).
+; Uncollected slots display STATUS_CH_EMPTY (0, 0).
+; Clobbers: A, X, status_tmp, status_tmp2
+; ------------------------------------------------------------------------------
+.proc status_draw_keys
+    lda hero_keys                   ; 4  (4)
+    sta status_tmp                  ; 4  (8)  Shifting copy (bit 0 = current key)
+    lda #STATUS_CH_KEY_BASE         ; 2  (10) First char code for Key 1 (120)
+    sta status_tmp2                 ; 4  (14)
+    ldx #0                          ; 2  (16) Slot byte offset (0, 2, 4, 6)
+@loop
+    lsr status_tmp                  ; 6       Shift current key bit into Carry
+    bcs @collected                  ; 2/3
+    lda #STATUS_CH_EMPTY            ; 2       Uncollected -> empty 2-char slot
+    sta STATUS_LINE_VRAM + STATUS_KEYS_COL,x     ; 5
+    sta STATUS_LINE_VRAM + STATUS_KEYS_COL + 1,x ; 5
+    jmp @next                       ; 3
+@collected
+    lda status_tmp2                 ; 4       Collected -> 2 consecutive key codes
+    sta STATUS_LINE_VRAM + STATUS_KEYS_COL,x     ; 5
+    clc                             ; 2       Explicit CLC before ADC
+    adc #1                          ; 2
+    sta STATUS_LINE_VRAM + STATUS_KEYS_COL + 1,x ; 5
+@next
+    lda status_tmp2                 ; 4
+    clc                             ; 2       Explicit CLC before ADC
+    adc #2                          ; 2       Next key's first char code (+2)
+    sta status_tmp2                 ; 4
+    inx                             ; 2
+    inx                             ; 2
+    cpx #(STATUS_KEY_COUNT * 2)     ; 2
+    bcc @loop                       ; 2/3
     rts                             ; 6
 .endp

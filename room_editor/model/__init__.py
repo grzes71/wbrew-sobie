@@ -184,6 +184,8 @@ from room_editor.model.tools import (
 from room_editor.model.validation import (
     Severity,
     ValidationIssue,
+    object_symbol,
+    sanitize_identifier,
     validate_project,
 )
 
@@ -259,6 +261,8 @@ __all__ = [
     "decompress_placements",
     "Severity",
     "ValidationIssue",
+    "object_symbol",
+    "sanitize_identifier",
     "validate_project",
     "compute_line_placements",
     "compute_rect_placements",
