@@ -351,18 +351,20 @@ sterowania w silniku i powinno być aktualizowane razem z kodem.
     `ROOM_EDGE_UP`). Wymaga: (1) świeżego naciśnięcia `Góra` (poprzednia
     klatka z puszczoną górą, więc wejście po drabinie na najwyższy szczebel
     ani trzymanie `Góra` po lądowaniu nie powoduje samoczynnego podskoku)
-    oraz (2) **wolnej przestrzeni nad głową na cały łuk skoku**
-    (`HERO_VJUMP_HEADROOM_ROWS = (HERO_JUMP_HEIGHT + 7) / 8 = 4` wiersze
-    powyżej głowy Kovala nad kolumnami jego obrysu — obiekty `non-blockable`
-    i drabiny nie blokują). Jeżeli w tych wierszach znajduje się obiekt
-    `blockable`, wciśnięcie `Góra` nie robi nic (brak skoku, dźwięku,
-    cooldownu i buforowania). Górna krawędź ekranu (wiersze powyżej wiersza
-    `0`) nie jest przeszkodą — skok pionowy przy górze ekranu pozostaje
-    dozwolony i zaciska się na `HERO_MIN_PMG_Y`. Skoki ukośne
-    (`Góra+Lewo`/`Góra+Prawo`) oraz skok `FIRE` z drabiny nie wymagają pełnego
-    `4`-wierszowego zapasu (mogą odbić się od sufitu wyżej w locie), ale
-    **żaden skok nie może wystartować**, gdy Koval stoi wyrównany do granicy
-    wiersza (`(zp_hero_y - PLAYFIELD_TOP_PMG_Y) & 7 == 0`) a komórka `blockable`
+    oraz (2) **wolnej przestrzeni nad głową na co najmniej `3` pełne wiersze**
+    (`HERO_VJUMP_HEADROOM_ROWS = HERO_JUMP_HEIGHT / 8 = 3` wiersze = `24`
+    linie skanowania powyżej głowy Kovala nad kolumnami jego obrysu — obiekty
+    `non-blockable` i drabiny nie blokują; dopuszczalne jest lekkie uderzenie
+    głową w sufit na ostatnie `< 8` linii łuku, obecnie `3` linie, z miękkim
+    zatrzymaniem pod sufitem i przejściem do spadania w `hero_update_jump`).
+    Jeżeli w tych `3` wierszach znajduje się obiekt `blockable`, wciśnięcie
+    `Góra` nie robi nic (brak skoku, dźwięku, cooldownu i buforowania). Górna
+    krawędź ekranu (wiersze powyżej wiersza `0`) nie jest przeszkodą — skok
+    pionowy przy górze ekranu pozostaje dozwolony i zaciska się na
+    `HERO_MIN_PMG_Y`. Skoki ukośne (`Góra+Lewo`/`Góra+Prawo`) oraz skok `FIRE`
+    z drabiny nie wymagają `3`-wierszowego zapasu (mogą odbić się od sufitu
+    niżej w locie), ale **żaden skok nie może wystartować**, gdy Koval stoi
+    wyrównany do granicy wiersza (`(zp_hero_y - PLAYFIELD_TOP_PMG_Y) & 7 == 0`) a komórka `blockable`
     leży bezpośrednio nad jego głową (`head_row - 1` nad kolumnami obrysu):
     wtedy `Góra+Lewo`/`Góra+Prawo` zamienia się w zwykły chód, a `FIRE` na
     drabinie jest ignorowane (bez dźwięku, cooldownu i strzału). Gdy Koval

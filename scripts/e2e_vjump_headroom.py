@@ -1,10 +1,12 @@
 """E2E verification of vertical jump headroom gating in AltirraSDL --bridge.
 
 Verifies:
-  1. Ceiling with enough height (4 free rows above head): fresh UP launches full 27-scanline jump.
-  2. Ceiling too low (3 free rows and 0 free rows): fresh UP has no effect
+  1. Ceiling with 3 free rows above head (48-scanline floor-to-ceiling corridor):
+     fresh UP launches vertical jump, bumps head flush under ceiling (24 scanlines),
+     and lands cleanly without damage.
+  2. Ceiling too low (2 free rows and 0 free rows): fresh UP has no effect
      (state STANDING, Y unchanged, SFX_JUMP_IDX == 0, HERO_JUMP_COOLDOWN == 0).
-  3. UP+RIGHT under the low ceiling still jumps normally (diagonal untouched).
+  3. UP+RIGHT under the low ceiling (2 free rows) still jumps normally (diagonal untouched).
 
 Usage: .venv/Scripts/python.exe scripts/e2e_vjump_headroom.py
 """
@@ -101,7 +103,7 @@ def main() -> int:
     bp_pc = lab["SFX_UPDATE.@IDLE"]
     cd_frames = lab["HERO_JUMP_COOLDOWN_FRAMES"]
     headroom_rows = lab["HERO_VJUMP_HEADROOM_ROWS"]
-    assert headroom_rows == (lab["HERO_JUMP_HEIGHT"] + 7) // 8 == 4
+    assert headroom_rows == lab["HERO_JUMP_HEIGHT"] // 8 == 3
 
     floor_row = 18
     head_row = floor_row - 3  # 15
@@ -125,8 +127,9 @@ def main() -> int:
             a.bp_set(bp_pc)
             _step_frame(a, bp_pc)
 
-            # (a) Ceiling at enough height: 4 free rows above head (ceil_row = 10) -> fresh UP allowed
-            floor_y = _setup_floor_and_ceiling(a, lab, floor_row=floor_row, ceil_row=head_row - 1 - headroom_rows)
+            # (a) Ceiling at 3 free rows above head (row 11, 48-scanline corridor) -> fresh UP allowed (ceiling bump)
+            ceil_3 = head_row - 1 - headroom_rows  # 11
+            floor_y = _setup_floor_and_ceiling(a, lab, floor_row=floor_row, ceil_row=ceil_3)
             a.joy(0, "centre")
             _step_frame(a, bp_pc)
             a.joy(0, "up")
@@ -143,11 +146,12 @@ def main() -> int:
                 if a.peek(lab["ZP_HERO_STATE"], 1)[0] == lab["HERO_STATE_STANDING"]:
                     break
             assert a.peek(lab["ZP_HERO_STATE"], 1)[0] == lab["HERO_STATE_STANDING"]
-            assert min_y == floor_y - lab["HERO_JUMP_HEIGHT"]
-            print(f"  [PASS] Ceiling at 4 free rows (row 10): fresh UP jumped full {lab['HERO_JUMP_HEIGHT']} scanlines")
+            assert a.peek(lab["ZP_HERO_Y"], 1)[0] == floor_y
+            assert min_y == floor_y - headroom_rows * 8
+            print(f"  [PASS] Ceiling at 3 free rows (row {ceil_3}): fresh UP jumped & bumped flush at {headroom_rows * 8} scanlines")
 
-            # (b) Ceiling too low: 3 free rows (row 11) and 0 free rows (row 14) -> fresh UP has NO effect
-            for free_rows in (3, 0):
+            # (b) Ceiling too low: 2 free rows (row 12) and 0 free rows (row 14) -> fresh UP has NO effect
+            for free_rows in (2, 0):
                 ceil_row = head_row - 1 - free_rows
                 floor_y = _setup_floor_and_ceiling(a, lab, floor_row=floor_row, ceil_row=ceil_row)
                 a.joy(0, "centre")
@@ -163,8 +167,8 @@ def main() -> int:
                 _step_frame(a, bp_pc)
                 print(f"  [PASS] Ceiling at {free_rows} free rows (row {ceil_row}): fresh UP denied (state=STANDING, sfx=0, cd=0)")
 
-            # (c) UP+RIGHT under the low ceiling (row 11, 3 free rows) STILL jumps
-            floor_y = _setup_floor_and_ceiling(a, lab, floor_row=floor_row, ceil_row=head_row - 1 - 3)
+            # (c) UP+RIGHT under the low ceiling (row 12, 2 free rows) STILL jumps
+            floor_y = _setup_floor_and_ceiling(a, lab, floor_row=floor_row, ceil_row=head_row - 1 - 2)
             a.joy(0, "centre")
             _step_frame(a, bp_pc)
             a.joy(0, "upright")
@@ -173,7 +177,7 @@ def main() -> int:
             assert a.peek(lab["ZP_HERO_Y"], 1)[0] < floor_y
             assert a.peek(lab["HERO_JUMP_COOLDOWN"], 1)[0] == cd_frames
             a.joy(0, "centre")
-            print("  [PASS] UP+RIGHT under low ceiling (row 11): diagonal jump still launches")
+            print("  [PASS] UP+RIGHT under low ceiling (row 12): diagonal jump still launches")
 
         print("E2E VJUMP HEADROOM: ALL CHECKS PASSED")
         return 0

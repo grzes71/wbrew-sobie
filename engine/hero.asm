@@ -90,7 +90,7 @@ hero_jump_steps
 HERO_JUMP_STEP_COUNT    = * - hero_jump_steps
 HERO_JUMP_MAX_STEP      = 4
 HERO_JUMP_HEIGHT        = 27
-HERO_VJUMP_HEADROOM_ROWS = (HERO_JUMP_HEIGHT + 7) / 8 ; 4 rows above head for 27-scanline vertical arc
+HERO_VJUMP_HEADROOM_ROWS = HERO_JUMP_HEIGHT / 8       ; 3 rows above head (24 px; allows <8-scanline ceiling bump on 27-px arc)
 
 ; --- Joystick 0 Command Lookup Table (16 entries indexed by zp_joy_curr & $0F, active-low %RLDU) ---
 hero_joy_cmd_tbl
@@ -192,8 +192,8 @@ HERO_STEP_SND_TBL_LEN   = * - hero_step_snd_tbl
     .if (HERO_VJUMP_HEADROOM_ROWS < 1) || (HERO_VJUMP_HEADROOM_ROWS > ROOM_HEIGHT)
         .error 'HERO_VJUMP_HEADROOM_ROWS must be in 1..ROOM_HEIGHT'
     .endif
-    .if (HERO_VJUMP_HEADROOM_ROWS * 8) < HERO_JUMP_HEIGHT
-        .error 'HERO_VJUMP_HEADROOM_ROWS * 8 must cover HERO_JUMP_HEIGHT'
+    .if (HERO_VJUMP_HEADROOM_ROWS * 8 + 7) < HERO_JUMP_HEIGHT
+        .error 'HERO_VJUMP_HEADROOM_ROWS * 8 must be within 7 scanlines of HERO_JUMP_HEIGHT'
     .endif
 
 ; ------------------------------------------------------------------------------

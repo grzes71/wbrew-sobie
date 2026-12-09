@@ -2,7 +2,7 @@
 
 Covers:
 1. Boundary clearances: 0..N-1 free rows above head denied; N and N+1 free rows allowed
-   (N = HERO_VJUMP_HEADROOM_ROWS = (HERO_JUMP_HEIGHT + 7) // 8).
+   (N = HERO_VJUMP_HEADROOM_ROWS = HERO_JUMP_HEIGHT // 8, allowing <8-scanline ceiling bump).
 2. Denied vertical jump: no state/Y/jump_dir/cooldown/sfx_jump_idx change, 0 PMG writes,
    0 POKEY writes (idle fast path).
 3. Partial footprint overlap (2-col aligned & 3-col mid-cell): leftmost or rightmost
@@ -52,9 +52,9 @@ from test_hero_move import (
 
 @pytest.mark.parametrize("free_rows", [0, 1, 2, 3, 4, 5])
 def test_vjump_headroom_boundary_and_model_parity(free_rows: int) -> None:
-    """Clearance < HERO_VJUMP_HEADROOM_ROWS denies vertical jump; >= allows full arc."""
+    """Clearance < HERO_VJUMP_HEADROOM_ROWS denies vertical jump; >= allows jump (with ceiling bump if < HERO_JUMP_HEIGHT)."""
     mpu, mem, labels = _fresh_emu()
-    headroom_rows = (labels["HERO_JUMP_HEIGHT"] + 7) // 8
+    headroom_rows = labels["HERO_JUMP_HEIGHT"] // 8
     assert labels["HERO_VJUMP_HEADROOM_ROWS"] == headroom_rows
 
     floor_row = 18
@@ -99,7 +99,7 @@ def test_vjump_headroom_boundary_and_model_parity(free_rows: int) -> None:
         assert model.y < start_y
         assert model.jump_cooldown == labels["HERO_JUMP_COOLDOWN_FRAMES"]
         assert om[labels["SFX_JUMP_IDX"]] == 1
-        # Full arc completes cleanly without hitting the ceiling
+        # Jump completes cleanly (clamping flush under ceiling if free_rows*8 < HERO_JUMP_HEIGHT)
         min_y = model.y
         for _ in range(80):
             _step_and_check(mpu, om, labels, model, JOY_CENTRE)
@@ -107,7 +107,78 @@ def test_vjump_headroom_boundary_and_model_parity(free_rows: int) -> None:
             if model.state == labels["HERO_STATE_STANDING"]:
                 break
         assert model.state == labels["HERO_STATE_STANDING"]
-        assert min_y == start_y - labels["HERO_JUMP_HEIGHT"]
+        assert min_y == start_y - min(labels["HERO_JUMP_HEIGHT"], free_rows * 8)
+
+
+def test_vjump_48_scanline_corridor_3_free_rows_allowed_and_2_denied() -> None:
+    """Regression: 48-scanline passage (3 free rows above 24-px hero) allows vertical jump with flush ceiling bump; 2 free rows denied."""
+    floor_row = 18
+    head_row = floor_row - 3  # 15 (body rows 15..17 = 24 scanlines)
+
+    # Case A: 3 free rows above head (rows 12..14; ceiling at row 11 -> 6 rows = 48 scanlines floor-to-ceiling)
+    ceil_row_3 = head_row - 1 - 3  # 11
+    assert (floor_row - ceil_row_3 - 1) * 8 == 48
+    mpu, mem, labels = _fresh_emu()
+    grid_3 = _build_block_grid(floors=[(floor_row, 0, 39), (ceil_row_3, 0, 39)])
+    _init_hero_on_grid(mpu, mem, labels, grid_3, start_x_cell=12, start_y_cell=floor_row - 1)
+    model = HeroModel.from_emu(mem, labels, grid_3, start_x_cell=12, start_y_cell=floor_row - 1)
+    mem[labels["HERO_ENERGY"]] = labels["HERO_ENERGY_MAX"]
+
+    start_y = model.y
+    expected_ceil_snap_y = (ceil_row_3 + 1) * 8 + labels["PLAYFIELD_TOP_PMG_Y"]
+    assert expected_ceil_snap_y == start_y - 24
+
+    _step_and_check(mpu, mem, labels, model, JOY_UP)
+    assert model.state == labels["HERO_STATE_JUMPING"]
+    assert model.jump_cooldown == labels["HERO_JUMP_COOLDOWN_FRAMES"]
+
+    seen_falling = False
+    min_y = model.y
+    for _ in range(80):
+        _step_and_check(mpu, mem, labels, model, JOY_CENTRE)
+        min_y = min(min_y, model.y)
+        if model.state == labels["HERO_STATE_FALLING"]:
+            seen_falling = True
+        if model.state == labels["HERO_STATE_STANDING"]:
+            break
+
+    assert seen_falling, "Hero must enter FALLING after bumping head on ceiling"
+    assert min_y == expected_ceil_snap_y, f"Head must stop flush under ceiling ({expected_ceil_snap_y}), got {min_y}"
+    assert model.state == labels["HERO_STATE_STANDING"]
+    assert model.y == start_y
+    assert mem[labels["HERO_ENERGY"]] == labels["HERO_ENERGY_MAX"]
+
+    # Case B: 2 free rows above head (rows 13..14; ceiling at row 12) -> denied with 0 PMG/POKEY writes and no cooldown
+    ceil_row_2 = head_row - 1 - 2  # 12
+    mpu2, mem2, labels2 = _fresh_emu()
+    grid_2 = _build_block_grid(floors=[(floor_row, 0, 39), (ceil_row_2, 0, 39)])
+    om2 = ObservableMemory(subject=mem2)
+    mpu2.memory = om2
+    _init_hero_on_grid(mpu2, om2, labels2, grid_2, start_x_cell=12, start_y_cell=floor_row - 1)
+    model2 = HeroModel.from_emu(om2, labels2, grid_2, start_x_cell=12, start_y_cell=floor_row - 1)
+
+    pmg_writes: list[int] = []
+    pokey_writes: list[int] = []
+    pmg_p0 = labels2["PMG_P0"]
+    pmg_p1 = labels2["PMG_P1"]
+    om2.subscribe_to_write(
+        list(range(pmg_p0, pmg_p0 + 256))
+        + list(range(pmg_p1, pmg_p1 + 256))
+        + [labels2["HPOSP0"], labels2["HPOSP1"]],
+        lambda addr, _val: pmg_writes.append(addr),
+    )
+    om2.subscribe_to_write(
+        [labels2["AUDF1"], labels2["AUDC1"], labels2["SFX_JUMP_IDX"]],
+        lambda addr, _val: pokey_writes.append(addr),
+    )
+
+    _step_and_check(mpu2, om2, labels2, model2, JOY_UP)
+    assert model2.state == labels2["HERO_STATE_STANDING"]
+    assert model2.y == start_y
+    assert model2.jump_cooldown == 0
+    assert om2[labels2["SFX_JUMP_IDX"]] == 0
+    assert pmg_writes == []
+    assert pokey_writes == []
 
 
 # ---------------------------------------------------------------------------
@@ -226,10 +297,10 @@ def test_vjump_near_top_of_screen_allowed_when_clear_and_denied_if_row0_blocked(
 
 @pytest.mark.parametrize("diag_joy", [JOY_UP_RIGHT, JOY_UP_LEFT])
 def test_diagonal_jump_under_low_ceiling_still_launches(diag_joy: int) -> None:
-    """UP+RIGHT / UP+LEFT with >=1 free row above head are NOT gated by 4-row vertical headroom."""
+    """UP+RIGHT / UP+LEFT with >=1 free row above head are NOT gated by 3-row vertical headroom."""
     mpu, mem, labels = _fresh_emu()
     floor_row = 18
-    ceil_row = 13  # 1 free row above head_row 15 (blocks 4-row vjump, allows partial-rise diagonal)
+    ceil_row = 13  # 1 free row above head_row 15 (blocks 3-row vjump, allows partial-rise diagonal)
     grid = _build_block_grid(floors=[(floor_row, 0, 39), (ceil_row, 0, 39)])
     _init_hero_on_grid(mpu, mem, labels, grid, start_x_cell=18, start_y_cell=floor_row - 1)
     model = HeroModel.from_emu(mem, labels, grid, start_x_cell=18, start_y_cell=floor_row - 1)
@@ -240,10 +311,10 @@ def test_diagonal_jump_under_low_ceiling_still_launches(diag_joy: int) -> None:
 
 
 def test_ladder_fire_jump_under_low_ceiling_still_launches() -> None:
-    """FIRE jump from a ladder with >=1 free row above head is NOT gated by 4-row vertical headroom."""
+    """FIRE jump from a ladder with >=1 free row above head is NOT gated by 3-row vertical headroom."""
     mpu, mem, labels = _fresh_emu()
     floor_row = 18
-    ceil_row = 13  # 1 free row above head_row 15 (blocks 4-row vjump, allows partial-rise ladder jump)
+    ceil_row = 13  # 1 free row above head_row 15 (blocks 3-row vjump, allows partial-rise ladder jump)
     bgrid = _build_block_grid(floors=[(floor_row, 0, 39), (ceil_row, 0, 39)])
     lgrid = _build_block_grid(cells=[(c, r) for r in range(15, 19) for c in (18, 19)])
     _init_ladder_hero(mpu, mem, labels, bgrid, lgrid, start_x_cell=18, start_y_cell=floor_row - 1)
@@ -297,9 +368,9 @@ def test_vjump_headroom_no_buffering_and_cooldown_untouched() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bad_expr", ["0", "3", "25"])
+@pytest.mark.parametrize("bad_expr", ["0", "2", "25"])
 def test_vjump_headroom_constant_guard_rejects_invalid_values(tmp_path: Path, bad_expr: str) -> None:
-    """MADS assembly guards reject HERO_VJUMP_HEADROOM_ROWS < 1, > ROOM_HEIGHT, or *8 < HERO_JUMP_HEIGHT."""
+    """MADS assembly guards reject HERO_VJUMP_HEADROOM_ROWS < 1, > ROOM_HEIGHT, or *8+7 < HERO_JUMP_HEIGHT."""
     hero_src = (ROOT_DIR / "engine" / "hero.asm").read_text(encoding="utf-8")
     patched = re.sub(
         r"HERO_VJUMP_HEADROOM_ROWS\s*=\s*[^\r\n;]+",
