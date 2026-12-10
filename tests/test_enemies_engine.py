@@ -217,6 +217,11 @@ def _build_enemy_harness(
                 "    .else",
                 "ENEMY_STATE_CAP         = 1",
                 "    .endif",
+                "    .if ENEMY_DEAD_BITMAP_BYTES > 0",
+                "ENEMY_DEAD_BITMAP_CAP   = ENEMY_DEAD_BITMAP_BYTES",
+                "    .else",
+                "ENEMY_DEAD_BITMAP_CAP   = 1",
+                "    .endif",
                 "ENEMY_RAM_START         = RECT_REPAIR_RAM_END",
                 "room_dli_flags          = ENEMY_RAM_START",
                 "room_dli_en_area        = room_dli_flags + ROOM_HEIGHT",
@@ -250,7 +255,8 @@ def _build_enemy_harness(
                 "en_draw_top             = en_dirty + ENEMY_STATE_CAP",
                 "en_draw_len             = en_draw_top + ENEMY_STATE_CAP",
                 "en_alive                = en_draw_len + ENEMY_STATE_CAP",
-                "ENEMY_RAM_END           = en_alive + ENEMY_STATE_CAP",
+                "enemy_dead_bits         = en_alive + ENEMY_STATE_CAP",
+                "ENEMY_RAM_END           = enemy_dead_bits + ENEMY_DEAD_BITMAP_CAP",
                 "room_block_map          = $3700",
                 "room_ladder_map         = $3778",
                 "PMG_BASE                = $3800",
@@ -376,6 +382,7 @@ def _init_room_emu(xex: Path, lab: Path, room_id: int) -> tuple[MPU, bytearray, 
     # Install XITVBV ($E462) as RTI so game_vbi_deferred can be executed as an ISR
     raw_mem[0xE462] = 0x40  # RTI
     _run_sub(mpu, labels["ENEMIES_RESET_RNG"])
+    _run_sub(mpu, labels["ENEMIES_RESET_DEAD"])
     _run_sub(mpu, labels["ROOM_DRAW"], x=room_id)
     _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=room_id)
     _run_sub(mpu, labels["ENEMIES_INIT"], x=room_id)

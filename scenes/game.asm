@@ -117,6 +117,7 @@
     .endif
     .ifdef ENEMY_RAM_START
     jsr enemies_reset_rng       ; Install default POKEY RANDOM handler into en_rng_vec
+    jsr enemies_reset_dead      ; Clear persistent killed-enemies bitmap (new game)
     .endif
 
     ; 3. Render START_ROOM into SCREEN_VRAM ($3000), build Display List,

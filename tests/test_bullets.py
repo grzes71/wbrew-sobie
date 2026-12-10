@@ -302,6 +302,11 @@ def _build_bullet_harness(
                 "    .else",
                 "ENEMY_STATE_CAP         = 1",
                 "    .endif",
+                "    .if ENEMY_DEAD_BITMAP_BYTES > 0",
+                "ENEMY_DEAD_BITMAP_CAP   = ENEMY_DEAD_BITMAP_BYTES",
+                "    .else",
+                "ENEMY_DEAD_BITMAP_CAP   = 1",
+                "    .endif",
                 "ENEMY_RAM_START         = RECT_REPAIR_RAM_END",
                 "room_dli_flags          = ENEMY_RAM_START",
                 "room_dli_en_area        = room_dli_flags + ROOM_HEIGHT",
@@ -335,7 +340,8 @@ def _build_bullet_harness(
                 "en_draw_top             = en_dirty + ENEMY_STATE_CAP",
                 "en_draw_len             = en_draw_top + ENEMY_STATE_CAP",
                 "en_alive                = en_draw_len + ENEMY_STATE_CAP",
-                "ENEMY_RAM_END           = en_alive + ENEMY_STATE_CAP",
+                "enemy_dead_bits         = en_alive + ENEMY_STATE_CAP",
+                "ENEMY_RAM_END           = enemy_dead_bits + ENEMY_DEAD_BITMAP_CAP",
                 "BULLET_RAM_START        = ENEMY_RAM_END",
                 "BULLET_SLOT_CAP         = 2",
                 "bul_active              = BULLET_RAM_START",
@@ -441,6 +447,7 @@ def _init_open_room_harness(tmp_path: Path, placed: list[dict[str, Any]] | None 
     _run_sub(mpu, labels["ROOM_DRAW"], x=1)
     _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=1)
     _run_sub(mpu, labels["ENEMIES_RESET_RNG"])
+    _run_sub(mpu, labels["ENEMIES_RESET_DEAD"])
     _run_sub(mpu, labels["ENEMIES_INIT"], x=1)
     _run_sub(mpu, labels["BULLETS_RESET_FULL"])
     _run_sub(mpu, labels["STATUS_INIT"])
@@ -855,7 +862,18 @@ def test_enemy_hit_two_in_band_nearest_4c_nomatch_dead_inert_and_reset(tmp_path:
     assert all(mem[PMG_P2 + y] == 0 for y in range(band1_pmg_start, band1_pmg_end))
     assert all(mem[PMG_P3 + y] == 0 for y in range(band1_pmg_start, band1_pmg_end))
 
-    # --- F. Dead state resets to alive (1) on room re-entry (enemies_init) ---
+    # --- F. Dead state PERSISTS across room re-entry (enemies_init) ---
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=1)
+    assert [mem[en_alive + i] for i in range(3)] == [0, 0, 0]
+    assert mem[labels["EN_AREA_HPOS2"] + 0] == 0
+    assert mem[labels["EN_AREA_HPOS3"] + 0] == 0
+    assert mem[labels["EN_AREA_HPOS2"] + 1] == 0
+    assert mem[labels["EN_AREA_HPOS3"] + 1] == 0
+    assert all(mem[PMG_P2 + y] == 0 for y in range(256))
+    assert all(mem[PMG_P3 + y] == 0 for y in range(256))
+
+    # --- G. Dead state resets ONLY on new playthrough (enemies_reset_dead + enemies_init) ---
+    _run_sub(mpu, labels["ENEMIES_RESET_DEAD"])
     _run_sub(mpu, labels["ENEMIES_INIT"], x=1)
     assert [mem[en_alive + i] for i in range(3)] == [1, 1, 1]
     assert mem[labels["EN_AREA_HPOS2"] + 1] != 0
@@ -957,3 +975,199 @@ def test_compile_time_assert_rejects_speed_gt_width(tmp_path: Path) -> None:
     rooms = [{"id": 1, "name": "R1", "pos": [0, 0], "row_groups": ["g"], "placed": [], "enemy_areas": []}]
     with pytest.raises(RuntimeError, match="BULLET_SPEED_1"):
         _build_bullet_harness(tmp_path, rooms, bullets_asm_override=bad_src)
+
+
+# ---------------------------------------------------------------------------
+# 8. Persistent killed-enemies bitmap across room transitions & new game reset
+# ---------------------------------------------------------------------------
+
+
+def test_enemy_kill_persists_across_rooms_and_resets_on_new_game(tmp_path: Path) -> None:
+    """Killed enemies stay dead on room re-entry (incl. multi-byte bitmap >8 enemies) and revive on new game."""
+    rooms = [
+        {
+            "id": 1,
+            "name": "R1",
+            "pos": [0, 0],
+            "row_groups": ["g"],
+            "placed": [],
+            "enemy_areas": [
+                # Global indices 0 (P2), 1 (P3) in shared area 0
+                {
+                    "name": "R1_A0",
+                    "rows": [2, 4],
+                    "enemies": [
+                        {"sprite": 1, "x": 30, "y": 8, "strategy": "left-right", "speed": "medium", "colors": [0x28]},
+                        {"sprite": 1, "x": 90, "y": 8, "strategy": "right-left", "speed": "medium", "colors": [0x88]},
+                    ],
+                },
+                # Global index 2 (4-color P2+P3) in area 1
+                {
+                    "name": "R1_A1",
+                    "rows": [6, 8],
+                    "enemies": [
+                        {"sprite": 2, "x": 50, "y": 8, "colors": [0x34, 0xCA]},
+                    ],
+                },
+                # Global indices 3, 4, 5, 6, 7 to fill byte 0 of enemy_dead_bits
+                {
+                    "name": "R1_A2",
+                    "rows": [10, 12],
+                    "enemies": [
+                        {"sprite": 1, "x": 20, "y": 8, "colors": [0x28]},
+                        {"sprite": 1, "x": 100, "y": 8, "colors": [0x88]},
+                    ],
+                },
+                {
+                    "name": "R1_A3",
+                    "rows": [14, 16],
+                    "enemies": [
+                        {"sprite": 1, "x": 20, "y": 8, "colors": [0x28]},
+                        {"sprite": 1, "x": 100, "y": 8, "colors": [0x88]},
+                    ],
+                },
+                {
+                    "name": "R1_A4",
+                    "rows": [18, 20],
+                    "enemies": [
+                        {"sprite": 1, "x": 60, "y": 8, "colors": [0x28]},
+                    ],
+                },
+            ],
+        },
+        {
+            "id": 2,
+            "name": "R2",
+            "pos": [1, 0],
+            "row_groups": ["g"],
+            "placed": [],
+            "enemy_areas": [
+                # Global indices 8 (P2 -> byte 1 bit 0) and 9 (P3 -> byte 1 bit 1)
+                {
+                    "name": "R2_A0",
+                    "rows": [8, 10],
+                    "enemies": [
+                        {"sprite": 1, "x": 40, "y": 8, "colors": [0x28]},
+                        {"sprite": 1, "x": 100, "y": 8, "colors": [0x88]},
+                    ],
+                },
+            ],
+        },
+    ]
+    xex, lab = _build_bullet_harness(tmp_path, rooms)
+    mpu, mem, labels = _load_harness(xex, lab)
+    assert labels["ENEMY_COUNT"] == 10
+    assert labels["ENEMY_DEAD_BITMAP_BYTES"] == 2
+
+    en_alive = labels["EN_ALIVE"]
+    dead_bits = labels["ENEMY_DEAD_BITS"]
+    hpos2 = labels["EN_AREA_HPOS2"]
+    hpos3 = labels["EN_AREA_HPOS3"]
+
+    _run_sub(mpu, labels["ENEMIES_RESET_RNG"])
+    _run_sub(mpu, labels["ENEMIES_RESET_DEAD"])
+    assert mem[dead_bits] == 0 and mem[dead_bits + 1] == 0
+
+    # Enter room 1: kill local idx 0 (P2 in shared area 0) and local idx 2 (4c in area 1)
+    _run_sub(mpu, labels["ROOM_DRAW"], x=1)
+    _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=1)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=1)
+    assert [mem[en_alive + i] for i in range(8)] == [1] * 8
+    _run_sub(mpu, labels["ENEMY_KILL"], x=0)
+    _run_sub(mpu, labels["ENEMY_KILL"], x=2)
+    assert mem[dead_bits] == ((1 << 0) | (1 << 2))
+    assert mem[dead_bits + 1] == 0
+
+    # Leave room 1 -> enter room 2: both room 2 enemies start alive; kill global idx 9 (local idx 1, byte 1 bit 1)
+    _run_sub(mpu, labels["ROOM_DRAW"], x=2)
+    _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=2)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=2)
+    assert [mem[en_alive + i] for i in range(2)] == [1, 1]
+    _run_sub(mpu, labels["ENEMY_KILL"], x=1)
+    assert mem[dead_bits + 1] == (1 << 1)
+
+    # Re-enter room 1: idx 0 and idx 2 MUST stay dead; sibling idx 1 (P3 in area 0) stays alive & moves!
+    _run_sub(mpu, labels["ROOM_DRAW"], x=1)
+    _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=1)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=1)
+    assert [mem[en_alive + i] for i in range(8)] == [0, 1, 0, 1, 1, 1, 1, 1]
+    assert mem[hpos2 + 0] == 0, "Dead P2 enemy in shared area 0 must have HPOS2 == 0"
+    assert mem[hpos3 + 0] != 0, "Surviving P3 enemy in shared area 0 must remain visible"
+    assert mem[hpos2 + 1] == 0 and mem[hpos3 + 1] == 0, "Dead 4c enemy in area 1 must have HPOS2 == HPOS3 == 0"
+
+    band0_start = 16 + labels["PLAYFIELD_TOP_PMG_Y"]
+    band0_end = 40 + labels["PLAYFIELD_TOP_PMG_Y"]
+    band1_start = 48 + labels["PLAYFIELD_TOP_PMG_Y"]
+    band1_end = 72 + labels["PLAYFIELD_TOP_PMG_Y"]
+    assert all(mem[PMG_P2 + y] == 0 for y in range(band0_start, band0_end))
+    assert any(mem[PMG_P3 + y] != 0 for y in range(band0_start, band0_end))
+    assert all(mem[PMG_P2 + y] == 0 for y in range(band1_start, band1_end))
+    assert all(mem[PMG_P3 + y] == 0 for y in range(band1_start, band1_end))
+
+    # Surviving P3 enemy moves normally; dead P2 enemy does not
+    x1_before = mem[labels["EN_X"] + 1]
+    _run_sub(mpu, labels["ENEMIES_UPDATE"])
+    assert mem[labels["EN_X"] + 1] != x1_before
+    assert mem[hpos2 + 0] == 0
+
+    # Re-enter room 2: global idx 9 (local idx 1) stays dead, global idx 8 (local idx 0) stays alive
+    _run_sub(mpu, labels["ROOM_DRAW"], x=2)
+    _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=2)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=2)
+    assert [mem[en_alive + i] for i in range(2)] == [1, 0]
+    assert mem[hpos2 + 0] != 0 and mem[hpos3 + 0] == 0
+
+    # New playthrough (ENEMIES_RESET_DEAD): all enemies in both rooms revive!
+    _run_sub(mpu, labels["ENEMIES_RESET_DEAD"])
+    assert mem[dead_bits] == 0 and mem[dead_bits + 1] == 0
+    _run_sub(mpu, labels["ROOM_DRAW"], x=1)
+    _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=1)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=1)
+    assert [mem[en_alive + i] for i in range(8)] == [1] * 8
+    assert mem[hpos2 + 0] != 0 and mem[hpos3 + 0] != 0
+    assert mem[hpos2 + 1] != 0 and mem[hpos3 + 1] != 0
+    _run_sub(mpu, labels["ROOM_DRAW"], x=2)
+    _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=2)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=2)
+    assert [mem[en_alive + i] for i in range(2)] == [1, 1]
+    assert mem[hpos2 + 0] != 0 and mem[hpos3 + 0] != 0
+
+
+def test_real_xex_enemy_death_persists_until_next_game_enter() -> None:
+    """On real funky_koval.xex, killing an enemy persists across room re-entry and resets on next game_enter."""
+    mpu, mem, labels = _fresh_real_emu()
+    _run_sub(mpu, labels["GAME_ENTER"])
+
+    # Dynamically locate the first room with >= 1 enemy (asset-agnostic)
+    room_max = labels["ROOM_MAX_ID"]
+    cnt_base = labels["ROOM_ENEMY_COUNT"]
+    target_room = None
+    target_count = 0
+    for rid in range(1, room_max + 1):
+        c = mem[cnt_base + rid]
+        if c > 0:
+            target_room = rid
+            target_count = c
+            break
+    if target_room is None:
+        pytest.skip("No rooms with enemies in current rooms.yaml")
+
+    _run_sub(mpu, labels["ROOM_DRAW"], x=target_room)
+    _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=target_room)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=target_room)
+    assert mem[labels["EN_ALIVE"] + 0] == 1
+
+    # Kill enemy 0 in target_room, then re-enter target_room -> must stay dead
+    _run_sub(mpu, labels["ENEMY_KILL"], x=0)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=target_room)
+    assert mem[labels["EN_ALIVE"] + 0] == 0
+    for i in range(1, target_count):
+        assert mem[labels["EN_ALIVE"] + i] == 1
+
+    # End game and start a new playthrough (game_enter) -> enemy_dead_bits cleared, enemy revives
+    _run_sub(mpu, labels["GAME_LEAVE"], a=labels["STATE_GAME_OVER_FAILURE"])
+    _run_sub(mpu, labels["GAME_ENTER"])
+    _run_sub(mpu, labels["ROOM_DRAW"], x=target_room)
+    _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=target_room)
+    _run_sub(mpu, labels["ENEMIES_INIT"], x=target_room)
+    assert [mem[labels["EN_ALIVE"] + i] for i in range(target_count)] == [1] * target_count

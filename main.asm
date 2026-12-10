@@ -163,6 +163,11 @@ ENEMY_STATE_CAP         = MAX_ROOM_ENEMIES
     .else
 ENEMY_STATE_CAP         = 1
     .endif
+    .if ENEMY_DEAD_BITMAP_BYTES > 0
+ENEMY_DEAD_BITMAP_CAP   = ENEMY_DEAD_BITMAP_BYTES
+    .else
+ENEMY_DEAD_BITMAP_CAP   = 1
+    .endif
 
 ENEMY_RAM_START         = RECT_REPAIR_RAM_END
 room_dli_flags          = ENEMY_RAM_START                         ; 24 B: DLI_MODE_* per DLI transition
@@ -196,8 +201,9 @@ en_anim_timer           = en_anim_frame + ENEMY_STATE_CAP         ; ENEMY_STATE_
 en_dirty                = en_anim_timer + ENEMY_STATE_CAP         ; ENEMY_STATE_CAP B: non-zero when VBI PMG redraw needed
 en_draw_top             = en_dirty + ENEMY_STATE_CAP              ; ENEMY_STATE_CAP B: last drawn clipped PMG Y top
 en_draw_len             = en_draw_top + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: last drawn clipped PMG line count
-en_alive                = en_draw_len + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: 1=alive, 0=dead (reset on room entry)
-ENEMY_RAM_END           = en_alive + ENEMY_STATE_CAP
+en_alive                = en_draw_len + ENEMY_STATE_CAP           ; ENEMY_STATE_CAP B: 1=alive, 0=dead (initialized from enemy_dead_bits)
+enemy_dead_bits         = en_alive + ENEMY_STATE_CAP              ; ENEMY_DEAD_BITMAP_CAP B: persistent killed-enemies bitmap (cleared in game_enter only)
+ENEMY_RAM_END           = enemy_dead_bits + ENEMY_DEAD_BITMAP_CAP
 
 ; --- Hero Bullets Runtime State SoA (ENEMY_RAM_END+, below room_block_map=$3700) ---
 BULLET_RAM_START        = ENEMY_RAM_END

@@ -271,7 +271,7 @@ objects:
 - {id: 18, name: brick_small, group: castle, tags: [], non-blockable: false, pickable: false, colpf3: true, animation_speed: 0, frames: [{x: 1, y: 6, w: 1, h: 2}]}
 - {id: 19, name: brick_small_2, group: castle, tags: [], non-blockable: false, pickable: false, colpf3: true, animation_speed: 0, frames: [{x: 1, y: 6, w: 2, h: 1}]}
 - {id: 20, name: brick_wall, group: castle, tags: [], non-blockable: false, pickable: false, colpf3: true, animation_speed: 0, frames: [{x: 8, y: 9, w: 3, h: 2}]}
-- {id: 22, name: chain, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: true, animation_speed: 5, frames: [{x: 3, y: 13, w: 1, h: 1}, {x: 4, y: 13, w: 1, h: 1}, {x: 5, y: 13, w: 1, h: 1}, {x: 6, y: 13, w: 1, h: 1, duration: 100}], groups: [{first: 0, last: 2, repeat: 100}]}
+- {id: 22, name: chain, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: true, animation_speed: 5, frames: [{x: 3, y: 13, w: 1, h: 1}, {x: 4, y: 13, w: 1, h: 1}, {x: 5, y: 13, w: 1, h: 1}, {x: 6, y: 13, w: 1, h: 1, duration: 100}], groups: [{first: 0, last: 2, repeat: 25}]}
 - {id: 23, name: obj_23, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: true, animation_speed: 5, frames: [{x: 7, y: 13, w: 1, h: 1}, {x: 8, y: 13, w: 1, h: 1}, {x: 11, y: 8, w: 1, h: 1, duration: 200}], groups: [{first: 0, last: 1, repeat: 20}]}
 - {id: 24, name: bricks2, group: castle, tags: [], non-blockable: false, pickable: false, colpf3: true, animation_speed: 0, frames: [{x: 2, y: 6, w: 2, h: 2}]}
 - {id: 26, name: background, group: castle, tags: [], non-blockable: true, pickable: false, colpf3: false, animation_speed: 0, frames: [{x: 20, y: 10, w: 2, h: 1}]}

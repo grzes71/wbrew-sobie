@@ -63,6 +63,89 @@ enemy_strat_dir1
     .if ENEMY_VBI_LINE_BUDGET < 1
         .error 'ENEMY_VBI_LINE_BUDGET must be >= 1'
     .endif
+    .ifndef ENEMY_DEAD_BITMAP_CAP
+        .ifdef ENEMY_DEAD_BITMAP_BYTES
+            .if ENEMY_DEAD_BITMAP_BYTES > 0
+ENEMY_DEAD_BITMAP_CAP   = ENEMY_DEAD_BITMAP_BYTES
+            .else
+ENEMY_DEAD_BITMAP_CAP   = 1
+            .endif
+        .else
+ENEMY_DEAD_BITMAP_CAP   = 1
+        .endif
+    .endif
+    .if (ENEMY_DEAD_BITMAP_CAP < 1) || (ENEMY_DEAD_BITMAP_CAP > 32)
+        .error 'ENEMY_DEAD_BITMAP_CAP must be in 1..32 (max 255 enemies)'
+    .endif
+
+; --- Persistent Dead-Enemy Bitmap Bit Masks (LSB-first: bit 0 = global idx 0) ---
+enemy_bit_mask
+    dta $01, $02, $04, $08, $10, $20, $40, $80
+
+; ------------------------------------------------------------------------------
+; enemies_reset_dead — Clears persistent killed-enemies bitmap.
+;                      Called ONLY on new game start (game_enter), NEVER on
+;                      room transitions or teleports.
+; Clobbers: A, X
+; ------------------------------------------------------------------------------
+.proc enemies_reset_dead
+    lda #0                      ; 2  (2)
+    ldx #(ENEMY_DEAD_BITMAP_CAP - 1) ; 2 (4)
+@clr_loop
+    sta enemy_dead_bits,x       ; 5  (9)
+    dex                         ; 2  (11)
+    bpl @clr_loop               ; 2/3(14)
+    rts                         ; 6
+.endp
+
+; ------------------------------------------------------------------------------
+; enemy_is_dead — Tests whether global enemy X is marked killed this playthrough
+; Input:  X = global enemy index (0..ENEMY_COUNT-1)
+; Output: C = 1 if dead, C = 0 if alive
+; Preserves: X | Clobbers: A, Y
+; ------------------------------------------------------------------------------
+.proc enemy_is_dead
+    txa                         ; 2  (2)
+    and #$07                    ; 2  (4)
+    tay                         ; 2  (6)
+    lda enemy_bit_mask,y        ; 4  (10)
+    pha                         ; 3  (13)
+    txa                         ; 2  (15)
+    lsr                         ; 2  (17)
+    lsr                         ; 2  (19)
+    lsr                         ; 2  (21)
+    tay                         ; 2  (23) Y = byte index (X >> 3)
+    pla                         ; 4  (27) A = bit mask
+    and enemy_dead_bits,y       ; 4  (31)
+    beq @alive                  ; 2/3(34)
+    sec                         ; 2  (35) C = 1 (dead)
+    rts                         ; 6  (41)
+@alive
+    clc                         ; 2  (36) C = 0 (alive)
+    rts                         ; 6  (42)
+.endp
+
+; ------------------------------------------------------------------------------
+; enemy_mark_dead — Marks global enemy X permanently dead for this playthrough
+; Input:  X = global enemy index (0..ENEMY_COUNT-1)
+; Preserves: X | Clobbers: A, Y
+; ------------------------------------------------------------------------------
+.proc enemy_mark_dead
+    txa                         ; 2  (2)
+    and #$07                    ; 2  (4)
+    tay                         ; 2  (6)
+    lda enemy_bit_mask,y        ; 4  (10)
+    pha                         ; 3  (13)
+    txa                         ; 2  (15)
+    lsr                         ; 2  (17)
+    lsr                         ; 2  (19)
+    lsr                         ; 2  (21)
+    tay                         ; 2  (23) Y = byte index (X >> 3)
+    pla                         ; 4  (27) A = bit mask
+    ora enemy_dead_bits,y       ; 4  (31)
+    sta enemy_dead_bits,y       ; 5  (36)
+    rts                         ; 6  (42)
+.endp
 
 ; ------------------------------------------------------------------------------
 ; en_rng_pokey — Default RNG backend reading POKEY RANDOM ($D20A)
@@ -484,7 +567,8 @@ enemy_strat_dir1
     tax                         ; X = room_id
 
     .if ENEMY_COUNT > 0
-    ; HOOK: enemy persistence across rooms (currently all state resets on room entry)
+    ; Persistent death: killed enemies stay dead across room re-entry via enemy_dead_bits
+    ; (cleared only on new playthrough in game_enter -> enemies_reset_dead).
     lda room_enemy_area_count,x
     sta en_area_count
     beq @no_areas
@@ -514,6 +598,22 @@ enemy_strat_dir1
     sta zp_en_idx               ; Local enemy index 0..en_room_count-1
 
 @init_loop
+    ldx zp_en_gidx
+    jsr enemy_is_dead           ; C = 1 if enemy was killed earlier in this playthrough
+    bcc @init_alive
+
+    ; Dead enemy: keep en_alive=0 and leave area HPOSP2/3 & PMG_P2/3 untouched (0)
+    ldx zp_en_idx
+    lda zp_en_gidx
+    sta en_gidx,x
+    lda #0
+    sta en_alive,x
+    sta en_dirty,x
+    sta en_draw_top,x
+    sta en_draw_len,x
+    jmp @init_next
+
+@init_alive
     ldx zp_en_idx
     ldy zp_en_gidx
     tya
@@ -594,8 +694,7 @@ enemy_strat_dir1
 @max_y_ok
     sta en_max_y,x
 
-    ; Reset movement, pause, animation, alive flag, and draw tracking
-    ; NOTE: en_alive resets to 1 on every room entry (same as position/phase/pause)
+    ; Reset movement, pause, animation, alive flag, and draw tracking for surviving enemy
     lda #1
     sta en_alive,x
     lda #0
@@ -624,6 +723,7 @@ enemy_strat_dir1
     sta zp_en_vbi_idx
     jsr _en_blit_one
 
+@init_next
     inc zp_en_gidx
     inc zp_en_idx
     lda zp_en_idx
@@ -1149,18 +1249,27 @@ enemy_strat_dir1
 .endp
 
 ; ------------------------------------------------------------------------------
-; enemy_kill — Marks local enemy X dead, hides its area HPOSP2/3 slot(s)
+; enemy_kill — Marks local enemy X dead, persists killed bit in enemy_dead_bits
+;              for the rest of this playthrough, hides its area HPOSP2/3 slot(s)
 ;              immediately, and schedules VBI erasure of its PMG_P2/P3 strip.
 ;              For 4-color enemies (ENEMY_PLAYER_P2P3), clears BOTH P2 and P3.
-;              Dead state resets to alive (1) on room entry in enemies_init.
+;              Dead state persists across room re-entry and resets only on a
+;              new playthrough (game_enter -> enemies_reset_dead).
 ; Input:  X = local enemy index (0..en_room_count-1)
 ; Clobbers: A, Y | Preserves: X
 ; ------------------------------------------------------------------------------
 .proc enemy_kill
     .if ENEMY_COUNT > 0
     lda #0                      ; 2  (2)
-    sta en_alive,x              ; 5  (7)  Mark enemy dead
-    ldy en_larea,x              ; 4  (11) Y = local area index
+    sta en_alive,x              ; 5  (7)  Mark enemy dead in current room
+    txa                         ; 2  (9)  Preserve local enemy index across bitmap update
+    pha                         ; 3  (12)
+    lda en_gidx,x               ; 4  (16) Global enemy index (0..ENEMY_COUNT-1)
+    tax                         ; 2  (18)
+    jsr enemy_mark_dead         ; 6+      Persist killed bit in enemy_dead_bits
+    pla                         ; 4
+    tax                         ; 2       Restore X = local enemy index
+    ldy en_larea,x              ; 4       Y = local area index
     lda en_slot,x               ; 4  (15) 0=P2, 1=P3, 2=P2+P3 (4c)
     beq @clr_p2                 ; 2/3(17/18)
     cmp #ENEMY_PLAYER_P3        ; 2  (19)

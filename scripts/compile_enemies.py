@@ -727,6 +727,7 @@ def compile_enemies(
 
 def emit_enemy_defs(data: CompiledEnemyData) -> list[str]:
     """Emit enemy equates for gen/rooms_defs.asm (0 emitted bytes)."""
+    dead_bitmap_bytes = (len(data.enemies) + 7) // 8
     lines: list[str] = [
         "; --- Enemy Counts, Strategy IDs & Speed IDs ---",
         f"ENEMY_SPRITE_WIDTH_CC   = {ENEMY_SPRITE_WIDTH_CC}",
@@ -735,6 +736,7 @@ def emit_enemy_defs(data: CompiledEnemyData) -> list[str]:
         f"ENEMY_SPRITE_FRAME_COUNT = {data.total_frames}",
         f"ENEMY_AREA_COUNT        = {len(data.areas)}",
         f"ENEMY_COUNT             = {len(data.enemies)}",
+        f"ENEMY_DEAD_BITMAP_BYTES = {dead_bitmap_bytes}",
         f"MAX_ROOM_ENEMY_AREAS    = {data.max_room_areas}",
         f"MAX_ROOM_ENEMIES        = {data.max_room_enemies}",
         f"ENEMY_MODE_2C           = {ENEMY_MODE_2C}",

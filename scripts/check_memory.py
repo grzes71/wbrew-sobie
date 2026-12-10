@@ -160,6 +160,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"({esize} byte(s), MAX_ROOM_ENEMIES={labels.get('MAX_ROOM_ENEMIES', 0)}, "
                 f"MAX_ROOM_ENEMY_AREAS={labels.get('MAX_ROOM_ENEMY_AREAS', 0)})"
             )
+        if "ENEMY_DEAD_BITS" in labels and "ENEMY_DEAD_BITMAP_CAP" in labels:
+            dbase = labels["ENEMY_DEAD_BITS"]
+            dcap = labels["ENEMY_DEAD_BITMAP_CAP"]
+            dused = labels.get("ENEMY_DEAD_BITMAP_BYTES", dcap)
+            dcount = labels.get("ENEMY_COUNT", 0)
+            dend = dbase + max(1, dcap) - 1
+            print(
+                f"  Dead enemies bitmap (fixed RAM): ${dbase:04X}..${dend:04X} "
+                f"({dused} byte(s) used / {dcap} byte(s) reserved for {dcount} enemy/enemies)"
+            )
         if "BULLET_RAM_START" in labels and "BULLET_RAM_END" in labels:
             bbase = labels["BULLET_RAM_START"]
             bend = labels["BULLET_RAM_END"] - 1
