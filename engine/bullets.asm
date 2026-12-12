@@ -4,9 +4,12 @@
 ;
 ; Hardware notes:
 ;   - Hero uses Players P0+P1, Enemies use Players P2+P3.
-;   - Bullets use GTIA Missiles M0 (slot 0, COLPM0) and M1 (slot 1, COLPM1).
-;   - GAME_PRIOR ($21) keeps bit 4 CLEAR (5th-player mode OFF), so M0/M1 use
-;     COLPM0/COLPM1 (hero colors) and NEVER trigger COLPF3 playfield hazards.
+;   - Bullets use GTIA Missiles M0 (slot 0) and M1 (slot 1).
+;   - GAME_PRIOR ($21) keeps bit 4 CLEAR globally (5th-player mode OFF), so
+;     hero/enemies/playfield are untouched; on each active bullet's 2 scanlines
+;     (scanlines 0..1 of its cell row), room_dli_handler briefly enables 5th
+;     player (PRIOR = GAME_PRIOR | $10) with COLPF3 = BULLET_COLOR (red), then
+;     restores GAME_PRIOR and the row's normal style_colpf3 on scanline 2.
 ;   - PMG_MISSILES ($3B00..$3BFF): 1 byte per scanline, bits:
 ;       M0 = bits 1..0 ($03), M1 = bits 3..2 ($0C),
 ;       M2 = bits 5..4 ($30, unused), M3 = bits 7..6 ($C0, unused).
@@ -20,7 +23,7 @@
 ; --- Bullet Tunable Constants (single source of truth) ---
 BULLET_MAX              = 2         ; Max simultaneous bullets in flight (slot 0=M0, slot 1=M1)
 BULLET_HEIGHT           = 2         ; Bullet vertical height in PMG scanlines (1..8)
-BULLET_SPAWN_Y_OFFSET   = 7         ; Scanlines below zp_hero_y (aligns to shoot-right/left barrel rows 7..8)
+BULLET_SPAWN_Y_OFFSET   = 9         ; Scanlines below zp_hero_y (aligns PMG Y with DLI scanlines 0..1 of row)
 BULLET_SPAWN_X_RIGHT    = HERO_SPRITE_WIDTH_CC ; Leading-edge X offset from zp_hero_x facing right (+8 cc)
 BULLET_SPAWN_X_LEFT     = 0         ; Leading-edge X offset from zp_hero_x facing left (0 cc)
 
@@ -393,10 +396,173 @@ bul_en_slot_mask_tbl
     cmp #BULLET_MAX             ; 2
     bcc @slot_loop              ; 2/3
 
+    .ifdef room_dlist
+    jsr bullets_sync_dli        ; Rebuild room_dlist / room_dli_* with active bullet rows
+    .endif
+
     lda #0                      ; 2
-    sta zp_bul_vbi_dirty        ; 3  All missile slots synced
+    sta zp_bul_vbi_dirty        ; 3  All missile slots & DLI flags synced
     rts                         ; 6
 .endp
+
+; ------------------------------------------------------------------------------
+; bullets_sync_dli — VBI-only rebuild of room_dlist DLI bits & room_dli_* tables
+;                    merging static cur_row_style / cur_row_en_area transitions
+;                    with active bullet rows (M0/M1 -> DLI_FLAG_BULLET).
+;                    Called ONLY from bullets_vbi_blit when zp_bul_vbi_dirty != 0.
+;                    Uses ONLY A/X/Y and bul_dli_r0/r1/tmp (100% VBI-safe!).
+; ------------------------------------------------------------------------------
+    .ifdef room_dlist
+.proc bullets_sync_dli
+    lda #$FF
+    sta bul_dli_r0
+    sta bul_dli_r1
+
+    lda bul_active
+    beq @chk_r1
+    lda bul_y
+    sec
+    sbc #PLAYFIELD_TOP_PMG_Y
+    lsr
+    lsr
+    lsr
+    sta bul_dli_r0
+@chk_r1
+    lda bul_active + 1
+    beq @build_dli0
+    lda bul_y + 1
+    sec
+    sbc #PLAYFIELD_TOP_PMG_Y
+    lsr
+    lsr
+    lsr
+    sta bul_dli_r1
+
+@build_dli0
+    ; DLI #0 (status line -> row 0) always restores cur_row_style[0]
+    lda cur_row_style + 0
+    sta room_dli_style + 0
+    .ifdef ENEMY_RAM_START
+    lda cur_row_en_area + 0
+    sta room_dli_en_area + 0
+    bmi @dli0_no_en
+    lda #DLI_MODE_STYLE_EN_PRE
+    bne @dli0_chk_bul
+@dli0_no_en
+    lda #DLI_MODE_STYLE_ONLY
+@dli0_chk_bul
+    ldx bul_dli_r0
+    beq @dli0_has_bul
+    ldx bul_dli_r1
+    bne @dli0_store
+@dli0_has_bul
+    ora #DLI_FLAG_BULLET
+@dli0_store
+    sta room_dli_flags + 0
+    .endif
+
+    ldy #1                      ; Y = DLI entry index (starts at 1)
+    ldx #0                      ; X = row 0..22 (schedules DLI for row X+1)
+@row_loop
+    lda #0
+    sta bul_dli_tmp             ; Bit 0=style, Bit 1=enemy area, Bit 7=bullet on row X+1
+    lda cur_row_style,x
+    cmp cur_row_style + 1,x
+    beq @chk_en
+    inc bul_dli_tmp
+@chk_en
+    .ifdef ENEMY_RAM_START
+    lda cur_row_en_area,x
+    cmp cur_row_en_area + 1,x
+    beq @chk_bul
+    lda bul_dli_tmp
+    ora #$02
+    sta bul_dli_tmp
+    .endif
+@chk_bul
+    txa
+    clc
+    adc #1                      ; A = target row (X + 1)
+    cmp bul_dli_r0
+    beq @mark_bul
+    cmp bul_dli_r1
+    bne @decide
+@mark_bul
+    lda bul_dli_tmp
+    ora #DLI_FLAG_BULLET
+    sta bul_dli_tmp
+
+@decide
+    lda bul_dli_tmp
+    beq @no_dli
+
+    ; Record merged DLI entry Y for target row (X + 1)
+    lda cur_row_style + 1,x
+    sta room_dli_style,y
+    .ifdef ENEMY_RAM_START
+    lda cur_row_en_area + 1,x
+    sta room_dli_en_area,y
+    lda bul_dli_tmp
+    and #$03                    ; Base change bits (0=bullet-only, 1=style, 2=enemy, 3=both)
+    beq @mode_bul_only
+    cmp #$01
+    beq @mode_style
+    cmp #$02
+    beq @mode_en
+    lda cur_row_en_area,x
+    bpl @mode_style_en_post
+    lda #DLI_MODE_STYLE_EN_PRE
+    bne @combine_flag
+@mode_bul_only
+    lda #DLI_MODE_BULLET_ONLY
+    bne @combine_flag
+@mode_style
+    lda #DLI_MODE_STYLE_ONLY
+    beq @combine_flag
+@mode_en
+    lda #DLI_MODE_ENEMY_ONLY
+    bne @combine_flag
+@mode_style_en_post
+    lda #DLI_MODE_STYLE_EN_POST
+@combine_flag
+    bit bul_dli_tmp             ; Bit 7 -> N flag
+    bpl @store_flag
+    ora #DLI_FLAG_BULLET
+@store_flag
+    sta room_dli_flags,y
+    .endif
+    iny
+    cpx #0
+    bne @set_dli_mid
+    lda #(DL_MODE_4 | DL_LMS | DL_DLI)
+    sta room_dlist + 7
+    bne @next_row
+@set_dli_mid
+    lda #(DL_MODE_4 | DL_DLI)
+    sta room_dlist + 9,x
+    bne @next_row
+
+@no_dli
+    cpx #0
+    bne @clr_dli_mid
+    lda #(DL_MODE_4 | DL_LMS)
+    sta room_dlist + 7
+    bne @next_row
+@clr_dli_mid
+    lda #DL_MODE_4
+    sta room_dlist + 9,x
+
+@next_row
+    inx
+    cpx #(ROOM_HEIGHT - 1)      ; 23
+    bcs @rows_done
+    jmp @row_loop
+
+@rows_done
+    sty room_dli_count
+    rts
+.endp
+    .endif
 
 ; ------------------------------------------------------------------------------
 ; _bul_resolve_enemy_hit — Software resolution when hardware M0PL/M1PL flagged

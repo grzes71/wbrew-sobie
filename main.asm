@@ -232,7 +232,10 @@ bul_best_x              = bul_best_en + 1                         ; 1 B: Best ma
 bul_tmp                 = bul_best_x + 1                          ; 1 B: Main-loop scratch
 bul_tmp2                = bul_tmp + 1                             ; 1 B: Main-loop scratch
 bul_tmp3                = bul_tmp2 + 1                            ; 1 B: Main-loop scratch
-BULLET_RAM_END          = bul_tmp3 + 1
+bul_dli_r0              = bul_tmp3 + 1                            ; 1 B: VBI DLI scratch (slot 0 row or $FF)
+bul_dli_r1              = bul_dli_r0 + 1                          ; 1 B: VBI DLI scratch (slot 1 row or $FF)
+bul_dli_tmp             = bul_dli_r1 + 1                          ; 1 B: VBI DLI scratch (row change mask)
+BULLET_RAM_END          = bul_dli_tmp + 1
 
 ; --- Door / Teleport Runtime Mailbox & Scratch (BULLET_RAM_END+, below room_block_map=$3700) ---
 TELEPORT_RAM_START      = BULLET_RAM_END

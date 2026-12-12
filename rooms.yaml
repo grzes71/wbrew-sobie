@@ -144,6 +144,8 @@ object_groups:
   pixel_mapping: [0, 3, 1, 2]
   palettes:
   - {name: default, colbk: 0, colpf0: 166, colpf1: 14, colpf2: 162, colpf3: 28}
+  - {name: alternate, colbk: 0, colpf0: 182, colpf1: 14, colpf2: 178, colpf3: 28}
+  - {name: common, colbk: 0, colpf0: 150, colpf1: 14, colpf2: 146, colpf3: 54}
   glyphs:
   - {code: 1, data: "241C1C1C1C1C1C30", src: [1, 20]}
   - {code: 2, data: "555555555555FF55", src: [2, 20]}
@@ -565,7 +567,7 @@ rooms:
 - id: 5
   name: K5
   pos: [-4, 0]
-  row_groups: [lab]
+  row_groups: [lab, lab, lab, lab, lab, lab, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: alternate}, {group: lab, palette: alternate}, {group: lab, palette: alternate}, {group: lab, palette: alternate}, {group: lab, palette: alternate}, {group: lab, palette: alternate}, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: common}, {group: lab, palette: common}]
   placed:
   - {object: 56, x: 22, y: 3}
   - {object: 62, x: 33, y: 4}
@@ -573,11 +575,12 @@ rooms:
   - {object: 40, x: 32, y: 6, repeat-x: 8}
   - {object: 41, x: 0, y: 7, repeat-x: 29}
   - {object: 41, x: 32, y: 7, repeat-x: 8}
-  - {object: 45, x: 38, y: 8, repeat-y: 7}
+  - {object: 45, x: 38, y: 8, repeat-y: 3}
   - {object: 62, x: 25, y: 12}
   - {object: 46, x: 0, y: 14, repeat-x: 11}
-  - {object: 40, x: 25, y: 14, repeat-x: 13}
-  - {object: 41, x: 25, y: 15, repeat-x: 13}
+  - {object: 40, x: 25, y: 14, repeat-x: 15}
+  - {object: 41, x: 25, y: 15, repeat-x: 15}
+  - {object: 45, x: 38, y: 16, repeat-y: 3}
   - {object: 47, x: 0, y: 22, repeat-x: 20}
   - {object: 32, x: 2, y: 0}
   - {object: 32, x: 14, y: 0}
@@ -653,6 +656,8 @@ rooms:
   - {object: 48, x: 29, y: 18}
   - {object: 15, x: 29, y: 18}
   - {object: 75, x: 1, y: 11}
+  - {object: 60, x: 6, y: 20}
+  - {object: 60, x: 6, y: 18}
 teleports:
 - {a: {room: 4, object: 52, x: 3, y: 18}, b: {room: 5, object: 15, x: 29, y: 18}}
 start: {room: 1, x: 1, y: 1}

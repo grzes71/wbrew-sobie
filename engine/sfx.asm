@@ -8,17 +8,18 @@
 ; ==============================================================================
 
 ; --- Tunable Shot SFX Envelope Tables (SoA, 1 step per PAL 50 Hz frame) ---
-; Character: 17-bit poly noise ($80) punchy burst with fast downward pitch sweep
-;            and volume decay from 10 to 0 over 10 PAL frames (~200 ms).
-SFX_SHOT_DISTORTION     = $80       ; Poly noise ($80)
+; Character: Classic sci-fi laser ("pew!") using pure square tone ($A0) with
+;            fast logarithmic downward pitch sweep (~2.9 kHz -> ~214 Hz) and
+;            volume decay from 10 to 0 over 11 PAL frames (~220 ms).
+SFX_SHOT_DISTORTION     = $A0       ; Pure square tone ($A0)
 SFX_SHOT_PEAK_VOL       = 10        ; Peak volume nibble (0..15)
 
 sfx_shot_freq
-    dta $12, $18, $1E, $24, $2A, $30, $34, $38, $3C, $00
+    dta $0A, $0E, $13, $1A, $23, $2F, $3F, $54, $70, $94, $00
 SFX_SHOT_LEN            = * - sfx_shot_freq
 
 sfx_shot_ctl
-    dta $8A, $8A, $88, $87, $85, $84, $83, $82, $81, $00
+    dta $AA, $AA, $A9, $A8, $A7, $A6, $A5, $A3, $A2, $A1, $00
 SFX_SHOT_CTL_LEN        = * - sfx_shot_ctl
 SFX_SHOT_LAST_CTL       = $00       ; Final step must end in volume 0 (AUDC4 = 0)
 

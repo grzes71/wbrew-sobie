@@ -51,11 +51,18 @@
     jmp XITVBV                  ; 3  (18) Exit OS Deferred VBI
 .endp
 
-; --- Merged Room Style & Enemy Band DLI Mode Codes (room_dli_flags,x) ---
+; --- Merged Room Style, Enemy Band & Bullet Strip DLI Mode Codes (room_dli_flags,x) ---
 DLI_MODE_STYLE_ONLY     = $00   ; Playfield style switch only (fast path: pre=38, post=40)
 DLI_MODE_ENEMY_ONLY     = $01   ; Enemy band switch only (24 cyc post-WSYNC, or 8 cyc off)
 DLI_MODE_STYLE_EN_PRE   = $02   ; Style + enemy band START from gap/status (PMG pre-WSYNC)
 DLI_MODE_STYLE_EN_POST  = $03   ; Style + enemy band END or touching handover (PMG post-style)
+DLI_MODE_BULLET_ONLY    = $04   ; Red bullet 2-scanline 5th-player strip only (no style/enemy change)
+DLI_FLAG_BULLET         = $80   ; Bit 7: target row starts with a 2-scanline red bullet strip
+DLI_MODE_MASK           = $7F   ; Lower 7 bits = base DLI mode ($00..$04)
+
+    .ifndef BULLET_COLOR
+BULLET_COLOR            = $36   ; Fallback for standalone test harnesses
+    .endif
 
 ; ------------------------------------------------------------------------------
 ; room_dli_handler — Switches CHBASE, 5 GTIA playfield/background colors, and
@@ -74,7 +81,10 @@ DLI_MODE_STYLE_EN_POST  = $03   ; Style + enemy band END or touching handover (P
     ldx zp_dli_idx              ; 3  (16) Current DLI transition index (0..room_dli_count-1)
     .ifdef ENEMY_RAM_START
     lda room_dli_flags,x        ; 4  (20) 0 = style-only fast path
-    bne @has_enemy              ; 2/3(22/23)
+    .ifdef BULLET_RAM_START
+    bmi @has_bullet             ; 2/3(22/23) Bit 7 set -> red bullet 2-scanline strip (fast path!)
+    .endif
+    bne @has_enemy              ; 2/3(24/25)
     .endif
 
 @do_style
@@ -111,8 +121,33 @@ DLI_MODE_STYLE_EN_POST  = $03   ; Style + enemy band END or touching handover (P
     rti                         ; 6  (78) Return from interrupt
 
     .ifdef ENEMY_RAM_START
+    .ifdef BULLET_RAM_START
+; --- Red Bullet 2-Scanline 5th-Player Strip Fast Path (bit 7 set) ---
+; Placed directly after @advance_idx so `bmi @has_bullet` is in branch range and
+; DLI_MODE_BULLET_ONLY reaches WSYNC at cycle 39 (matching @do_style's 38 cyc).
+@has_bullet
+    cmp #(DLI_MODE_BULLET_ONLY | DLI_FLAG_BULLET) ; 2 (25)
+    bne @bul_complex            ; 2/3(27/28)
+    ldy room_dli_style,x        ; 4  (31) Target row style (for COLPF3 restore)
+    lda #(GAME_PRIOR | $10)     ; 2  (33) 5th player ON
+    ldx #BULLET_COLOR           ; 2  (35) Bright laser red
+    sta WSYNC                   ; 4  (39) Sync to scanline 0 HBlank (well before end of scanline 7!)
+    sta PRIOR                   ; 4  (4)  5th player ON before pixel 0
+    stx COLPF3                  ; 4  (8)  Red bullet color before pixel 0
+    sta WSYNC                   ; 4  (12) End of scanline 0 (bullet line 0 drawn)
+    lda #GAME_PRIOR             ; 2  (2)  Scanline 1: preload normal PRIOR
+    ldx style_colpf3,y          ; 4  (6)  Preload row's normal COLPF3
+    sta WSYNC                   ; 4  (10) End of scanline 1 (bullet line 1 drawn)
+    sta PRIOR                   ; 4  (4)  Scanline 2 HBlank: 5th player OFF
+    stx COLPF3                  ; 4  (8)  Restore row's normal COLPF3
+    jmp @advance_idx            ; 3
+
+@bul_complex
+    jmp @bul_complex_far        ; 3  Style/enemy + bullet combined paths
+    .endif
+
 @has_enemy
-    cmp #DLI_MODE_STYLE_EN_PRE  ; 2  (25) Style + enemy band start from gap/status?
+    cmp #DLI_MODE_STYLE_EN_PRE  ; 2  (27) Style + enemy band start from gap/status?
     bne @chk_en_only            ; 2/3(27/28)
     ; Previous scanline 7 is gap/status (PMG_P2/P3 == $00), so commit enemy regs pre-WSYNC
     ldy room_dli_en_area,x      ; 4  (31) Local area index (0..en_area_count-1)
@@ -183,6 +218,140 @@ DLI_MODE_STYLE_EN_POST  = $03   ; Style + enemy band END or touching handover (P
     sta HPOSP2                  ; 4  (56)
     sta HPOSP3                  ; 4  (60)
     jmp @advance_idx            ; 3
+
+    .ifdef BULLET_RAM_START
+; --- Combined Style/Enemy + Red Bullet 2-Scanline Strip Paths ---
+@bul_complex_far
+    and #DLI_MODE_MASK          ; 2  Strip bit 7 -> base mode (0..3)
+@bul_chk_pre
+    cmp #DLI_MODE_STYLE_EN_PRE  ; 2  Style + enemy band start + bullet?
+    bne @bul_chk_style          ; 2/3
+    ldy room_dli_en_area,x      ; 4  Commit enemy regs pre-WSYNC (prev line is gap/status)
+    lda en_area_hpos2,y         ; 4
+    sta HPOSP2                  ; 4
+    lda en_area_hpos3,y         ; 4
+    sta HPOSP3                  ; 4
+    lda en_area_col2,y          ; 4
+    sta COLPM2                  ; 4
+    lda en_area_col3,y          ; 4
+    sta COLPM3                  ; 4
+    jmp @bul_do_style           ; 3
+
+@bul_chk_style
+    cmp #DLI_MODE_STYLE_ONLY    ; 2  Style-only + bullet?
+    bne @bul_chk_en_only        ; 2/3
+
+@bul_do_style
+    lda #(GAME_PRIOR | $10)     ; 2  5th player ON pre-WSYNC
+    sta PRIOR                   ; 4
+    ldy room_dli_style,x        ; 4
+    lda style_chbase,y          ; 4
+    ldx style_colbk,y           ; 4
+    sta WSYNC                   ; 4  Sync to scanline 0 HBlank
+    sta CHBASE                  ; 4  (4)
+    stx COLBK                   ; 4  (8)
+    lda #BULLET_COLOR           ; 2  (10)
+    sta COLPF3                  ; 4  (14) Red bullet color BEFORE pixel 0
+    lda style_colpf1,y          ; 4  (18)
+    sta COLPF1                  ; 4  (22)
+    lda style_colpf2,y          ; 4  (26)
+    sta COLPF2                  ; 4  (30)
+    lda style_colpf0,y          ; 4  (34)
+    sta COLPF0                  ; 4  (38) Badline (>28 cyc) -> now on scanline 1
+    lda #GAME_PRIOR             ; 2
+    ldx style_colpf3,y          ; 4
+    sta WSYNC                   ; 4  End of scanline 1 (bullet line 1 drawn)
+    sta PRIOR                   ; 4  (4)  Scanline 2 HBlank: 5th player OFF
+    stx COLPF3                  ; 4  (8)  Restore row's normal COLPF3
+    jmp @advance_idx            ; 3
+
+@bul_chk_en_only
+    cmp #DLI_MODE_ENEMY_ONLY    ; 2  Enemy-only + bullet?
+    bne @bul_style_en_post      ; 2/3
+    lda #(GAME_PRIOR | $10)     ; 2  5th player ON pre-WSYNC
+    sta PRIOR                   ; 4
+    ldy room_dli_en_area,x      ; 4
+    bmi @bul_en_only_off        ; 2/3 $FF = band end
+    lda en_area_hpos2,y         ; 4
+    ldx en_area_hpos3,y         ; 4
+    sta WSYNC                   ; 4  Sync to scanline 0 HBlank
+    sta HPOSP2                  ; 4  (4)
+    stx HPOSP3                  ; 4  (8)
+    lda #BULLET_COLOR           ; 2  (10)
+    sta COLPF3                  ; 4  (14) Red bullet color BEFORE pixel 0
+    lda en_area_col2,y          ; 4  (18)
+    sta COLPM2                  ; 4  (22)
+    lda en_area_col3,y          ; 4  (26)
+    sta COLPM3                  ; 4  (30) Badline (>28 cyc) -> now on scanline 1
+    ldx zp_dli_idx              ; 3
+    ldy room_dli_style,x        ; 4
+    lda #GAME_PRIOR             ; 2
+    ldx style_colpf3,y          ; 4
+    sta WSYNC                   ; 4  End of scanline 1 (bullet line 1 drawn)
+    sta PRIOR                   ; 4  (4)  Scanline 2 HBlank: 5th player OFF
+    stx COLPF3                  ; 4  (8)  Restore row's normal COLPF3
+    jmp @advance_idx            ; 3
+
+@bul_en_only_off
+    ldy room_dli_style,x        ; 4  Row style (for COLPF3 restore)
+    lda #0                      ; 2
+    ldx #BULLET_COLOR           ; 2
+    sta WSYNC                   ; 4  Sync to scanline 0 HBlank
+    sta HPOSP2                  ; 4  (4)
+    sta HPOSP3                  ; 4  (8)
+    stx COLPF3                  ; 4  (12) Still on scanline 0 (<28 cyc)
+    sta WSYNC                   ; 4  (16) End of scanline 0 (bullet line 0 drawn)
+    lda #GAME_PRIOR             ; 2
+    ldx style_colpf3,y          ; 4
+    sta WSYNC                   ; 4  End of scanline 1 (bullet line 1 drawn)
+    sta PRIOR                   ; 4  (4)  Scanline 2 HBlank: 5th player OFF
+    stx COLPF3                  ; 4  (8)  Restore row's normal COLPF3
+    jmp @advance_idx            ; 3
+
+@bul_style_en_post
+    ; Style + enemy band end/handover + bullet
+    lda #(GAME_PRIOR | $10)     ; 2  5th player ON pre-WSYNC
+    sta PRIOR                   ; 4
+    ldy room_dli_style,x        ; 4
+    lda style_chbase,y          ; 4
+    ldx style_colbk,y           ; 4
+    sta WSYNC                   ; 4  Sync to scanline 0 HBlank
+    sta CHBASE                  ; 4  (4)
+    stx COLBK                   ; 4  (8)
+    lda #BULLET_COLOR           ; 2  (10)
+    sta COLPF3                  ; 4  (14) Red bullet color BEFORE pixel 0
+    lda style_colpf1,y          ; 4  (18)
+    sta COLPF1                  ; 4  (22)
+    lda style_colpf2,y          ; 4  (26)
+    sta COLPF2                  ; 4  (30)
+    lda style_colpf0,y          ; 4  (34)
+    sta COLPF0                  ; 4  (38) On scanline 1
+
+    ldx zp_dli_idx              ; 3  (41)
+    ldy room_dli_en_area,x      ; 4  (45)
+    bmi @bul_post_off           ; 2/3(47/48)
+    lda en_area_hpos2,y         ; 4  (51)
+    sta HPOSP2                  ; 4  (55)
+    lda en_area_hpos3,y         ; 4  (59)
+    sta HPOSP3                  ; 4  (63)
+    lda en_area_col2,y          ; 4  (67)
+    sta COLPM2                  ; 4  (71)
+    lda en_area_col3,y          ; 4  (75)
+    sta COLPM3                  ; 4  (79) Still on scanline 1 (<88 cyc)
+@bul_post_restore
+    sta WSYNC                   ; 4  (83) End of scanline 1 (bullet line 1 drawn)
+    lda #GAME_PRIOR             ; 2  (2)  Scanline 2 HBlank: 5th player OFF
+    sta PRIOR                   ; 4  (6)
+    ldy room_dli_style,x        ; 4  (10) X still holds zp_dli_idx
+    lda style_colpf3,y          ; 4  (14)
+    sta COLPF3                  ; 4  (18) Restore row's normal COLPF3 before pixel 0
+    jmp @advance_idx            ; 3
+@bul_post_off
+    lda #0                      ; 2  (50)
+    sta HPOSP2                  ; 4  (54)
+    sta HPOSP3                  ; 4  (58)
+    beq @bul_post_restore       ; 3  (61) Unconditional (A == 0)
+    .endif
     .endif
 .endp
 

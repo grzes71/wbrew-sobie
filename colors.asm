@@ -69,4 +69,7 @@ STATUS_COLPF1           = $0E       ; Jasny kolor paska energii i amunicji (COLP
 HERO_HURT_COLOR0        = $34       ; Player 0 hurt color (dark red)
 HERO_HURT_COLOR1        = $38       ; Player 1 hurt color (bright red)
 
+; --- Hero Laser Bullet Color (Missiles M0/M1 via 2-scanline 5th-player DLI strip) ---
+BULLET_COLOR            = $36       ; Bright laser red (PAL hue $3, matching HERO_HURT_COLOR0/1)
+
 

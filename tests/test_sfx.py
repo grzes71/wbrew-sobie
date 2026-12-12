@@ -1046,3 +1046,24 @@ def test_sfx_fire_with_zero_ammo_produces_zero_pokey_writes() -> None:
     assert om[lab["ZP_HERO_STATE"]] == lab["HERO_STATE_STANDING"]
     assert om[lab["SFX_SHOT_IDX"]] == 0
     assert [w for w in writes if w[0] in (AUDF4, AUDC4)] == []
+
+
+def test_sfx_shot_laser_tone_and_downward_sweep() -> None:
+    """Shot SFX uses pure square tone ($A0) with monotonic downward pitch sweep (laser 'pew!')."""
+    raw_mem = bytearray(65536)
+    _load_xex(XEX_PATH, raw_mem)
+    labels = _parse_labels(LAB_PATH)
+
+    length = labels["SFX_SHOT_LEN"]
+    freq_bytes = list(raw_mem[labels["SFX_SHOT_FREQ"] : labels["SFX_SHOT_FREQ"] + length])
+    ctl_bytes = list(raw_mem[labels["SFX_SHOT_CTL"] : labels["SFX_SHOT_CTL"] + length])
+
+    assert labels["SFX_SHOT_DISTORTION"] == 0xA0
+    # Every active step uses pure tone ($A0) distortion and non-zero volume
+    assert all((b & 0xF0) == 0xA0 and (b & 0x0F) > 0 for b in ctl_bytes[:-1])
+    assert ctl_bytes[-1] == 0x00
+    # Divider values strictly increase across active steps -> smooth downward laser pitch sweep
+    active_freqs = freq_bytes[:-1]
+    assert len(active_freqs) >= 5
+    assert all(active_freqs[i] < active_freqs[i + 1] for i in range(len(active_freqs) - 1))
+    assert active_freqs[-1] >= 4 * active_freqs[0]

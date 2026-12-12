@@ -368,7 +368,10 @@ def _build_bullet_harness(
                 "bul_tmp                 = bul_best_x + 1",
                 "bul_tmp2                = bul_tmp + 1",
                 "bul_tmp3                = bul_tmp2 + 1",
-                "BULLET_RAM_END          = bul_tmp3 + 1",
+                "bul_dli_r0              = bul_tmp3 + 1",
+                "bul_dli_r1              = bul_dli_r0 + 1",
+                "bul_dli_tmp             = bul_dli_r1 + 1",
+                "BULLET_RAM_END          = bul_dli_tmp + 1",
                 "room_block_map          = $3700",
                 "room_ladder_map         = $3778",
                 "PMG_BASE                = $3800",
@@ -635,7 +638,7 @@ def test_independent_sizem_and_pmg_rmw_and_horizontal_zero_pmg_writes(tmp_path: 
     mem[labels["ZP_HERO_FACING"]] = 0
     _run_sub(mpu, labels["BULLETS_SPAWN"])
     cyc_vbi_0 = _run_sub(mpu, labels["BULLETS_VBI_BLIT"])
-    assert cyc_vbi_0 < 400
+    assert cyc_vbi_0 < 2500
     assert mem[labels["ZP_BUL_VBI_DIRTY"]] == 0
 
     bul0_y = mem[labels["BUL_Y"]]
@@ -665,7 +668,7 @@ def test_independent_sizem_and_pmg_rmw_and_horizontal_zero_pmg_writes(tmp_path: 
     # VBI blit draws M1 without disturbing M0 or M2/M3
     pmg_writes.clear()
     cyc_vbi_1 = _run_sub(mpu, labels["BULLETS_VBI_BLIT"])
-    assert cyc_vbi_1 < 400
+    assert cyc_vbi_1 < 2500
     for dy in range(h):
         assert mem[PMG_MISSILES + bul0_y + dy] == (0xA0 | 0x03 | 0x0C)
 
@@ -1171,3 +1174,88 @@ def test_real_xex_enemy_death_persists_until_next_game_enter() -> None:
     _run_sub(mpu, labels["ROOM_SETUP_DISPLAY"], x=target_room)
     _run_sub(mpu, labels["ENEMIES_INIT"], x=target_room)
     assert [mem[labels["EN_ALIVE"] + i] for i in range(target_count)] == [1] * target_count
+
+
+def test_real_xex_red_bullet_dli_strip_and_restore() -> None:
+    """Active bullets schedule DLI_FLAG_BULLET on their row(s); DLI sets PRIOR|$10 & COLPF3=BULLET_COLOR and restores cleanly."""
+    mpu, mem, labels = _fresh_real_emu(observable=True)
+    assert isinstance(mem, ObservableMemory)
+    _run_sub(mpu, labels["GAME_ENTER"])
+
+    colpf3_addr = 0xD019
+    colpm0_addr = 0xD012
+    colpm1_addr = 0xD013
+    wsync_addr = 0xD40A
+    dlist_base = labels["ROOM_DLIST"]
+    flags_base = labels["ROOM_DLI_FLAGS"]
+    style_base = labels["ROOM_DLI_STYLE"]
+    dli_count_addr = labels["ROOM_DLI_COUNT"]
+    dli_flag_bullet = labels["DLI_FLAG_BULLET"]
+    bullet_color = labels["BULLET_COLOR"]
+    game_prior = labels["GAME_PRIOR"]
+
+    # Snapshot clean room_dlist and room_dli_* before any bullet
+    orig_dlist = [mem[dlist_base + i] for i in range(36)]
+    orig_count = mem[dli_count_addr]
+    orig_flags = [mem[flags_base + i] for i in range(orig_count)]
+    assert all((f & dli_flag_bullet) == 0 for f in orig_flags)
+
+    # Spawn two bullets on two different cell-aligned rows (rows 5 and 9)
+    pf_top = labels["PLAYFIELD_TOP_PMG_Y"]
+    spawn_off = labels["BULLET_SPAWN_Y_OFFSET"]
+    mem[labels["ZP_HERO_X"]] = 40
+    mem[labels["ZP_HERO_FACING"]] = 0
+    mem[labels["ZP_HERO_Y"]] = pf_top + 5 * 8 - spawn_off
+    _run_sub(mpu, labels["BULLETS_SPAWN"])
+    mem[labels["ZP_HERO_Y"]] = pf_top + 9 * 8 - spawn_off
+    _run_sub(mpu, labels["BULLETS_SPAWN"])
+    _run_sub(mpu, labels["BULLETS_VBI_BLIT"])
+
+    # Verify both rows 5 and 9 have DLI scheduled on preceding rows (4 and 8) and DLI_FLAG_BULLET set
+    assert (mem[dlist_base + 9 + 4] & 0x80) != 0
+    assert (mem[dlist_base + 9 + 8] & 0x80) != 0
+    new_count = mem[dli_count_addr]
+    bullet_entries = [i for i in range(new_count) if (mem[flags_base + i] & dli_flag_bullet) != 0]
+    assert len(bullet_entries) == 2
+
+    # Execute room_dli_handler for each bullet DLI entry and trace GTIA writes
+    reg_writes: list[tuple[int, int]] = []
+    mem.subscribe_to_write(
+        [PRIOR, colpf3_addr, colpm0_addr, colpm1_addr, wsync_addr],
+        lambda addr, val: reg_writes.append((addr, val)),
+    )
+
+    for entry_idx in bullet_entries:
+        reg_writes.clear()
+        mem[labels["ZP_DLI_IDX"]] = entry_idx
+        row_style = mem[style_base + entry_idx]
+        expected_restore_colpf3 = mem[labels["STYLE_COLPF3"] + row_style]
+
+        # Invoke ISR via simulated NMI stack frame (PC + P)
+        mpu.sp = 0xFD
+        mpu.stPushWord(0x0100)
+        mpu.stPush(0x00)
+        mpu.memory[0x0100] = 0x00
+        mpu.pc = labels["ROOM_DLI_HANDLER"]
+        steps = 0
+        while mpu.pc != 0x0100 and steps < 2000:
+            mpu.step()
+            steps += 1
+        assert mpu.pc == 0x0100
+
+        # Hero colors COLPM0/COLPM1 must NEVER be touched by the bullet DLI
+        assert all(addr not in (colpm0_addr, colpm1_addr) for addr, _ in reg_writes)
+        # PRIOR toggles to GAME_PRIOR|$10 (5th player ON) then restores to GAME_PRIOR
+        prior_vals = [val for addr, val in reg_writes if addr == PRIOR]
+        assert prior_vals == [game_prior | 0x10, game_prior]
+        # COLPF3 switches to BULLET_COLOR (red) then restores to row's style_colpf3
+        colpf3_vals = [val for addr, val in reg_writes if addr == colpf3_addr]
+        assert colpf3_vals == [bullet_color, expected_restore_colpf3]
+
+    # Kill both bullets and run VBI blit -> room_dlist & room_dli_* restore byte-for-byte
+    _run_sub(mpu, labels["_BUL_KILL_SLOT"], x=0)
+    _run_sub(mpu, labels["_BUL_KILL_SLOT"], x=1)
+    _run_sub(mpu, labels["BULLETS_VBI_BLIT"])
+    assert [mem[dlist_base + i] for i in range(36)] == orig_dlist
+    assert mem[dli_count_addr] == orig_count
+    assert [mem[flags_base + i] for i in range(orig_count)] == orig_flags
