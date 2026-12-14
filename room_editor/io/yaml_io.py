@@ -56,6 +56,7 @@ from room_editor.model.project import (
     Room,
     RowAssignment,
     Settings,
+    EndPosition,
     StartPosition,
     Teleport,
     TeleportEndpoint,
@@ -313,6 +314,14 @@ def _project_to_yaml_dict(project: Project) -> dict[str, Any]:
     root_dict["rooms"] = rooms_list
     root_dict["teleports"] = teleports_list
     root_dict["start"] = start_val
+    if project.end is not None:
+        root_dict["end"] = _FlowMap(
+            {
+                "room": project.end.room_id,
+                "x": project.end.x,
+                "y": project.end.y,
+            }
+        )
     return root_dict
 
 
@@ -895,6 +904,15 @@ def deserialize_project_from_yaml(
             y=_parse_int(start_raw.get("y", 0), "start.y"),
         )
 
+    end_raw = raw.get("end")
+    end: EndPosition | None = None
+    if end_raw is not None:
+        end = EndPosition(
+            room_id=_parse_int(end_raw.get("room"), "end.room"),
+            x=_parse_int(end_raw.get("x", 0), "end.x"),
+            y=_parse_int(end_raw.get("y", 0), "end.y"),
+        )
+
     project = Project(
         version=PROJECT_VERSION,
         settings=settings,
@@ -905,6 +923,7 @@ def deserialize_project_from_yaml(
         rooms=rooms,
         teleports=teleports,
         start=start,
+        end=end,
         enemy_sprites=enemy_sprites_lib,
         enemy_sprites_status=enemy_sprites_status,
         enemy_sprites_error=enemy_sprites_error,

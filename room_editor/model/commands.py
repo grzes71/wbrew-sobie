@@ -45,6 +45,7 @@ from room_editor.model.project import (
     Project,
     Room,
     RowAssignment,
+    EndPosition,
     StartPosition,
     Teleport,
     TeleportEndpoint,
@@ -175,10 +176,12 @@ class DeleteRoomCommand(Command):
         self._removed_index: int = -1
         self._old_teleports: list[Teleport] = []
         self._old_start: StartPosition | None = None
+        self._old_end: EndPosition | None = None
 
     def execute(self) -> None:
         self._old_teleports = list(self._project.teleports)
         self._old_start = copy.deepcopy(self._project.start)
+        self._old_end = copy.deepcopy(self._project.end)
         for idx, r in enumerate(self._project.rooms):
             if r.id == self._room_id:
                 self._removed_room = r
@@ -192,6 +195,8 @@ class DeleteRoomCommand(Command):
         ]
         if self._project.start and self._project.start.room_id == self._room_id:
             self._project.start = None
+        if self._project.end and self._project.end.room_id == self._room_id:
+            self._project.end = None
 
     def undo(self) -> None:
         if self._removed_room is not None and self._removed_room not in self._project.rooms:
@@ -199,6 +204,7 @@ class DeleteRoomCommand(Command):
             self._project.rooms.insert(idx, self._removed_room)
         self._project.teleports = list(self._old_teleports)
         self._project.start = copy.deepcopy(self._old_start)
+        self._project.end = copy.deepcopy(self._old_end)
 
 
 class MoveRoomsCommand(Command):
@@ -240,6 +246,8 @@ class UpdateRoomMetaCommand(Command):
                     tp.b.room_id = to_id
             if self._project.start and self._project.start.room_id == from_id:
                 self._project.start.room_id = to_id
+            if self._project.end and self._project.end.room_id == from_id:
+                self._project.end.room_id = to_id
 
     def execute(self) -> None:
         self._room.name = self._new_name
@@ -1539,6 +1547,20 @@ class SetStartPositionCommand(Command):
 
     def undo(self) -> None:
         self._project.start = copy.deepcopy(self._old_start)
+
+
+class SetEndPositionCommand(Command):
+    def __init__(self, project: Project, new_end: EndPosition | None) -> None:
+        self.description = "Set end position"
+        self._project = project
+        self._old_end = copy.deepcopy(project.end)
+        self._new_end = copy.deepcopy(new_end)
+
+    def execute(self) -> None:
+        self._project.end = copy.deepcopy(self._new_end)
+
+    def undo(self) -> None:
+        self._project.end = copy.deepcopy(self._old_end)
 
 
 class UpdateDefaultPaletteCommand(Command):

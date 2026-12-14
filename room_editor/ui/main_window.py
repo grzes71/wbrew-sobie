@@ -529,8 +529,8 @@ class MainWindow(QMainWindow):
         elif issue.target_type == "group" and isinstance(issue.target_id, str):
             self.objects_view.select_group(issue.target_id)
             self.tabs.setCurrentWidget(self.objects_view)
-        elif issue.target_type in ("teleport", "start"):
-            if isinstance(issue.target_id, int) and issue.target_type == "start":
+        elif issue.target_type in ("teleport", "start", "end"):
+            if isinstance(issue.target_id, int) and issue.target_type in ("start", "end"):
                 self.canvas_view.select_room(issue.target_id)
             self.tabs.setCurrentWidget(self.canvas_view)
         elif issue.target_type == "settings":

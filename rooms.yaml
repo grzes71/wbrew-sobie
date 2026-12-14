@@ -601,7 +601,6 @@ rooms:
   pos: [1, 0]
   row_groups: [{group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, {group: castle, palette: green}, castle, castle]
   placed:
-  - {object: 20, x: 37, y: 0, repeat-y: 12}
   - {object: 4, x: 0, y: 6, repeat-x: 7}
   - {object: 12, x: 6, y: 8}
   - {object: 12, x: 5, y: 9, repeat-x: 2}
@@ -609,7 +608,8 @@ rooms:
   - {object: 12, x: 5, y: 11, repeat-x: 2}
   - {object: 12, x: 6, y: 12}
   - {object: 12, x: 5, y: 13, repeat-x: 2}
-  - {object: 4, x: 0, y: 14, repeat-x: 8}
+  - {object: 4, x: 0, y: 14, repeat-x: 10}
+  - {object: 20, x: 37, y: 16, repeat-y: 4}
   - {object: 27, x: 34, y: 19}
   - {object: 31, x: 31, y: 20}
   - {object: 4, x: 0, y: 22, repeat-x: 9}
@@ -640,7 +640,6 @@ rooms:
   - {object: 28, x: 9, y: 13}
   - {object: 28, x: 9, y: 11}
   - {object: 28, x: 9, y: 9}
-  - {object: 10, x: 35, y: 13}
   - {object: 5, x: 28, y: 0}
   - {object: 10, x: 32, y: 6}
   - {object: 29, x: 25, y: 18}
@@ -666,6 +665,19 @@ rooms:
   - {object: 30, x: 25, y: 17}
   - {object: 30, x: 25, y: 20}
   - {object: 70, x: 6, y: 19}
+  - {object: 28, x: 37, y: 0, repeat-y: 2}
+  - {object: 28, x: 38, y: 0, repeat-y: 3}
+  - {object: 28, x: 39, y: 0, repeat-y: 5}
+  - {object: 26, x: 35, y: 5}
+  - {object: 26, x: 33, y: 2}
+  - {object: 30, x: 32, y: 0}
+  - {object: 30, x: 35, y: 1}
+  - {object: 30, x: 37, y: 3}
+  - {object: 30, x: 37, y: 2}
+  - {object: 30, x: 38, y: 3}
+  - {object: 30, x: 36, y: 2}
+  - {object: 30, x: 38, y: 4}
+  - {object: 30, x: 39, y: 5}
   enemy_areas:
   - name: area
     rows: [0, 21]
@@ -879,6 +891,23 @@ rooms:
   - {object: 98, x: 28, y: 18}
   - {object: 92, x: 17, y: 14, repeat-y: 2}
   - {object: 101, x: 29, y: 11}
+- id: 7
+  name: K7
+  pos: [2, 0]
+  row_groups: [castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, castle, hangar, hangar, hangar, hangar, hangar, hangar, hangar, castle, castle]
+  placed:
+  - {object: 24, x: 26, y: 0, repeat-y: 2}
+  - {object: 24, x: 26, y: 10, repeat-y: 2}
+  - {object: 19, x: 0, y: 14, repeat-x: 14}
+  - {object: 12, x: 1, y: 22, repeat-x: 19}
+  - {object: 12, x: 0, y: 23, repeat-x: 20}
+  - {object: 97, x: 27, y: 15}
+  - {object: 5, x: 2, y: 1}
+  - {object: 5, x: 21, y: 1}
+  - {object: 6, x: 12, y: 1}
+  - {object: 9, x: 6, y: 8}
+  - {object: 10, x: 18, y: 8}
 teleports:
 - {a: {room: 4, object: 52, x: 3, y: 18}, b: {room: 5, object: 15, x: 29, y: 18}}
 start: {room: 1, x: 1, y: 1}
+end: {room: 7, x: 12, y: 12}

@@ -107,6 +107,7 @@ Because `room_left` points 1 byte before `room_left_base`:
 | `ROOM_FLAG_UNIFORM_STYLE` | equate | Bit mask `$01` for `room_flags` |
 | `INST_Y_REPEAT_MASK`, `INST_FLAG_AMOUNT`, `INST_Y_COORD_MASK` | equate | Bit masks `$80` (repeat), `$40` (non-zero `amount`), and `$1F` (`y` `0..23`) for instance `y_flag` byte |
 | `START_ROOM`, `START_X`, `START_Y` | equate | Hero starting room ID and cell `(x, y)` (`0..39`, `0..23`) |
+| `END_ROOM`, `END_X`, `END_Y` | equate | Optional hero finish/goal room ID (`0` = disabled, `1..255`) and cell `(x, y)` (`0..39`, `0..23`); reaching it transitions to `STATE_GAME_OVER_SUCCESS` |
 | `GROUP_<NAME>` | equate | `0..GROUP_COUNT-1` (sanitized ASCII uppercase) |
 | `STYLE_<GROUP>_<PALETTE>` | equate | `0..STYLE_COUNT-1` style ID |
 | `TAG_<NAME>`, `TAG_<NAME>_IDX`, `TAG_<NAME>_PLANE` | equate | Single-bit mask (`$01..$80`), bit index, and `obj_tags<P>` plane index |

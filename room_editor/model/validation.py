@@ -1322,6 +1322,55 @@ def validate_project(project: Project) -> list[ValidationIssue]:
                 )
             )
 
+    # --- End position (optional) ---
+    if project.end is not None:
+        end_room = rooms_by_id.get(project.end.room_id)
+        if end_room is None:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="END_ROOM_MISSING",
+                    message=f"End position references non-existent room ID {project.end.room_id}.",
+                    target_type="end",
+                    target_id=project.end.room_id,
+                )
+            )
+        if not (0 <= project.end.x < ROOM_WIDTH and 0 <= project.end.y < ROOM_HEIGHT):
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="END_OUT_OF_BOUNDS",
+                    message=(
+                        f"End position ({project.end.x}, {project.end.y}) is outside "
+                        f"{ROOM_WIDTH}x{ROOM_HEIGHT}."
+                    ),
+                    target_type="end",
+                    target_id=project.end.room_id,
+                    x=project.end.x,
+                    y=project.end.y,
+                )
+            )
+        if (
+            project.start is not None
+            and project.end.room_id == project.start.room_id
+            and project.end.x == project.start.x
+            and project.end.y == project.start.y
+        ):
+            issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    code="END_EQUALS_START",
+                    message=(
+                        f"End position ({project.end.x}, {project.end.y}) in room "
+                        f"{project.end.room_id} matches the hero start position."
+                    ),
+                    target_type="end",
+                    target_id=project.end.room_id,
+                    x=project.end.x,
+                    y=project.end.y,
+                )
+            )
+
     # --- Teleports ---
     for idx, tp in enumerate(project.teleports):
         if tp.a == tp.b:

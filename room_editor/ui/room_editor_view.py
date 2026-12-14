@@ -397,6 +397,13 @@ class RoomGridCanvas(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(r)
 
+        if self._project.end and self._project.end.room_id == self._room.id:
+            ex, ey = self._project.end.x, self._project.end.y
+            r = QRect(ex * cw + 1, ey * ch + 1, cw - 2, ch - 2)
+            painter.setPen(QPen(QColor(70, 235, 110), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(r)
+
         # Pickable instance amount badges (UI-only overlay; never affects exported render)
         objects_by_id = {o.id: o for o in self._project.objects}
         badge_font = QFont(painter.font())

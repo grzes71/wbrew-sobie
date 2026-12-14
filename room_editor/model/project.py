@@ -521,6 +521,20 @@ class StartPosition:
         self.y = int(self.y)
 
 
+@dataclass
+class EndPosition:
+    """Optional hero finish/goal room and cell coordinate (triggers victory)."""
+
+    room_id: int
+    x: int
+    y: int
+
+    def __post_init__(self) -> None:
+        self.room_id = int(self.room_id)
+        self.x = int(self.x)
+        self.y = int(self.y)
+
+
 def _zero_chars(obj: GameObject) -> list[list[int]]:
     w = max(0, obj.w)
     h = max(0, obj.h)
@@ -764,6 +778,7 @@ class Project:
     rooms: list[Room] = field(default_factory=list)
     teleports: list[Teleport] = field(default_factory=list)
     start: StartPosition | None = None
+    end: EndPosition | None = None
     enemy_sprites: EnemySpriteLibrary | None = field(default=None, repr=False, compare=False)
     enemy_sprites_status: EnemySpritesStatus = field(default="none", repr=False, compare=False)
     enemy_sprites_error: str = field(default="", repr=False, compare=False)

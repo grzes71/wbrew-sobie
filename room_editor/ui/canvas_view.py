@@ -28,6 +28,7 @@ from room_editor.model.commands import (
     DeleteRoomCommand,
     DeleteTeleportCommand,
     MoveRoomsCommand,
+    SetEndPositionCommand,
     SetStartPositionCommand,
     UndoStack,
     UpdateRoomMetaCommand,
@@ -52,7 +53,7 @@ from room_editor.model.project import (
     Room,
 )
 from room_editor.ui.rendering_qt import QtRenderer
-from room_editor.ui.teleport_dialog import StartPositionDialog, TeleportDialog
+from room_editor.ui.teleport_dialog import EndPositionDialog, StartPositionDialog, TeleportDialog
 
 _GROUP_COLORS = [
     QColor(80, 190, 255),
@@ -320,6 +321,20 @@ class RoomCanvasScene(QWidget):
                     "S",
                 )
 
+        # Draw end/finish icon
+        if self._project.end is not None:
+            er = self._project.get_room(self._project.end.room_id)
+            if er is not None:
+                ep = self._endpoint_pixel(er, self._project.end.x, self._project.end.y)
+                painter.setBrush(QBrush(QColor(70, 235, 110)))
+                painter.setPen(QPen(QColor(20, 20, 20), 1.5))
+                painter.drawEllipse(ep, 7, 7)
+                painter.drawText(
+                    QRectF(ep.x() - 7, ep.y() - 7, 14, 14),
+                    Qt.AlignmentFlag.AlignCenter,
+                    "E",
+                )
+
         painter.end()
 
     def _endpoint_pixel(self, room: Room, x: float, y: float) -> QPointF:
@@ -480,6 +495,10 @@ class RoomCanvasView(QWidget):
         self._btn_set_start = QPushButton("Set Hero Start...")
         self._btn_set_start.clicked.connect(self._on_set_start)
         bar.addWidget(self._btn_set_start)
+
+        self._btn_set_end = QPushButton("Set Hero End...")
+        self._btn_set_end.clicked.connect(self._on_set_end)
+        bar.addWidget(self._btn_set_end)
 
         self._chk_grid = QCheckBox("Grid")
         self._chk_grid.setChecked(True)
@@ -785,5 +804,16 @@ class RoomCanvasView(QWidget):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._undo_stack.push_and_execute(
                 SetStartPositionCommand(self._project, dlg.build_start_position())
+            )
+            self.model_changed.emit()
+
+    def _on_set_end(self) -> None:
+        if not self._project.rooms:
+            QMessageBox.information(self, "Hero End", "Create at least one room first.")
+            return
+        dlg = EndPositionDialog(self._project.rooms, self._project.end, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._undo_stack.push_and_execute(
+                SetEndPositionCommand(self._project, dlg.build_end_position())
             )
             self.model_changed.emit()

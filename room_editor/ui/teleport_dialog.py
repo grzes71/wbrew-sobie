@@ -20,6 +20,7 @@ from room_editor.model.project import (
     ROOM_WIDTH,
     Project,
     Room,
+    EndPosition,
     StartPosition,
     Teleport,
     TeleportEndpoint,
@@ -249,4 +250,67 @@ class StartPositionDialog(QDialog):
             room_id=int(self._room_combo.currentData()),
             x=self._sx.value(),
             y=self._sy.value(),
+        )
+
+
+class EndPositionDialog(QDialog):
+    """Choose (or clear) the optional hero end/finish room and (x, y) coordinates."""
+
+    def __init__(
+        self,
+        rooms: list[Room],
+        current: EndPosition | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Hero End Position")
+        self._rooms = sorted(rooms, key=lambda r: r.id)
+        self._cleared = False
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self._room_combo = QComboBox()
+        for r in self._rooms:
+            self._room_combo.addItem(f"{r.id}: {r.name}", r.id)
+
+        self._ex = QSpinBox()
+        self._ex.setRange(0, ROOM_WIDTH - 1)
+        self._ey = QSpinBox()
+        self._ey.setRange(0, ROOM_HEIGHT - 1)
+
+        if current is not None:
+            TeleportDialog._set_combo_room(self._room_combo, current.room_id)
+            self._ex.setValue(current.x)
+            self._ey.setValue(current.y)
+        else:
+            self._ex.setValue(2)
+            self._ey.setValue(17)
+
+        form.addRow("Room:", self._room_combo)
+        form.addRow(f"X (0..{ROOM_WIDTH - 1}):", self._ex)
+        form.addRow(f"Y (0..{ROOM_HEIGHT - 1}):", self._ey)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        clear_btn = buttons.addButton("Clear", QDialogButtonBox.ButtonRole.DestructiveRole)
+        clear_btn.setEnabled(current is not None)
+        clear_btn.clicked.connect(self._on_clear)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _on_clear(self) -> None:
+        self._cleared = True
+        self.accept()
+
+    def build_end_position(self) -> EndPosition | None:
+        if self._cleared:
+            return None
+        return EndPosition(
+            room_id=int(self._room_combo.currentData()),
+            x=self._ex.value(),
+            y=self._ey.value(),
         )

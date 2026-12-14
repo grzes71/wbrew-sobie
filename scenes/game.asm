@@ -398,6 +398,52 @@
 .endp
     .endif
 
+; ------------------------------------------------------------------------------
+; game_check_end_reached — Tests whether the hero overlaps the configured end
+;                          cell (END_ROOM, END_X, END_Y).
+; Outputs:
+;   C = 1 if END_ROOM != 0, cur_room_id == END_ROOM, and hero's playfield box
+;         [hx1, hx2) x [hy1, hy2) strictly overlaps [END_X*4, END_X*4+4) x
+;         [END_Y*8, END_Y*8+8);
+;   C = 0 otherwise.
+; Clobbers: A, pickup_hx1..pickup_hy2
+; ------------------------------------------------------------------------------
+    .ifndef END_ROOM
+END_ROOM                = 0
+    .endif
+    .ifndef END_X
+END_X                   = 0
+    .endif
+    .ifndef END_Y
+END_Y                   = 0
+    .endif
+
+.proc game_check_end_reached
+    lda #END_ROOM               ; 2  (2)  0 = end position disabled
+    beq @not_reached            ; 2/3(4/5)
+    cmp cur_room_id             ; 4  (8)  In the end room?
+    bne @not_reached            ; 2/3(10/11)
+    jsr pickup_compute_hero_box ; 6+      Compute hero PF box [hx1,hx2) x [hy1,hy2)
+    bcc @not_reached            ; 2/3     Hero outside playfield
+    lda pickup_hx1              ; 4       hx1 >= END_X*4 + 4 -> miss
+    cmp #(END_X * 4 + 4)        ; 2
+    bcs @not_reached            ; 2/3
+    lda #(END_X * 4)            ; 2       END_X*4 >= hx2 -> miss
+    cmp pickup_hx2              ; 4
+    bcs @not_reached            ; 2/3
+    lda pickup_hy1              ; 4       hy1 >= END_Y*8 + 8 -> miss
+    cmp #(END_Y * 8 + 8)        ; 2
+    bcs @not_reached            ; 2/3
+    lda #(END_Y * 8)            ; 2       END_Y*8 >= hy2 -> miss
+    cmp pickup_hy2              ; 4
+    bcs @not_reached            ; 2/3
+    sec                         ; 2       C = 1 (end position reached!)
+    rts                         ; 6
+@not_reached
+    clc                         ; 2       C = 0
+    rts                         ; 6
+.endp
+
 .proc game_update
     ; Keep top-of-frame DLI index synchronized every VBLANK
     lda #0
@@ -459,6 +505,11 @@
     jsr hero_hurt_update
     lda hero_energy
     beq @failure
+
+    ; 4a. Victory check: reaching configured end position (END_ROOM, END_X, END_Y)
+    ;     ends the game with STATE_GAME_OVER_SUCCESS (only if hero is still alive).
+    jsr game_check_end_reached
+    bcs @victory
 
     ; 5. Teleport / Room transition:
     ;    Pending door teleport takes priority over ordinary room-edge transitions.

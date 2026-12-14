@@ -2291,6 +2291,25 @@ def compile_project(
     start_x = _req_int(raw_start.get("x"), "start.x", min_val=0, max_val=ROOM_WIDTH - 1)
     start_y = _req_int(raw_start.get("y"), "start.y", min_val=0, max_val=ROOM_HEIGHT - 1)
 
+    # --- End position (optional; END_ROOM = 0 disables victory trigger) ---
+    raw_end = doc.get("end")
+    end_room = 0
+    end_x = 0
+    end_y = 0
+    if raw_end is not None:
+        if not isinstance(raw_end, Mapping):
+            raise RoomCompileError("Invalid 'end' position: expected mapping {room, x, y}.")
+        end_room = _req_int(raw_end.get("room"), "end.room", min_val=1, max_val=MAX_ROOMS)
+        if end_room not in rooms_by_id:
+            raise RoomCompileError(f"End position references unknown room ID {end_room}.")
+        end_x = _req_int(raw_end.get("x"), "end.x", min_val=0, max_val=ROOM_WIDTH - 1)
+        end_y = _req_int(raw_end.get("y"), "end.y", min_val=0, max_val=ROOM_HEIGHT - 1)
+        if (end_room, end_x, end_y) == (start_room, start_x, start_y):
+            warn(
+                "END_EQUALS_START",
+                f"End position ({end_x}, {end_y}) in room {end_room} matches start position.",
+            )
+
     # --- Graph & usage warnings ---
     placed_obj_ids = {inst.object_id for r in rooms for inst in r.raw_placed} | {
         oid for tp in teleports for oid in (tp.a_alt, tp.b_alt) if oid > 0
@@ -2386,6 +2405,11 @@ def compile_project(
         warn(
             "START_AT_BOTTOM_ROW",
             f"Start position y={start_y} is at the bottom row (nothing below the hero).",
+        )
+    if end_room != 0 and blocking_grids[end_room][end_y][end_x]:
+        warn(
+            "END_IN_BLOCKED_CELL",
+            f"End position ({end_x}, {end_y}) in room {end_room} lies inside a blockable cell.",
         )
 
     # --- Enemy Sprites, Strategies, Areas & Placements ---
@@ -2483,6 +2507,11 @@ def compile_project(
             f"START_ROOM              = {start_room}",
             f"START_X                 = {start_x}",
             f"START_Y                 = {start_y}",
+            "",
+            "; --- Hero End Position (END_ROOM = 0 -> disabled) ---",
+            f"END_ROOM                = {end_room}",
+            f"END_X                   = {end_x}",
+            f"END_Y                   = {end_y}",
             "",
         ]
     )
