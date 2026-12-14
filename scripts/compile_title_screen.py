@@ -241,6 +241,10 @@ def generate_asm(segments: Sequence[CharsetSegment], gen_dir: Path) -> str:
 
     lines.extend(
         [
+            "    .if * >= SCREEN_VRAM",
+            '        .error "$2000 segment (including title_screen_rle) overflows into SCREEN_VRAM ($3000)!"',
+            "    .endif",
+            "",
             "; --- Display Lists (1 KB aligned at $3400) ---",
             "    org $3400",
             *dlist_lines,

@@ -47,6 +47,13 @@ HERO_COMPILER       := scripts/compile_hero_sprites.py
 HERO_ASM_FILES      := $(GEN_DIR)/hero_defs.asm \
                        $(GEN_DIR)/hero_sprites.asm
 
+GAMEOVER_SUCCESS_PNG         := images/game-over-success.png
+GAMEOVER_SUCCESS_COMPILER    := scripts/compile_gameover_success.py
+GAMEOVER_SUCCESS_CHARSET_ASM := $(GEN_DIR)/gameover_success_charset.asm
+GAMEOVER_SUCCESS_DATA_ASM    := $(GEN_DIR)/gameover_success_data.asm
+GAMEOVER_SUCCESS_ASM_FILES   := $(GAMEOVER_SUCCESS_CHARSET_ASM) \
+                                $(GAMEOVER_SUCCESS_DATA_ASM)
+
 ASM_SRCS        := main.asm hardware.asm colors.asm zeropage.asm \
                    lib/rle.asm lib/pmg.asm lib/player.asm engine/input.asm engine/dli.asm engine/room.asm engine/anim.asm engine/hero.asm engine/enemies.asm engine/bullets.asm engine/sfx.asm engine/status.asm engine/pickups.asm engine/teleports.asm \
                    scenes/title.asm scenes/intro.asm scenes/game.asm scenes/gameover.asm
@@ -67,7 +74,7 @@ $(TITLE_JSON): $(TITLE_PNG) $(GAME_FONT) scripts/png_to_charset.py
 # ------------------------------------------------------------------------------
 # 2. Data compilation (JSON -> RLE ASM; YAML + PNGs -> Room & Charset ASM)
 # ------------------------------------------------------------------------------
-data: $(TITLE_DATA_ASM) $(ROOMS_ASM_FILES) $(INTRO_DATA_ASM) $(HERO_ASM_FILES)
+data: $(TITLE_DATA_ASM) $(ROOMS_ASM_FILES) $(INTRO_DATA_ASM) $(HERO_ASM_FILES) $(GAMEOVER_SUCCESS_ASM_FILES)
 
 $(TITLE_DATA_ASM): $(TITLE_JSON) scripts/compile_title_screen.py
 	@$(MKDIR) $(GEN_DIR)
@@ -85,6 +92,10 @@ $(HERO_ASM_FILES) &: $(HERO_SPRITE_JSON) $(HERO_COMPILER)
 	@$(MKDIR) $(GEN_DIR)
 	$(PYTHON) $(HERO_COMPILER) --input $(HERO_SPRITE_JSON) --out-dir $(GEN_DIR)
 
+$(GAMEOVER_SUCCESS_ASM_FILES) &: $(GAMEOVER_SUCCESS_PNG) $(GAMEOVER_SUCCESS_COMPILER) scripts/compile_title_screen.py
+	@$(MKDIR) $(GEN_DIR)
+	$(PYTHON) $(GAMEOVER_SUCCESS_COMPILER) --image $(GAMEOVER_SUCCESS_PNG) --gen-dir $(GEN_DIR) --charset-asm $(GAMEOVER_SUCCESS_CHARSET_ASM) --data-asm $(GAMEOVER_SUCCESS_DATA_ASM)
+
 # ------------------------------------------------------------------------------
 # 3. Audio compilation (Music DSL + arrangement JSON -> JSON IR -> MADS v2 SoA ASM)
 # ------------------------------------------------------------------------------
@@ -99,7 +110,7 @@ $(TITLE_MUSIC_JSON) $(TITLE_MUSIC_ASM): $(TITLE_DSL) $(TITLE_ARRANGEMENT) script
 # ------------------------------------------------------------------------------
 xex: $(TARGET)
 
-$(TARGET): $(ASM_SRCS) $(TITLE_DATA_ASM) $(TITLE_MUSIC_ASM) $(ROOMS_ASM_FILES) $(INTRO_DATA_ASM) $(HERO_ASM_FILES)
+$(TARGET): $(ASM_SRCS) $(TITLE_DATA_ASM) $(TITLE_MUSIC_ASM) $(ROOMS_ASM_FILES) $(INTRO_DATA_ASM) $(HERO_ASM_FILES) $(GAMEOVER_SUCCESS_ASM_FILES)
 	@$(MKDIR) $(GEN_DIR)
 	$(MADS) main.asm -o:$(TARGET) -l:$(GEN_DIR)/main.lst -t:$(GEN_DIR)/main.lab
 

@@ -389,6 +389,7 @@ state_update_hi
     icl 'engine/input.asm'
     icl 'engine/dli.asm'
     icl 'scenes/title.asm'
+    icl 'gen/gameover_success_data.asm'
 
     .if * >= SCREEN_VRAM
         .error "$2000 segment overflows into SCREEN_VRAM ($3000)!"
@@ -396,6 +397,9 @@ state_update_hi
 
 ; --- Auto-generated Title Screen Data, Display Lists ($3400) & Charsets ($4000) ---
     icl 'gen/title_screen_data.asm'
+
+; --- Auto-generated Game Over Success ANTIC 2 Charset ($4C00..$4FFF, 1 KB aligned) ---
+    icl 'gen/gameover_success_charset.asm'
 
 ; --- Audio Player and Title Music Data Segment ($5000) ---
     org $5000

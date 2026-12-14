@@ -57,6 +57,11 @@ INTRO_COLBK             = $C0       ; Kolor tła / ramki (COLBK / COLOR4)
 INTRO_COLPF2            = $C0       ; Kolor tła znaków w trybie ANTIC 2 (COLPF2 / COLOR2)
 INTRO_COLPF1            = $CE       ; Jasny kolor tekstu w trybie ANTIC 2 (COLPF1 / COLOR1)
 
+; --- Game Over Success Screen (STATE_GAME_OVER_SUCCESS, ANTIC Mode 2) Colors ---
+GAMEOVER_SUCCESS_COLBK  = $00       ; Kolor tła / ramki (COLBK / COLOR4)
+GAMEOVER_SUCCESS_COLPF2 = $00       ; Kolor tła znaków w trybie ANTIC 2 (COLPF2 / COLOR2)
+GAMEOVER_SUCCESS_COLPF1 = $0E       ; Jasny kolor ilustracji (COLPF1 / COLOR1)
+
 ; --- Gameplay Status Bar (STATE_GAME, ANTIC Mode 2) Colors ---
 STATUS_COLBK            = $00       ; Kolor tła / ramki na linii statusowej (COLBK / COLOR4)
 STATUS_COLPF2           = $00       ; Kolor tła znaków paska statusowego (COLPF2 / COLOR2)

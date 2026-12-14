@@ -37,7 +37,7 @@
   - `$3440..$3499` + `$349A..`: `room_dlist` (`$3440..$3463`, `36` B), `hero_jump_cooldown` (`$3464`, `1` B), `hero_fall_start_y` (`$3465`, `1` B; guarded `< cur_row_style`, `$3466..$3467` free), `cur_row_style` (`$3468..$347F`), `room_dli_style` (`$3480..$3497`, `24` B), `room_dli_count` (`$3498`, `1..24`), `cur_room_id` (`$3499`), `pickup_collected_bits` (`$349A..`, `PICKUP_BITMAP_CAP` B persistent collected-pickables bitmap, guarded `< $34E0`).
   - `$34E0..`: room animation runtime state, followed by local rectangle repair scratch (`rect_x..rect_buf_row`, `10` B) and `rect_repair_buf` (`RECT_REPAIR_BUF_CAP = MAX_OBJ_CELLS` B), followed by enemy DLI & runtime state SoA (`ENEMY_RAM_START..ENEMY_RAM_END`: `room_dli_flags`, `room_dli_en_area`, `cur_row_en_area`, `en_area_hpos2/3`, `en_area_col2/3`, `en_rng_vec`, and per-enemy state incl. `en_alive` sized by `MAX_ROOM_ENEMIES` / `MAX_ROOM_ENEMY_AREAS`), followed by hero bullets runtime state SoA (`BULLET_RAM_START..BULLET_RAM_END`, `33` B for `M0`/`M1`, guarded `< $3700`); `$3700..$37EF`: `room_block_map` / `room_ladder_map`; `$3800..$3FFF`: 2 KB single-line PMG buffer (`PMG_MISSILES` `$3B00` M0/M1 bullets, `PMG_P0`/`PMG_P1` hero, `PMG_P2`/`PMG_P3` enemies).
 - `main.asm` includes in strictly ascending `org` order (no location-counter backtracking):
-  - `$2000`: `lib/rle.asm`, `lib/pmg.asm`, `engine/input.asm`, `engine/dli.asm`, `scenes/title.asm`, title screen data (`$3400`, `$4000`).
+  - `$2000`: `lib/rle.asm`, `lib/pmg.asm`, `engine/input.asm`, `engine/dli.asm`, `scenes/title.asm`, `gen/gameover_success_data.asm` (ANTIC 2 Display List + RLE screen map), title screen data (`$3400`, `$4000..$4BFF`), `gen/gameover_success_charset.asm` (`$4C00..$4FFF`, 1 KB aligned ANTIC 2 charset trained via `atari-charset-trainer`).
   - `$5000`: `lib/player.asm` (POKEY music player), `gen/title_music.asm`.
   - `$6000`: `gen/charsets.asm`, `gen/*` data (styles, objects, rooms, teleports, animations, intro text, hero sprites, enemies), then `engine/room.asm`, `engine/anim.asm`, `engine/hero.asm`, `engine/enemies.asm`, `engine/bullets.asm`, `engine/sfx.asm`, `engine/status.asm`, `engine/pickups.asm`, `engine/teleports.asm`, `scenes/intro.asm`, `scenes/game.asm`, `scenes/gameover.asm`. (Status bar reuses `title_charset_2` at `$4800`; no separate `status_font` copy.)
 - Keep audio player code and song data isolated from dynamic buffers, sprite tables and graphics data.
@@ -61,8 +61,8 @@
 | `sprites/` | `project.sprite.json` (hero sprites SSOT), `enemies.sprite.json` |
 | `music/` | `title.dsl`, `title.arrangement.json` (music SSOT) |
 | `texts/intro.txt` | Intro text SSOT |
-| `images/`, `fonts/` | `title.png`, `castle.png`; `font.fnt` (game charset) |
-| `scripts/` | Compilers and tools: `rooms_compile.py`, `compile_enemies.py`, `compile_hero_sprites.py`, `compile_title_screen.py`, `compile_intro.py`, `compile_music.py`, `png_to_charset.py`, `check_memory.py` |
+| `images/`, `fonts/` | `title.png`, `castle.png`, `game-over-success.png`; `font.fnt` (game charset) |
+| `scripts/` | Compilers and tools: `rooms_compile.py`, `compile_enemies.py`, `compile_hero_sprites.py`, `compile_title_screen.py`, `compile_gameover_success.py`, `compile_intro.py`, `compile_music.py`, `png_to_charset.py`, `check_memory.py` |
 | `room_editor/` | PySide6 room editor; writes `rooms.yaml` |
 | `sprite_studio/` | PySide6 sprite/animation editor; writes `sprites/project.sprite.json` |
 | `tools/` | `render_room_png.py` |

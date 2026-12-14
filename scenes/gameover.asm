@@ -1,14 +1,14 @@
 ; ==============================================================================
 ; SCENES/GAMEOVER.ASM — Game Over States (FAILURE & SUCCESS)
-; Mode: ANTIC Mode 2 (single 40-column row centered vertically & horizontally)
-; Charset & Colors: Same as STATE_INTRO (title_charset_2, INTRO_COL*)
+;   - FAILURE: ANTIC Mode 2 single centered "GAME OVER" text row (title_charset_2)
+;   - SUCCESS: ANTIC Mode 2 full-screen 40x24 artwork (gameover_success_charset)
 ; ==============================================================================
 
 GAMEOVER_COLS       = INTRO_COLS
 GAMEOVER_TEXT_LEN   = 9
 GAMEOVER_TEXT_COL   = (GAMEOVER_COLS - GAMEOVER_TEXT_LEN) / 2
 
-; --- ANTIC Mode 2 Game Over Display List (21 bytes, 1 KB aligned) ---
+; --- ANTIC Mode 2 Game Over Failure Display List (21 bytes, 1 KB aligned) ---
 ; Standard Graphics 0 playfield is 192 scanlines after 3x DL_BLANK8 (24 lines).
 ; 14x DL_BLANK8 + DL_BLANK4 = 116 blank lines (24 + 92), centering the 8-line
 ; text row vertically (92 blank lines above, 92 below).
@@ -36,11 +36,13 @@ gameover_text
     .byte INTRO_SPACE_CODE + ('E' - 32)
     .byte INTRO_SPACE_CODE + ('R' - 32)
 
-.proc gameover_failure_enter
-    ; 1. Disable DLI and display DMA during screen setup
-    lda #$40
-    sta NMIEN
+; ------------------------------------------------------------------------------
+; gameover_reset_hardware — Blanks display, clears VBI flags, silences POKEY & PMG
+; ------------------------------------------------------------------------------
+.proc gameover_reset_hardware
+    ; 1. Disable NMI and display DMA, restore default OS Deferred VBI vector
     lda #0
+    sta NMIEN
     sta SDMCTL
     sta DMACTL
     sta zp_anim_active
@@ -50,8 +52,16 @@ gameover_text
     .ifdef BULLET_RAM_START
     sta zp_bul_vbi_dirty
     .endif
+    lda #<XITVBV
+    sta VVBLKD
+    lda #>XITVBV
+    sta VVBLKD+1
+    sta NMIRES
+    lda #$40
+    sta NMIEN
 
     ; 2. Silence POKEY & disable PMG
+    lda #0
     sta AUDCTL
     sta AUDF1
     sta AUDC1
@@ -82,6 +92,11 @@ gameover_text
     .ifdef BULLET_RAM_START
     jsr bullets_reset_full
     .endif
+    rts
+.endp
+
+.proc gameover_failure_enter
+    jsr gameover_reset_hardware
 
     ; 3. Set ANTIC 2 colors matching STATE_INTRO
     lda #INTRO_COLBK
@@ -114,7 +129,7 @@ gameover_text
     sta CHBAS
     sta CHBASE
 
-    ; 6. Install Game Over Display List
+    ; 6. Install Game Over Failure Display List
     lda #<gameover_dlist
     sta SDLSTL
     sta DLISTL
@@ -141,7 +156,55 @@ gameover_text
 .endp
 
 .proc gameover_success_enter
-    jsr gameover_failure_enter
+    jsr gameover_reset_hardware
+
+    ; 3. Set ANTIC 2 colors for Game Over Success artwork
+    lda #GAMEOVER_SUCCESS_COLBK
+    sta COLOR4
+    sta COLBK
+    lda #GAMEOVER_SUCCESS_COLPF2
+    sta COLOR2
+    sta COLPF2
+    lda #GAMEOVER_SUCCESS_COLPF1
+    sta COLOR1
+    sta COLPF1
+
+    ; 4. Decompress RLE 40x24 ANTIC 2 screen map into SCREEN_VRAM ($3000)
+    lda #<gameover_success_rle
+    sta zp_rle_src
+    lda #>gameover_success_rle
+    sta zp_rle_src+1
+    lda #<SCREEN_VRAM
+    sta zp_rle_dst
+    lda #>SCREEN_VRAM
+    sta zp_rle_dst+1
+    jsr rle_decompress
+
+    ; Clear ZP bytes shared between zp_rle_src ($89-$8A) and enemy VBI flags
+    lda #0
+    sta zp_en_vbi_active
+    sta zp_en_vbi_dirty
+    sta zp_dli_idx
+
+    ; 5. Point charset to trained ANTIC 2 Game Over Success charset ($4C00)
+    lda #>gameover_success_charset
+    sta CHBAS
+    sta CHBASE
+
+    ; 6. Install full-screen ANTIC 2 Display List
+    lda #<gameover_success_dlist
+    sta SDLSTL
+    sta DLISTL
+    lda #>gameover_success_dlist
+    sta SDLSTH
+    sta DLISTH
+
+    ; 7. Re-enable normal playfield DMA ($22) and VBI only ($40)
+    lda #$22
+    sta SDMCTL
+    sta DMACTL
+    lda #$40
+    sta NMIEN
     rts
 .endp
 
