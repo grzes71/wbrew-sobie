@@ -85,7 +85,7 @@ def test_live_build_free_ram_invariants_and_cli(capsys: pytest.CaptureFixture[st
     assert report.xex_bytes + report.runtime_ram_bytes + report.total_free_bytes == report.total_ram
     assert report.total_free_bytes > 0
 
-    # Verify free regions are strictly ascending, inside [$2000..$BFFF], and disjoint from XEX + runtime RAM
+    # Verify free regions are strictly ascending, inside [$1000..$BFFF], and disjoint from XEX + runtime RAM
     segments = parse_xex_segments(XEX_PATH)
     labels = parse_lab_symbols(LAB_PATH)
     occupied = extract_xex_regions(segments) + extract_runtime_ram_regions(labels)
@@ -106,11 +106,11 @@ def test_live_build_free_ram_invariants_and_cli(capsys: pytest.CaptureFixture[st
     assert rc == 0
     out = capsys.readouterr().out
     assert "Free RAM Report:" in out
-    assert f"Total free RAM ($2000..$BFFF): {report.total_free_bytes} bytes" in out
+    assert f"Total free RAM (${DEFAULT_RAM_START:04X}..${DEFAULT_RAM_END:04X}): {report.total_free_bytes} bytes" in out
 
     # format_free_ram_report min_gap filtering preserves total free RAM
     filtered = format_free_ram_report(report, binary_name=XEX_PATH.name, min_gap=64)
-    assert f"Total free RAM ($2000..$BFFF): {report.total_free_bytes} bytes" in filtered
+    assert f"Total free RAM (${DEFAULT_RAM_START:04X}..${DEFAULT_RAM_END:04X}): {report.total_free_bytes} bytes" in filtered
 
     # Hardware-unused 768 B below PMG_MISSILES (PMG_BASE..PMG_BASE+$2FF) must be reported as free RAM
     pmg_base = labels["PMG_BASE"]
@@ -136,7 +136,7 @@ def test_pmg_clear_preserves_unused_768b_and_clears_active_pmg() -> None:
 
     run_subroutine(mpu, labels["PMG_CLEAR"])
 
-    # Unused 768 B ($3800..$3AFF) must remain intact
+    # Unused 768 B (PMG_BASE..PMG_BASE+$2FF) must remain intact
     assert all(mem[addr] == 0xA5 for addr in range(pmg_base, pmg_missiles))
-    # Active hardware PMG buffers ($3B00..$3FFF, 1280 B) must be zeroed
+    # Active hardware PMG buffers (PMG_MISSILES..PMG_BASE+$7FF, 1280 B) must be zeroed
     assert all(mem[addr] == 0x00 for addr in range(pmg_missiles, pmg_end + 1))

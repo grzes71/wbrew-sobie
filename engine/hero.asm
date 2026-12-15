@@ -1,6 +1,6 @@
 ; ==============================================================================
 ; ENGINE/HERO.ASM — Hero 4-Color Sprite Physics, Animation & PMG Renderer
-; Target: MOS 6502 (official opcodes only), Single-Line PMG ($3800, $3C00=P0, $3D00=P1)
+; Target: MOS 6502 (official opcodes only), Single-Line PMG (PMG_BASE; P0=+$400, P1=+$500)
 ; ==============================================================================
 
 ; --- Screen / PMG Coordinate Constants ---
@@ -197,7 +197,7 @@ HERO_STEP_SND_TBL_LEN   = * - hero_step_snd_tbl
     .endif
 
 ; ------------------------------------------------------------------------------
-; hero_pmg_clear — Clears all 256 bytes of PMG_P0 ($3C00..$3CFF) and PMG_P1 ($3D00..$3DFF)
+; hero_pmg_clear — Clears all 256 bytes of PMG_P0 and PMG_P1
 ; ------------------------------------------------------------------------------
 .proc hero_pmg_clear
     lda #0

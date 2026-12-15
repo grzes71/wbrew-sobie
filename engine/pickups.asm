@@ -1,6 +1,6 @@
 ; ==============================================================================
 ; ENGINE/PICKUPS.ASM — Pickable Objects Collection & COLPF3 Hazard Damage
-; Target: MOS 6502 (official opcodes only), fixed RAM bitmap ($349A+)
+; Target: MOS 6502 (official opcodes only), fixed RAM bitmap (pickup_collected_bits)
 ; ==============================================================================
 
 ; --- Tunable COLPF3 Hazard Constants ---

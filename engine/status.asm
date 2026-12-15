@@ -1,6 +1,6 @@
 ; ==============================================================================
 ; ENGINE/STATUS.ASM — Gameplay Status Bar (ANTIC Mode 2) Logic & Renderer
-; Target: MOS 6502 (official opcodes only), 40-col STATUS_LINE_VRAM ($33C0..$33E7)
+; Target: MOS 6502 (official opcodes only), 40-col STATUS_LINE_VRAM (40 B)
 ; ==============================================================================
 
 ; --- Status Bar Layout & Value Constants ---
