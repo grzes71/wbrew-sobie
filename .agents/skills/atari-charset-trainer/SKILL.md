@@ -34,7 +34,8 @@ Or from a clone: `python main.py <command> ...` (same arguments). Dependencies: 
 - `antic45`: pixel value 3 is PF2. `antic45_strict`: screen codes 128..255 reuse glyphs
   0..127 but draw value 3 as PF3; the screen map uses that bank when it fits better.
 - Every mode uses 128 glyphs per 1 KB charset: screen code bit 7 selects PF3 (ANTIC 4/5) or
-  inverse video (ANTIC 2), so keep `--glyphs` at 128 or less.
+  inverse video (ANTIC 2), so keep `--glyphs` at 128 or less. Use `--inverse` in `antic2`
+  to let the trainer use inverse video (needs CHACTL `$2F3` bit 1 set, the OS default).
 - A full ANTIC 4 screen is 160x192 px = 40x24 characters; ANTIC 2 is 320x192 px.
 - Pixels in ANTIC 4/5 are twice as wide as tall; artwork should be drawn at 160 px width.
 
@@ -123,6 +124,7 @@ lower is better. Use it to compare settings before committing assets.
 | `--restarts N` | 1 | Train N times, keep the best (small gains, N times slower). |
 | `--blur`, `--hamming-weight` | 1.5, 0.25 | Perceptual metric tuning; higher hamming weight keeps exact pixels. |
 | `--cost-matrix "0,1;1,0"` | none | Custom per-colour error costs (not with `perceptual`). |
+| `--inverse` | off | `antic2` only: glyphs may also be shown in inverse video (screen codes 128..255), e.g. a solid block reuses the space glyph. Recommended for GR.0 art. |
 | `--init kmeans++\|random` | kmeans++ | `random` reproduces pre-1.2.0 seeding. |
 
 Training is randomised and `train` is not seeded, so two runs can differ slightly. For

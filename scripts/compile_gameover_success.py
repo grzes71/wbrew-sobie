@@ -16,7 +16,7 @@ from PIL import Image
 from dataset import Dataset
 from exporter import export_all, save_model
 from fit import fit_charset
-from metrics import HammingMetric, PerceptualMetric
+from metrics import HammingMetric, InverseAwareMetric, PerceptualMetric
 from simulator import run_simulation
 
 # Allow running both as `python scripts/compile_gameover_success.py` and as `from scripts.compile_gameover_success import ...`
@@ -111,6 +111,7 @@ def train_antic2_screen(
     metric_name: str = "hamming",
     algorithm: str = "kmeans",
     refine: bool = True,
+    inverse: bool = True,
     restarts: int = 1,
     seed: int = 0,
 ) -> TrainedScreenResult:
@@ -151,10 +152,11 @@ def train_antic2_screen(
         metric = PerceptualMetric(
             ds.colormap, ds.palette_size, pixel_aspect=ds.mode_spec.pixel_aspect
         )
-        metric_config = metric.config()
     else:
         metric = HammingMetric()
-        metric_config = None
+    if inverse:
+        metric = InverseAwareMetric(metric, ds.palette_size)
+    metric_config = metric.config() if hasattr(metric, "config") else None
 
     trained_glyphs, iters = fit_charset(
         ds.blocks,
@@ -194,9 +196,9 @@ def train_antic2_screen(
         raise GameOverSuccessCompileError(
             f"ERROR: Expected {ANTIC2_SCREEN_SIZE} screen bytes, got {len(screen_bytes)}."
         )
-    if any(b >= MAX_ANTIC2_GLYPHS for b in screen_bytes):
+    if not inverse and any(b >= MAX_ANTIC2_GLYPHS for b in screen_bytes):
         raise GameOverSuccessCompileError(
-            "ERROR: Exported ANTIC 2 screen map contains screen code >= 128."
+            "ERROR: Exported ANTIC 2 screen map contains screen code >= 128 without --inverse."
         )
 
     rle_bytes = rle_compress(screen_bytes)
@@ -308,6 +310,7 @@ def compile_gameover_success(
     metric_name: str = "hamming",
     algorithm: str = "kmeans",
     refine: bool = True,
+    inverse: bool = True,
     restarts: int = 1,
     seed: int = 0,
 ) -> TrainedScreenResult:
@@ -323,6 +326,7 @@ def compile_gameover_success(
         metric_name=metric_name,
         algorithm=algorithm,
         refine=refine,
+        inverse=inverse,
         restarts=restarts,
         seed=seed,
     )
@@ -424,6 +428,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable pixel-level glyph refinement.",
     )
     parser.add_argument(
+        "--no-inverse",
+        action="store_true",
+        help="Disable ANTIC 2 inverse video (screen codes 128..255).",
+    )
+    parser.add_argument(
         "--restarts",
         type=int,
         default=1,
@@ -455,6 +464,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             metric_name=args.metric,
             algorithm=args.algorithm,
             refine=not args.no_refine,
+            inverse=not args.no_inverse,
             restarts=args.restarts,
             seed=args.seed,
         )

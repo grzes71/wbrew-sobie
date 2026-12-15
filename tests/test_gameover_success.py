@@ -134,11 +134,11 @@ def test_compile_gameover_success_synthetic_determinism_and_padding(tmp_path: Pa
     assert res_a.screen_bytes == res_b.screen_bytes
     assert res_a.rle_bytes == res_b.rle_bytes
 
-    # Hardware constraints: 1024 B padded charset, 960 B screen codes < 128, lossless RLE
+    # Hardware constraints: 1024 B padded charset, 960 B screen codes (0..15 or inverted 128..143), lossless RLE
     assert len(res_a.charset_bytes) == CHARSET_BYTES
     assert res_a.charset_bytes[16 * 8 :] == b"\x00" * (CHARSET_BYTES - 16 * 8)
     assert len(res_a.screen_bytes) == ANTIC2_SCREEN_SIZE
-    assert max(res_a.screen_bytes) < 16
+    assert all((b & 0x7F) < 16 for b in res_a.screen_bytes)
     assert rle_decompress(res_a.rle_bytes) == list(res_a.screen_bytes)
     assert res_a.pixel_error_pct == 0.0
 
@@ -195,7 +195,7 @@ def test_gameover_success_enter_sets_antic2_graphics_and_decompresses_vram(
     assert SCREEN_BIN_PATH.exists(), f"Missing {SCREEN_BIN_PATH}; run 'make all' first."
     expected_screen = list(SCREEN_BIN_PATH.read_bytes())
     assert len(expected_screen) == ANTIC2_SCREEN_SIZE
-    assert all(0 <= code < 128 for code in expected_screen)
+    assert all(0 <= code <= 255 for code in expected_screen)
 
     # Pollute VRAM, colors, charset, PMG, POKEY, and VBI flags to verify full clean reset
     vram = labels["SCREEN_VRAM"]
@@ -205,8 +205,8 @@ def test_gameover_success_enter_sets_antic2_graphics_and_decompresses_vram(
     mem[labels["COLOR2"]] = 0x55
     mem[labels["COLOR4"]] = 0x55
     mem[labels["CHBAS"]] = 0xE0
-    mem[labels["CHACT"]] = 0x02
-    mem[labels["CHACTL"]] = 0x02
+    mem[labels["CHACT"]] = 0x00
+    mem[labels["CHACTL"]] = 0x00
     mem[labels["GRACTL"]] = 0x03
     mem[labels["AUDC1"]] = 0xAF
     mem[labels["AUDC4"]] = 0xAF
@@ -232,12 +232,12 @@ def test_gameover_success_enter_sets_antic2_graphics_and_decompresses_vram(
     assert mem[labels["COLOR1"]] == labels["GAMEOVER_SUCCESS_COLPF1"]
     assert mem[labels["COLPF1"]] == labels["GAMEOVER_SUCCESS_COLPF1"]
 
-    # 3. Charset points to gameover_success_charset ($4C00)
+    # 3. Charset points to gameover_success_charset ($4C00) with inverse video enabled ($02)
     expected_chbase = (labels["GAMEOVER_SUCCESS_CHARSET"] >> 8) & 0xFF
     assert mem[labels["CHBAS"]] == expected_chbase
     assert mem[labels["CHBASE"]] == expected_chbase
-    assert mem[labels["CHACT"]] == 0x00
-    assert mem[labels["CHACTL"]] == 0x00
+    assert mem[labels["CHACT"]] == 0x02
+    assert mem[labels["CHACTL"]] == 0x02
 
     # 4. Display List points to gameover_success_dlist (1 KB-safe, 40x24 ANTIC Mode 2, no DLI)
     dlist = labels["GAMEOVER_SUCCESS_DLIST"]

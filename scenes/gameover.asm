@@ -187,9 +187,13 @@ gameover_text
     sta zp_dli_idx
 
     ; 5. Point charset to trained ANTIC 2 Game Over Success charset ($4C00)
+    ;    and enable inverse video (CHACTL bit 1 = $02) for screen codes 128..255
     lda #>gameover_success_charset
     sta CHBAS
     sta CHBASE
+    lda #$02
+    sta CHACT
+    sta CHACTL
 
     ; 6. Install full-screen ANTIC 2 Display List
     lda #<gameover_success_dlist
