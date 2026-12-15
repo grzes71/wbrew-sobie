@@ -42,6 +42,7 @@ GEN_DIR = ROOT_DIR / "gen"
 CHARSET_BIN_PATH = GEN_DIR / "gameover_success_charset.bin"
 SCREEN_BIN_PATH = GEN_DIR / "gameover_success_screen.bin"
 TEXT_BIN_PATH = GEN_DIR / "gameover_success_text.bin"
+MUSIC_BIN_PATH = GEN_DIR / "gameover_success_music.bin"
 
 
 def _make_indexed_png(path: Path, pixels: np.ndarray, palette: list[int] | None = None) -> Path:
@@ -266,17 +267,24 @@ def test_generate_asm_helpers_emit_valid_guards() -> None:
 def test_gameover_success_charset_placement_and_bytes(
     emu: tuple[MPU, bytearray, dict[str, int]],
 ) -> None:
-    """Verify gameover_success_charset sits 1 KB aligned at $4C00..$4FFF and matches charset.bin."""
-    _, mem, labels = emu
+    """Charset + music are LZB-packed in the XEX and unpacked by gameover_success_enter
+    into the low scene buffer ($0800..$0FFF), which is not part of the XEX image."""
+    mpu, mem, labels = emu
     assert CHARSET_BIN_PATH.exists(), f"Missing {CHARSET_BIN_PATH}; run 'make all' first."
     expected_charset = CHARSET_BIN_PATH.read_bytes()
     assert len(expected_charset) == CHARSET_BYTES
+    expected_music = MUSIC_BIN_PATH.read_bytes()
 
     cs_addr = labels["GAMEOVER_SUCCESS_CHARSET"]
+    song = labels["GAMEOVER_SUCCESS_SONG_DATA"]
     assert (cs_addr & 0x03FF) == 0, f"GAMEOVER_SUCCESS_CHARSET (${cs_addr:04X}) must be 1 KB aligned"
-    assert cs_addr >= labels["TITLE_CHARSET_2"] + CHARSET_BYTES
-    assert cs_addr + CHARSET_BYTES <= 0x5000
+    assert labels["SCENE_BUF"] <= cs_addr and cs_addr + CHARSET_BYTES <= song
+    assert song + len(expected_music) <= labels["SCENE_BUF_END"] <= labels["SCREEN_VRAM"]
+    assert not any(mem[cs_addr : labels["SCENE_BUF_END"]]), "scene buffer must not be loaded by the XEX"
+
+    run_subroutine(mpu, labels["GAMEOVER_SUCCESS_ENTER"], max_steps=2_000_000)
     assert bytes(mem[cs_addr : cs_addr + CHARSET_BYTES]) == expected_charset
+    assert bytes(mem[song : song + len(expected_music)]) == expected_music
 
 
 def test_gameover_success_enter_sets_antic2_graphics_and_decompresses_vram(
@@ -402,14 +410,16 @@ def test_gameover_success_dli_switches_to_title_charset_2(
 def test_gameover_success_update_and_return_to_title_preserves_charsets(
     emu: tuple[MPU, bytearray, dict[str, int]],
 ) -> None:
-    """Verify gameover_success_update waits for FIRE and returning to TITLE preserves all charsets."""
+    """gameover_success_update waits for FIRE; returning to TITLE re-unpacks the title
+    charsets over the shared scene buffer and leaves the resident title_charset_2 intact."""
     mpu, mem, labels = emu
-    title_cs0 = bytes(mem[labels["TITLE_CHARSET_0"] : labels["TITLE_CHARSET_0"] + CHARSET_BYTES])
-    title_cs1 = bytes(mem[labels["TITLE_CHARSET_1"] : labels["TITLE_CHARSET_1"] + CHARSET_BYTES])
+    title_cs0 = (GEN_DIR / "title_charset_0.fnt").read_bytes()
+    title_cs1 = (GEN_DIR / "title_charset_1.fnt").read_bytes()
     title_cs2 = bytes(mem[labels["TITLE_CHARSET_2"] : labels["TITLE_CHARSET_2"] + CHARSET_BYTES])
-    go_cs = bytes(mem[labels["GAMEOVER_SUCCESS_CHARSET"] : labels["GAMEOVER_SUCCESS_CHARSET"] + CHARSET_BYTES])
+    go_cs = CHARSET_BIN_PATH.read_bytes()
 
-    run_subroutine(mpu, labels["GAMEOVER_SUCCESS_ENTER"])
+    run_subroutine(mpu, labels["GAMEOVER_SUCCESS_ENTER"], max_steps=2_000_000)
+    assert bytes(mem[labels["GAMEOVER_SUCCESS_CHARSET"] : labels["GAMEOVER_SUCCESS_CHARSET"] + CHARSET_BYTES]) == go_cs
 
     # No FIRE -> stays in current state (zp_next_state untouched)
     mem[labels["ZP_NEXT_STATE"]] = labels["STATE_NONE"]
@@ -422,12 +432,11 @@ def test_gameover_success_update_and_return_to_title_preserves_charsets(
     run_subroutine(mpu, labels["GAMEOVER_SUCCESS_UPDATE"])
     assert mem[labels["ZP_NEXT_STATE"]] == labels["STATE_TITLE_SCREEN"]
 
-    # Entering TITLE_SCREEN afterwards must leave all charsets untouched
-    run_subroutine(mpu, labels["TITLE_ENTER"])
+    # Entering TITLE_SCREEN afterwards restores the title charsets in the scene buffer
+    run_subroutine(mpu, labels["TITLE_ENTER"], max_steps=2_000_000)
     assert bytes(mem[labels["TITLE_CHARSET_0"] : labels["TITLE_CHARSET_0"] + CHARSET_BYTES]) == title_cs0
     assert bytes(mem[labels["TITLE_CHARSET_1"] : labels["TITLE_CHARSET_1"] + CHARSET_BYTES]) == title_cs1
     assert bytes(mem[labels["TITLE_CHARSET_2"] : labels["TITLE_CHARSET_2"] + CHARSET_BYTES]) == title_cs2
-    assert bytes(mem[labels["GAMEOVER_SUCCESS_CHARSET"] : labels["GAMEOVER_SUCCESS_CHARSET"] + CHARSET_BYTES]) == go_cs
 
 
 def test_compile_music_label_prefix_rewrite() -> None:

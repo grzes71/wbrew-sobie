@@ -169,7 +169,7 @@ gameover_text
     sta COLOR1
     sta COLPF1
 
-    ; 4. Decompress RLE 40x24 ANTIC 2 screen map into SCREEN_VRAM ($3000)
+    ; 4. Decompress RLE 40x24 ANTIC 2 screen map into SCREEN_VRAM
     lda #<gameover_success_rle
     sta zp_rle_src
     lda #>gameover_success_rle
@@ -180,13 +180,34 @@ gameover_text
     sta zp_rle_dst+1
     jsr rle_decompress
 
-    ; Clear ZP bytes shared between zp_rle_src ($89-$8A) and enemy VBI flags
+    ; 4b. Unpack the ANTIC 2 charset and the victory music into the low scene
+    ;     buffer (overwrites the unpacked title charsets; title_enter re-unpacks)
+    lda #<gameover_success_charset_lzb
+    sta zp_lzb_src
+    lda #>gameover_success_charset_lzb
+    sta zp_lzb_src+1
+    lda #<GAMEOVER_CHARSET_BUF
+    sta zp_lzb_dst
+    lda #>GAMEOVER_CHARSET_BUF
+    sta zp_lzb_dst+1
+    jsr lzb_unpack
+    lda #<gameover_success_music_lzb
+    sta zp_lzb_src
+    lda #>gameover_success_music_lzb
+    sta zp_lzb_src+1
+    lda #<GAMEOVER_MUSIC_BUF
+    sta zp_lzb_dst
+    lda #>GAMEOVER_MUSIC_BUF
+    sta zp_lzb_dst+1
+    jsr lzb_unpack
+
+    ; Clear ZP bytes shared between zp_rle_src/zp_lzb_* ($89-$90) and enemy VBI state
     lda #0
     sta zp_en_vbi_active
     sta zp_en_vbi_dirty
     sta zp_dli_idx
 
-    ; 5. Point charset to trained ANTIC 2 Game Over Success charset ($4C00)
+    ; 5. Point charset to trained ANTIC 2 Game Over Success charset (unpacked)
     ;    and enable inverse video (CHACTL bit 1 = $02) for screen codes 128..255
     lda #>gameover_success_charset
     sta CHBAS

@@ -40,7 +40,6 @@ def test_title_display_lists_stay_in_one_1kb_page() -> None:
     end = labels["TITLE_DLISTS_END"] - 1
     assert end - start + 1 == 64
     assert start & 0xFC00 == end & 0xFC00
-    assert end < labels["TITLE_CHARSET_0"]
 
 
 def test_main_forces_cold_start_on_reset() -> None:

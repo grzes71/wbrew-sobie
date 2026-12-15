@@ -59,14 +59,20 @@ GAMEOVER_SUCCESS_CHARSET_ASM := $(GEN_DIR)/gameover_success_charset.asm
 GAMEOVER_SUCCESS_DATA_ASM    := $(GEN_DIR)/gameover_success_data.asm
 GAMEOVER_SUCCESS_ASM_FILES   := $(GAMEOVER_SUCCESS_CHARSET_ASM) \
                                 $(GAMEOVER_SUCCESS_DATA_ASM)
+GAMEOVER_SUCCESS_CHARSET_BIN := $(GEN_DIR)/gameover_success_charset.bin
+
+SCENE_PACKER                 := scripts/pack_scene_assets.py
+GAMEOVER_MUSIC_RELOC_ASM     := $(GEN_DIR)/gameover_success_music_reloc.asm
+GAMEOVER_MUSIC_BIN           := $(GEN_DIR)/gameover_success_music.bin
+SCENE_PACKS_ASM              := $(GEN_DIR)/scene_packs.asm
 
 ASM_SRCS        := main.asm hardware.asm colors.asm zeropage.asm \
-                   lib/rle.asm lib/pmg.asm lib/player.asm engine/input.asm engine/dli.asm engine/room.asm engine/anim.asm engine/hero.asm engine/enemies.asm engine/bullets.asm engine/sfx.asm engine/status.asm engine/pickups.asm engine/teleports.asm \
+                   lib/rle.asm lib/lzb.asm lib/pmg.asm lib/player.asm engine/input.asm engine/dli.asm engine/room.asm engine/anim.asm engine/hero.asm engine/enemies.asm engine/bullets.asm engine/sfx.asm engine/status.asm engine/pickups.asm engine/teleports.asm \
                    scenes/title.asm scenes/intro.asm scenes/game.asm scenes/gameover.asm
 
-.PHONY: all assets data audio xex tests test check_memory free_ram run clean
+.PHONY: all assets data audio pack xex tests test check_memory free_ram run clean
 
-all: assets data audio xex tests check_memory free_ram
+all: assets data audio pack xex tests check_memory free_ram
 
 # ------------------------------------------------------------------------------
 # 1. Assets conversion (PNG -> Antic 4 .fnt charsets + JSON metadata)
@@ -116,11 +122,27 @@ $(GAMEOVER_SUCCESS_MUSIC_JSON) $(GAMEOVER_SUCCESS_MUSIC_ASM): $(GAMEOVER_SUCCESS
 	$(PYTHON) scripts/compile_music.py --dsl $(GAMEOVER_SUCCESS_DSL) --arrangement $(GAMEOVER_SUCCESS_ARRANGEMENT) --json-output $(GAMEOVER_SUCCESS_MUSIC_JSON) --asm-output $(GAMEOVER_SUCCESS_MUSIC_ASM) --label-prefix gameover_success_song_data
 
 # ------------------------------------------------------------------------------
+# 3b. Scene asset packing (LZB): title charsets 0..N-2, Game Over Success charset
+#     and music (relocated to its runtime buffer), unpacked into $0800..$0FFF
+# ------------------------------------------------------------------------------
+pack: $(SCENE_PACKS_ASM)
+
+$(GAMEOVER_MUSIC_RELOC_ASM): $(SCENE_PACKER)
+	@$(MKDIR) $(GEN_DIR)
+	$(PYTHON) $(SCENE_PACKER) music-reloc --music-asm $(GAMEOVER_SUCCESS_MUSIC_ASM) --output $@
+
+$(GAMEOVER_MUSIC_BIN): $(GAMEOVER_MUSIC_RELOC_ASM) $(GAMEOVER_SUCCESS_MUSIC_ASM)
+	$(MADS) $(GAMEOVER_MUSIC_RELOC_ASM) -o:$@
+
+$(SCENE_PACKS_ASM): $(TITLE_JSON) $(GAMEOVER_SUCCESS_ASM_FILES) $(GAMEOVER_MUSIC_BIN) $(SCENE_PACKER) scripts/lzb.py
+	$(PYTHON) $(SCENE_PACKER) pack --gen-dir $(GEN_DIR) --title-json $(TITLE_JSON) --gameover-charset $(GAMEOVER_SUCCESS_CHARSET_BIN) --gameover-music $(GAMEOVER_MUSIC_BIN) --asm-output $@
+
+# ------------------------------------------------------------------------------
 # 4. Binary assembly (MADS)
 # ------------------------------------------------------------------------------
 xex: $(TARGET)
 
-$(TARGET): $(ASM_SRCS) $(TITLE_DATA_ASM) $(TITLE_MUSIC_ASM) $(GAMEOVER_SUCCESS_MUSIC_ASM) $(ROOMS_ASM_FILES) $(INTRO_DATA_ASM) $(HERO_ASM_FILES) $(GAMEOVER_SUCCESS_ASM_FILES)
+$(TARGET): $(ASM_SRCS) $(TITLE_DATA_ASM) $(TITLE_MUSIC_ASM) $(GAMEOVER_SUCCESS_MUSIC_ASM) $(ROOMS_ASM_FILES) $(INTRO_DATA_ASM) $(HERO_ASM_FILES) $(GAMEOVER_SUCCESS_ASM_FILES) $(SCENE_PACKS_ASM)
 	@$(MKDIR) $(GEN_DIR)
 	$(MADS) main.asm -o:$(TARGET) -l:$(GEN_DIR)/main.lst -t:$(GEN_DIR)/main.lab
 
