@@ -94,7 +94,7 @@ $(HERO_ASM_FILES) &: $(HERO_SPRITE_JSON) $(HERO_COMPILER)
 
 $(GAMEOVER_SUCCESS_ASM_FILES) &: $(GAMEOVER_SUCCESS_PNG) $(GAMEOVER_SUCCESS_COMPILER) scripts/compile_title_screen.py
 	@$(MKDIR) $(GEN_DIR)
-	$(PYTHON) $(GAMEOVER_SUCCESS_COMPILER) --image $(GAMEOVER_SUCCESS_PNG) --gen-dir $(GEN_DIR) --charset-asm $(GAMEOVER_SUCCESS_CHARSET_ASM) --data-asm $(GAMEOVER_SUCCESS_DATA_ASM)
+	$(PYTHON) $(GAMEOVER_SUCCESS_COMPILER) --image $(GAMEOVER_SUCCESS_PNG) --gen-dir $(GEN_DIR) --charset-asm $(GAMEOVER_SUCCESS_CHARSET_ASM) --data-asm $(GAMEOVER_SUCCESS_DATA_ASM) --glyph-grid 2x2 --restarts 5
 
 # ------------------------------------------------------------------------------
 # 3. Audio compilation (Music DSL + arrangement JSON -> JSON IR -> MADS v2 SoA ASM)

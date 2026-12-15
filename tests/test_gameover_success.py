@@ -115,6 +115,8 @@ def test_compile_gameover_success_synthetic_determinism_and_padding(tmp_path: Pa
         data_asm_path=gen_a / "data.asm",
         glyphs=16,
         metric_name="hamming",
+        glyph_grid=None,
+        restarts=1,
         seed=0,
     )
 
@@ -126,6 +128,8 @@ def test_compile_gameover_success_synthetic_determinism_and_padding(tmp_path: Pa
         data_asm_path=gen_b / "data.asm",
         glyphs=16,
         metric_name="hamming",
+        glyph_grid=None,
+        restarts=1,
         seed=0,
     )
 
@@ -151,6 +155,45 @@ def test_compile_gameover_success_synthetic_determinism_and_padding(tmp_path: Pa
     assert "gameover_success_dlist" in data_asm
     assert "gameover_success_rle" in data_asm
     assert ":23 dta DL_MODE_2" in data_asm
+
+
+def test_compile_gameover_success_glyph_grid_2x2_and_validation(tmp_path: Path) -> None:
+    """glyph_grid='2x2' enforces 2x2 fat-pixel glyphs and rejects invalid grid specs."""
+    png_path = _make_indexed_png(tmp_path / "art.png", _make_synthetic_antic2_art())
+    gen_dir = tmp_path / "gen_grid"
+
+    res = compile_gameover_success(
+        image_path=png_path,
+        gen_dir=gen_dir,
+        charset_asm_path=gen_dir / "cs.asm",
+        data_asm_path=gen_dir / "data.asm",
+        glyphs=16,
+        metric_name="hamming",
+        glyph_grid="2x2",
+        restarts=2,
+        seed=0,
+    )
+
+    # Every 8-byte glyph must consist of 2x2 fat pixels: row pairs equal & bit pairs equal
+    for g in range(res.glyph_count):
+        glyph_bytes = res.charset_bytes[g * 8 : (g + 1) * 8]
+        for row in range(0, 8, 2):
+            assert glyph_bytes[row] == glyph_bytes[row + 1]
+            b = glyph_bytes[row]
+            for shift in (6, 4, 2, 0):
+                pair = (b >> shift) & 0x03
+                assert pair in (0x00, 0x03)
+
+    with pytest.raises(GameOverSuccessCompileError, match="Invalid --glyph-grid"):
+        compile_gameover_success(
+            image_path=png_path,
+            gen_dir=tmp_path / "gen_bad",
+            charset_asm_path=tmp_path / "bad_cs.asm",
+            data_asm_path=tmp_path / "bad_data.asm",
+            glyphs=16,
+            glyph_grid="3x3",
+            restarts=1,
+        )
 
 
 def test_generate_asm_helpers_emit_valid_guards() -> None:

@@ -124,6 +124,7 @@ lower is better. Use it to compare settings before committing assets.
 | `--restarts N` | 1 | Train N times, keep the best (small gains, N times slower). |
 | `--blur`, `--hamming-weight` | 1.5, 0.25 | Perceptual metric tuning; higher hamming weight keeps exact pixels. |
 | `--cost-matrix "0,1;1,0"` | none | Custom per-colour error costs (not with `perceptual`). |
+| `--glyph-grid WxH` | none | Learned glyphs made of WxH "fat pixels" (e.g. `2x2`: 4x4 cells per 8x8 glyph). Train once on many images, then reuse the charset via `--pin` for new images. |
 | `--inverse` | off | `antic2` only: glyphs may also be shown in inverse video (screen codes 128..255), e.g. a solid block reuses the space glyph. Recommended for GR.0 art. |
 | `--init kmeans++\|random` | kmeans++ | `random` reproduces pre-1.2.0 seeding. |
 

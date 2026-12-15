@@ -15,9 +15,10 @@ from PIL import Image
 
 from dataset import Dataset
 from exporter import export_all, save_model
-from fit import fit_charset
+from fit import fit_charset, parse_glyph_grid
 from metrics import HammingMetric, InverseAwareMetric, PerceptualMetric
 from simulator import run_simulation
+from trainer import check_glyph_grid
 
 # Allow running both as `python scripts/compile_gameover_success.py` and as `from scripts.compile_gameover_success import ...`
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -112,7 +113,8 @@ def train_antic2_screen(
     algorithm: str = "kmeans",
     refine: bool = True,
     inverse: bool = True,
-    restarts: int = 1,
+    glyph_grid: str | None = "2x2",
+    restarts: int = 5,
     seed: int = 0,
 ) -> TrainedScreenResult:
     """Run atari-charset-trainer in ANTIC 2 mode on a single PNG and return binary assets."""
@@ -133,6 +135,12 @@ def train_antic2_screen(
     if restarts < 1:
         raise GameOverSuccessCompileError(f"ERROR: --restarts must be >= 1, got {restarts}.")
 
+    glyph_grid_norm = None if glyph_grid in (None, "", "none", "NONE") else glyph_grid
+    try:
+        glyph_grid_cell = parse_glyph_grid(glyph_grid_norm)
+    except ValueError as exc:
+        raise GameOverSuccessCompileError(f"ERROR: Invalid --glyph-grid '{glyph_grid}': {exc}") from exc
+
     # Isolate the single target PNG so Dataset only trains on this screen
     if work_dir.exists():
         shutil.rmtree(work_dir)
@@ -147,6 +155,10 @@ def train_antic2_screen(
 
     np.random.seed(seed)
     ds = Dataset(str(input_dir), mode="antic2")
+    try:
+        check_glyph_grid(glyph_grid_cell, (8, ds.mode_spec.block_width))
+    except ValueError as exc:
+        raise GameOverSuccessCompileError(f"ERROR: Invalid --glyph-grid '{glyph_grid}': {exc}") from exc
 
     if metric_name == "perceptual":
         metric = PerceptualMetric(
@@ -166,6 +178,7 @@ def train_antic2_screen(
         refine=refine,
         palette_size=ds.palette_size,
         restarts=restarts,
+        glyph_grid=glyph_grid_cell,
     )
 
     model_path = out_dir / "charset.model"
@@ -311,7 +324,8 @@ def compile_gameover_success(
     algorithm: str = "kmeans",
     refine: bool = True,
     inverse: bool = True,
-    restarts: int = 1,
+    glyph_grid: str | None = "2x2",
+    restarts: int = 5,
     seed: int = 0,
 ) -> TrainedScreenResult:
     """Train charset + screen map with atari-charset-trainer and emit binary + MADS ASM outputs."""
@@ -327,6 +341,7 @@ def compile_gameover_success(
         algorithm=algorithm,
         refine=refine,
         inverse=inverse,
+        glyph_grid=glyph_grid,
         restarts=restarts,
         seed=seed,
     )
@@ -433,10 +448,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable ANTIC 2 inverse video (screen codes 128..255).",
     )
     parser.add_argument(
+        "--glyph-grid",
+        type=str,
+        default="2x2",
+        help="Fat-pixel glyph grid WxH for learned glyphs (e.g. '2x2', or 'none' to disable; default: 2x2).",
+    )
+    parser.add_argument(
         "--restarts",
         type=int,
-        default=1,
-        help="Number of training restarts (default: 1).",
+        default=5,
+        help="Number of training restarts (default: 5).",
     )
     parser.add_argument(
         "--seed",
@@ -465,6 +486,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             algorithm=args.algorithm,
             refine=not args.no_refine,
             inverse=not args.no_inverse,
+            glyph_grid=args.glyph_grid,
             restarts=args.restarts,
             seed=args.seed,
         )
