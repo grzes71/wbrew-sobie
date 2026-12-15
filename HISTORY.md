@@ -2,6 +2,9 @@
 
 <!-- AGENT INSTRUCTIONS: Prepend new history entries directly below this comment. Use format: ## [YYYY-MM-DD] - [Brief Title] and relative file paths only. -->
 
+## [2026-12-15] - Match Game Over Success Screen Palette to Intro Screen (Green)
+- Palette ([colors.asm](colors.asm)): Aliased `GAMEOVER_SUCCESS_COLBK`, `GAMEOVER_SUCCESS_COLPF2`, and `GAMEOVER_SUCCESS_COLPF1` to `INTRO_COLBK` (`$C0`), `INTRO_COLPF2` (`$C0`), and `INTRO_COLPF1` (`$CE`) so the Game Over Success screen uses the same green ANTIC Mode 2 palette as `STATE_INTRO`.
+
 ## [2026-12-15] - Bump `atari-charset-trainer` to v1.4.0 (`--glyph-grid 2x2 --restarts 5`)
 - Build & Compiler ([requirements.txt](requirements.txt), [scripts/compile_gameover_success.py](scripts/compile_gameover_success.py), [Makefile](Makefile)): Upgraded `atari-charset-trainer` wheel from `v1.3.0` to `v1.4.0`; added `--glyph-grid` (default `2x2`, validated via `parse_glyph_grid`/`check_glyph_grid`, passed as `glyph_grid` to `fit_charset`) and raised default `--restarts` to `5`; explicitly passed `--glyph-grid 2x2 --restarts 5` in `Makefile` (`128` glyphs, `1024 B @ $4C00`, `866 B` RLE, `8.60%` pixel error).
 - Tests & Verification ([tests/test_gameover_success.py](tests/test_gameover_success.py)): Added `test_compile_gameover_success_glyph_grid_2x2_and_validation` verifying the 2×2 fat-pixel block invariant on trained glyphs and invalid grid rejection. Verified `make all` (`441 passed`, `scripts/check_memory.py` OK: highest user address `$B8A7`, headroom below `$C000`: `1880` bytes) and visually verified the rendered screen in AltirraSDL via AltirraBridge.
