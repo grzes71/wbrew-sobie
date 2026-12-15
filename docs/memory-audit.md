@@ -2,21 +2,22 @@
 
 Data: 2026-12-15 · Platforma docelowa: Atari 800XL / 65XE, 64 KB RAM, OS ROM włączony.
 Pomiary: `scripts/check_memory.py`, `scripts/report_free_ram.py`, listing `gen/main.lst`
-(MADS 2.1.6 dla Linuksa, `make all` → 453 testy zielone).
+(MADS 2.1.6 dla Linuksa, `make all` → 483 testy zielone).
 
 ## 1. Podsumowanie
 
-| | Przed | Po |
-| --- | ---: | ---: |
-| Wolne bajty w obszarze ładowania XEX (`$2000..$BFFF`) | **3348 B** (9 dziur) | **6358 B** (5 dziur) |
-| Największy ciągły wolny blok | 1015 B (`$BC09..$BFFF`) | **5111 B** (`$AC09..$BFFF`) |
-| Najwyższy zajęty adres XEX | `$BC08` | `$AC08` |
-| Wolne w bloku runtime (`$1000..$1FFF`) | — | 1081 B |
-| Nadal nieużywane: `$0700..$0FFF` | 2304 B | 2304 B |
+| | Przed audytem | Krok 1 (bufor runtime) | Krok 2 (pakowanie LZB) |
+| --- | ---: | ---: | ---: |
+| Wolne bajty w obszarze ładowania XEX (`$2000..$BFFF`) | **3348 B** (9 dziur) | 6358 B (5 dziur) | **8008 B** (4 dziury) |
+| Największy ciągły wolny blok | 1015 B (`$BC09..$BFFF`) | 5111 B | **7957 B** (`$A0EB..$BFFF`) |
+| Najwyższy zajęty adres XEX | `$BC08` | `$AC08` | `$A0EA` |
+| Rozmiar obrazu XEX | 34 597 B | 34 602 B | 32 976 B |
+| Wolne w bloku runtime (`$1000..$1FFF`) | — | 1081 B | 1081 B |
+| `$0700..$0FFF` | nieużywane | nieużywane | `$0800..$0FFF` = bufor scen |
 
-Wdrożona zmiana daje **+3010 B** miejsca na kod i dane gry, a największy wolny
-blok rośnie pięciokrotnie (z 1 KB do 5 KB), więc da się w nim zmieścić np. nowy
-zestaw znaków 1 KB i kilka komnat bez żonglowania segmentami.
+Łącznie **+4660 B** miejsca na kod i dane gry, a największy wolny blok rośnie
+prawie ośmiokrotnie (z 1 KB do 7,8 KB), więc mieszczą się w nim np. nowe zestawy
+znaków i komnaty bez żonglowania segmentami.
 
 ## 2. Mapa pamięci przed zmianą
 
@@ -47,7 +48,7 @@ Główne obserwacje:
 3. 768 B w obszarze PMG (`PMBASE..+$2FF`) jest sprzętowo nieużywane (pojedyncza
    rozdzielczość PMG) — już oznaczone jako wolne w poprzednim commicie.
 
-## 3. Rozkład zajętości (po zmianie)
+## 3. Rozkład zajętości (po kroku 1, przed pakowaniem LZB)
 
 ### 3.1. Dane i kod według przeznaczenia
 
@@ -122,23 +123,58 @@ Do sprawdzenia u Ciebie (nie mam AltirraSDL):
 - Wczytanie z DOS-u (np. DOS 2.5 / MyDOS z ATR) oraz bezpośrednio jako XEX.
 - RESET w trakcie gry powinien zrestartować komputer (zimny start).
 
+## 4b. Wdrożona optymalizacja: pakowanie LZB zasobów scen
+
+Zasoby używane tylko przez jedną scenę są w XEX spakowane i rozpakowywane przy
+wejściu do sceny do bufora `$0800..$0FFF` (tylko runtime, jak blok `$1000..$1FFF`):
+
+| Zasób | Surowo | Spakowane | Bufor | Kiedy rozpakowywany |
+| --- | ---: | ---: | --- | --- |
+| Charsety tytułu 0 i 1 | 2048 B | 1242 B | `$0800..$0FFF` | `title_enter` (za każdym razem) |
+| Charset ekranu zwycięstwa | 1024 B | 453 B | `$0800..$0BFF` | `gameover_success_enter` |
+| Muzyka zwycięstwa | 836 B | 398 B | `$0C00..$0F43` | `gameover_success_enter` |
+| **Razem** | 3908 B | 2093 B | | dekompresor 106 B |
+
+- Format LZB (`scripts/lzb.py`, dekompresor `lib/lzb.asm`): LZSS z bitami flag,
+  literał 9 bitów, dopasowanie 12 bitów (offset 1..255, długość 2..9),
+  optymalny parser. Prostszy od ZX0 / LZ4, ale na tych danych traci do zlib
+  tylko ok. 10–15%.
+- Czas rozpakowania (py65, PAL ~1,77 MHz, przy wyłączonym DMA): charsety tytułu
+  ~86 ms, ekran zwycięstwa ~73 ms. Ekran i tak jest wtedy wygaszony.
+- Muzyka zwycięstwa ma bezwzględne wskaźniki, więc jest asemblowana osobno pod
+  adres bufora (`gen/gameover_success_music_reloc.asm`, `opt h-`) i dopiero
+  wtedy pakowana.
+- Charset 2 tytułu zostaje na stałe w pamięci (font intro, game over i paska
+  statusu).
+- Obraz XEX zaczyna się teraz od wyrównanych do 1 KB charsetów (komnaty, potem
+  charset 2 tytułu) pod `$2000`, więc wyrównanie nie kosztuje już ani bajtu.
+  Wcześniejsze stałe `org $4000` / `org $5000` zniknęły; całość to jeden
+  płynący segment z kilkoma `.align`.
+- Testy: `tests/test_lzb.py` (round-trip w Pythonie i porównanie dekompresora
+  6502 z Pythonem), `tests/test_gameover_success.py` (zawartość bufora po
+  wejściu do sceny i odtworzenie charsetów tytułu po powrocie).
+
+Muzyka tytułowa (1619 B → ~720 B) **nie** jest spakowana: ekran tytułowy zajmuje
+już cały bufor `$0800..$0FFF` charsetami, a drugi wolny blok tej wielkości
+wymagałby nadpisywania zmiennych gry w `$1400..$17FF` (patrz pozycja C poniżej).
+
 ## 5. Dalsze możliwości (niewdrożone) — od najlepszego stosunku zysku do kosztu
 
 | # | Pomysł | Szac. zysk | Koszt / ryzyko |
 | --- | --- | ---: | --- |
-| A | **Spakowanie charsetów 0/1 tytułu** (2048 B → ~1100 B LZ) i rozpakowanie przy wejściu do tytułu do wolnego `$0800..$0FFF` | ~800 B | Średni: dekompresor LZ (ZX0/LZ4 ~150–250 B) + zmiana pipeline'u; tytuł startuje o ułamek sekundy dłużej |
-| B | **Ekran zwycięstwa: LZ zamiast RLE** (RLE daje tylko 798/960 B, zlib ~730 B) + charset 1024 → ~400 B do `$0800..$0BFF` | ~700 B | Średni, ten sam dekompresor co w A (zysk A+B łącznie ~1.5 KB) |
-| C | **Muzyka tytułu i zwycięstwa spakowane** (1619 + 836 B → ~900 B), rozpakowanie do `$0700..` przy wejściu do sceny | ~1.3 KB | Średni: dane muzyki muszą być asemblowane pod adres bufora (`org` docelowy ≠ adres ładowania) |
+| A | ~~Charsety 0/1 tytułu~~ | — | **Zrobione** (sekcja 4b, −806 B) |
+| B | ~~Charset ekranu zwycięstwa~~; mapa ekranu zwycięstwa LZB zamiast RLE (798 B → ~760 B, rozpakowanie wprost do `SCREEN_VRAM`) | ~40 B | Niski, ale zysk znikomy |
+| C | ~~Muzyka zwycięstwa~~; **muzyka tytułowa** (1619 B → ~720 B) do `$1400..$17FF` podczas ekranu tytułowego | ~900 B | Średni: trzeba najpierw potwierdzić, że `game_enter` inicjalizuje wszystkie zmienne w `$1400..$17FF`, a utwór musiałby się zmieścić w ~1 KB lub zostać podzielony |
 | D | **Lustrzane odbicie sprite'ów bohatera** w locie (zestawy „left” = odbicie „right”: 13 klatek × 2 płaszczyzny × 24 B = 624 B), tablica odwracania bitów 256 B generowana przy starcie w `$0700..` | ~550 B | Niski–średni; tylko jeśli grafika lewa/prawa jest rzeczywiście symetryczna |
 | E | **RAM pod OS ROM** (`$C000..$CFFF` + `$D800..$FFFF` = 14 KB) przez `PORTB` | do 14 KB | Wysoki: własne handlery NMI/IRQ zamiast `SETVBV`/`XITVBV`, brak dostępu do OS; duża zmiana architektury, którą warto zrobić dopiero gdy zabraknie miejsca mimo A–D |
 | F | Przegląd kodu `dli.asm` (723 B), `hero.asm` (2.8 KB), `room.asm` (2.6 KB) pod kątem powielonych fragmentów | 100–500 B | Wysoki nakład pracy, niewielki i niepewny zysk |
-| G | Usunięcie `.align $40` przed danymi ekranu zwycięstwa (58 B dziury) | ~58 B | Niski, ale trzeba sprawdzić, czy DL nie przetnie granicy 1 KB |
+| G | Usunięcie `.align $40` przed danymi ekranu zwycięstwa (obecnie 27 B dziury) | ~27 B | Niski, ale trzeba sprawdzić, czy DL nie przetnie granicy 1 KB |
 
 Uwagi:
 
-- A, B i C dzielą jeden dekompresor, więc warto je robić razem: łącznie ~2.8 KB.
-  Bufor `$0700..$0FFF` jest wolny tylko poza rozgrywką, więc nadaje się
-  wyłącznie na zasoby scen tytułu / intro / zakończenia.
+- Bufor `$0800..$0FFF` jest wolny tylko poza rozgrywką, więc nadaje się
+  wyłącznie na zasoby scen tytułu / intro / zakończenia. W czasie gry można go
+  wykorzystać na bufory runtime (np. tablicę odbić z pozycji D).
 - Pakowanie danych **rozgrywki** (charsety komnat, obiekty) nie daje zysku bez
   dodatkowego bufora: rozpakowana kopia musi być w pamięci przez całą grę, więc
   oszczędność zjada miejsce na bufor.

@@ -39,9 +39,10 @@ Kolejność etapów `make all`:
 1. `assets` — konwersja obrazu tytułowego (`images/title.png`) do zestawów znaków ANTIC 4 (`.fnt`) oraz metadanych JSON (`scripts/png_to_charset.py`).
 2. `data` — kompilacja metadanych JSON ekranu tytułowego (`scripts/compile_title_screen.py`) oraz projektu komnat [`rooms.yaml`](rooms.yaml) + grafik PNG grup obiektów do plików MADS w katalogu `gen/` (`scripts/rooms_compile.py`; opis formatu: [`docs/rooms-data-format.md`](docs/rooms-data-format.md)).
 3. `audio` — walidacja i kompilacja utworu tytułowego ([`music/title.dsl`](music/title.dsl)) oraz pliku aranżacji ([`music/title.arrangement.json`](music/title.arrangement.json)) do kodu MADS (`gen/title_music.asm`, format v2 SoA) przez skrypt [`scripts/compile_music.py`](scripts/compile_music.py) i wbudowany katalog pakietu `atari_music`.
-4. `xex` — asemblacja `main.asm` przy użyciu MADS do pliku wynikowego `funky_koval.xex` (wraz z plikami `.lst` i `.lab` w `gen/`).
-5. `tests` — uruchomienie testów automatycznych (`python -m pytest -v`), w tym testów logiki 6502 (RLE, PMG, fala sinusowa DLI, odtwarzacz POKEY v2) w emulatorze `py65` oraz testów edytora Sprite Studio.
-6. `check_memory` — walidacja mapy pamięci pliku `funky_koval.xex` (`scripts/check_memory.py`, weryfikacja granicy `$BFFF` poniżej ROM systemu OS).
+4. `pack` — pakowanie LZB zasobów scen (charsety tytułu 0..N-2, charset i muzyka ekranu zwycięstwa) przez [`scripts/pack_scene_assets.py`](scripts/pack_scene_assets.py) do `gen/scene_packs.asm`; rozpakowywane przy wejściu do sceny do bufora `$0800..$0FFF` przez [`lib/lzb.asm`](lib/lzb.asm).
+5. `xex` — asemblacja `main.asm` przy użyciu MADS do pliku wynikowego `funky_koval.xex` (wraz z plikami `.lst` i `.lab` w `gen/`).
+6. `tests` — uruchomienie testów automatycznych (`python -m pytest -v`), w tym testów logiki 6502 (RLE, PMG, fala sinusowa DLI, odtwarzacz POKEY v2) w emulatorze `py65` oraz testów edytora Sprite Studio.
+7. `check_memory` — walidacja mapy pamięci pliku `funky_koval.xex` (`scripts/check_memory.py`, weryfikacja granicy `$BFFF` poniżej ROM systemu OS).
 
 Pozostałe cele `Makefile`:
 - `make run` — uruchomienie `funky_koval.xex` w emulatorze AltirraSDL.

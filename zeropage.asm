@@ -19,6 +19,15 @@ zp_rle_src          = $89   ; Wskaźnik źródłowy RLE (2 bajty: $89-$8A)
 zp_rle_dst          = $8B   ; Wskaźnik docelowy RLE (2 bajty: $8B-$8C)
 zp_rle_cnt          = $8D   ; Licznik bajtów przebiegu RLE (1 bajt)
 
+; --- LZB Unpacker (lib/lzb.asm, scene entry only: title / game over success) ---
+; Shares $89-$8D with RLE and $8E-$90 with the title PMG text renderer and the
+; enemy VBI blitter; never runs while either of those is active.
+zp_lzb_src          = zp_rle_src  ; Wskaźnik źródłowy LZB (2 bajty: $89-$8A)
+zp_lzb_dst          = zp_rle_dst  ; Wskaźnik docelowy LZB (2 bajty: $8B-$8C)
+zp_lzb_len          = zp_rle_cnt  ; Długość dopasowania LZB (1 bajt)
+zp_lzb_ref          = $8E   ; Wskaźnik źródła kopii LZB (2 bajty: $8E-$8F)
+zp_lzb_bits         = $90   ; Bufor bitów flag LZB (1 bajt)
+
 ; --- Enemy VBI PMG Blitter ($89-$92, STATE_GAME only; VBI-safe, disjoint from main loop) ---
 zp_en_vbi_active    = $89   ; Non-zero while current room has active enemies for VBI blit
 zp_en_vbi_dirty     = $8A   ; Non-zero while any enemy awaits VBI PMG redraw

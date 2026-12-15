@@ -270,6 +270,14 @@ PMG_P3                  = PMG_BASE + $700 ; Player 3 buffer ($1F00..$1FFF)
 ; ==============================================================================
     org $2000
 
+; --- 1 KB aligned charsets first, so $2000 alignment means no padding:
+;     room charsets (ROOMS_ALIGN_CHARSETS), then title_screen_data.asm, which
+;     starts with the resident title charset (game font + status bar), followed
+;     by the title RLE map and Display Lists. Entry point is `run main`. ---
+ROOMS_ALIGN_CHARSETS = 1
+    icl 'gen/charsets.asm'
+    icl 'gen/title_screen_data.asm'
+
 .proc main
     cld
     ; The runtime-only RAM block at $1000..$1FFF overwrites whatever DOS or
@@ -390,6 +398,7 @@ state_update_hi
 
 ; --- Core Libraries, Title Engine & Title Scene ($2000) ---
     icl 'lib/rle.asm'
+    icl 'lib/lzb.asm'
     icl 'lib/pmg.asm'
     icl 'engine/input.asm'
     icl 'engine/dli.asm'
@@ -397,28 +406,20 @@ state_update_hi
     icl 'gen/gameover_success_data.asm'
 
 
-; --- Audio Player and Title Music Data (flow inside the $2000 segment) ---
-; $1000..$1FFF holds the runtime-only RAM block (screen, status, room buffers,
-; PMG), so the loaded image can continue past $3000 up to the title charsets.
+; --- Audio Player and Title Music Data ---
     icl 'lib/player.asm'
     icl 'gen/title_music.asm'
 
-; --- Auto-generated Title Screen Data, Display Lists & Charsets ($4000) ---
-    icl 'gen/title_screen_data.asm'
+; --- LZB-packed scene assets (title charsets 0..N-2, Game Over Success charset
+;     and music), unpacked at scene entry into the low scene buffer $0800..$0FFF ---
+    icl 'gen/scene_packs.asm'
 
-; --- Auto-generated Game Over Success ANTIC 2 Charset ($4C00..$4FFF, 1 KB aligned) ---
-    icl 'gen/gameover_success_charset.asm'
-
-
-; --- Room Charsets (1 KB aligned at $5000), Compiled Data & Gameplay Engine ---
-; Note: Gameplay status bar uses title_charset_2 ($4800), which must remain
+; --- Compiled Room Data & Gameplay Engine (room charsets are at $2000) ---
+; Note: Gameplay status bar uses title_charset_2 (resident), which must remain
 ; intact in RAM throughout gameplay (shared with intro, gameover, and title PMG).
     .if (title_charset_2 & $03FF) <> 0
         .error "title_charset_2 must be 1 KB aligned for status bar CHBASE!"
     .endif
-ROOMS_ALIGN_CHARSETS = 1
-    org $5000
-    icl 'gen/charsets.asm'
     icl 'gen/styles.asm'
     icl 'gen/objects.asm'
     icl 'gen/rooms.asm'
@@ -439,7 +440,6 @@ ROOMS_ALIGN_CHARSETS = 1
     icl 'scenes/intro.asm'
     icl 'scenes/game.asm'
     icl 'scenes/gameover.asm'
-    icl 'gen/gameover_success_music.asm'
 
     .if * >= $C000
         .error "$6000 segment overflows into OS ROM ($C000)!"

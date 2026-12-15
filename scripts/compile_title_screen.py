@@ -204,6 +204,13 @@ def generate_asm(segments: Sequence[CharsetSegment], gen_dir: Path) -> str:
         f"GAME_FONT_GLYPH_OFFSET = {segments[-1].unique_characters}",
         f"GAME_FONT_GLYPH_COUNT  = {segments[-1].filled_glyphs}",
         "",
+        "; --- Resident title charset (font + status bar glyphs), 1 KB aligned.",
+        ";     main.asm includes this file right after the 1 KB aligned room",
+        ";     charsets, so the .align below costs no padding. ---",
+        "    .align $0400",
+        f"title_charset_{segments[-1].index}",
+        f"    ins '{(gen_dir / segments[-1].charset_file).as_posix()}'",
+        "",
         "; --- Table of CHBASE high bytes for each Mode 4 row (0..23) ---",
         "title_dli_chbase",
         f"    dta {', '.join(row_chbase_refs[:12])}",
@@ -238,12 +245,8 @@ def generate_asm(segments: Sequence[CharsetSegment], gen_dir: Path) -> str:
             dlist_lines.append(f"    dta {mode_expr}")
     dlist_lines.append("    dta DL_JVB, a(title_dlist)")
 
-    # Charset binary includes (to be placed at 1KB-aligned $4000+)
-    charset_lines: list[str] = []
-    for seg in segments:
-        fnt_rel_path = (gen_dir / seg.charset_file).as_posix()
-        charset_lines.append(f"title_charset_{seg.index}")
-        charset_lines.append(f"    ins '{fnt_rel_path}'")
+    # Charsets 0..N-2 are LZB-packed by scripts/pack_scene_assets.py; their
+    # labels come from gen/scene_packs.asm. Only the last charset is emitted here.
 
     lines.extend(
         [
@@ -267,13 +270,7 @@ def generate_asm(segments: Sequence[CharsetSegment], gen_dir: Path) -> str:
             "    .if (title_dlists_start & $FC00) <> ((title_dlists_end - 1) & $FC00)",
             '        .error "Title/game Display Lists cross a 1 KB boundary!"',
             "    .endif",
-            "    .if * > $4000",
-            '        .error "$2000 segment (title data + display lists) overflows into title charsets ($4000)!"',
-            "    .endif",
             "",
-            "; --- Title Screen Character Sets (1 KB aligned at $4000) ---",
-            "    org $4000",
-            *charset_lines,
             "",
         ]
     )

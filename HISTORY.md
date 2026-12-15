@@ -2,6 +2,12 @@
 
 <!-- AGENT INSTRUCTIONS: Prepend new history entries directly below this comment. Use format: ## [YYYY-MM-DD] - [Brief Title] and relative file paths only. -->
 
+## [2026-12-15] - LZB-Pack Title & Game Over Success Scene Assets
+- Packer & Unpacker ([scripts/lzb.py](scripts/lzb.py), [lib/lzb.asm](lib/lzb.asm), [zeropage.asm](zeropage.asm)): Added LZB, a bit-flag LZSS format with an optimal parser in Python and a 106 B 6502 unpacker (`lzb_unpack`, zero page shared with RLE / PMG text / enemy VBI scratch, scene entry only).
+- Scene Packing ([scripts/pack_scene_assets.py](scripts/pack_scene_assets.py), [Makefile](Makefile)): New `pack` step writes `gen/scene_packs.asm`. Title charsets `0..N-2` (`2048 B → 1242 B`), Game Over Success charset (`1024 B → 453 B`) and victory music (`836 B → 398 B`, assembled for `$0C00` via `gen/gameover_success_music_reloc.asm`) are unpacked into the runtime-only scene buffer `$0800..$0FFF` by [scenes/title.asm](scenes/title.asm) and [scenes/gameover.asm](scenes/gameover.asm).
+- Layout ([main.asm](main.asm), [scripts/compile_title_screen.py](scripts/compile_title_screen.py)): One flowing segment from `$2000` that starts with the 1 KB aligned room charsets and the resident title charset, so alignment costs no padding; removed fixed `org $4000` / `org $5000`.
+- Tests & Docs ([tests/test_lzb.py](tests/test_lzb.py), [tests/test_gameover_success.py](tests/test_gameover_success.py), [tests/test_memory_layout.py](tests/test_memory_layout.py), [docs/memory-audit.md](docs/memory-audit.md), [README.md](README.md), [.agents/AGENTS.md](.agents/AGENTS.md)): Python and 6502 round-trip tests; scene buffer contents after enter and title charset restore after game over. Free RAM in `$2000..$BFFF`: `6358 B` → `8008 B`, largest block `5111 B` → `7957 B`.
+
 ## [2026-12-15] - Memory Audit & Move Runtime RAM Block to `$1000..$1FFF`
 - Audit ([docs/memory-audit.md](docs/memory-audit.md)): Full memory-usage audit (segment map, per-module code/data sizes, runtime buffers, zero page) with a ranked list of further options (LZ-packed scene assets, mirrored hero sprites, RAM under OS ROM).
 - Memory Layout ([main.asm](main.asm), [hardware.asm](hardware.asm)): Moved the runtime-only RAM block (screen, status, room buffers, maps, PMG) from `$3000..$3FFF` to the previously unused `$1000..$1FFF`, below the XEX load range. Player POKEY and title music now flow in the `$2000` segment; game data/engine start at `org $5000` instead of `$6000`. `main` sets `COLDST=1` so RESET cold-boots instead of re-entering the overwritten DOS.

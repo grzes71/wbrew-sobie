@@ -39,7 +39,7 @@
     ; 2. Apply global colors from colors.asm
     jsr apply_global_palette
 
-    ; 3. Decompress RLE title screen glyphs into SCREEN_VRAM ($3000)
+    ; 3. Decompress RLE title screen glyphs into SCREEN_VRAM
     lda #<title_screen_rle
     sta zp_rle_src
     lda #>title_screen_rle
@@ -51,6 +51,18 @@
     sta zp_rle_dst+1
 
     jsr rle_decompress
+
+    ; 3b. Unpack title charsets 0..N-2 into the low scene buffer (the game over
+    ;     success screen reuses the same buffer, so this runs on every entry)
+    lda #<title_charsets_lzb
+    sta zp_lzb_src
+    lda #>title_charsets_lzb
+    sta zp_lzb_src+1
+    lda #<TITLE_CHARSET_BUF
+    sta zp_lzb_dst
+    lda #>TITLE_CHARSET_BUF
+    sta zp_lzb_dst+1
+    jsr lzb_unpack
 
     ; 4. Set initial charset (band 0) and reset DLI transition index
     lda #0
