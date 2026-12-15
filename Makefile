@@ -64,9 +64,9 @@ ASM_SRCS        := main.asm hardware.asm colors.asm zeropage.asm \
                    lib/rle.asm lib/pmg.asm lib/player.asm engine/input.asm engine/dli.asm engine/room.asm engine/anim.asm engine/hero.asm engine/enemies.asm engine/bullets.asm engine/sfx.asm engine/status.asm engine/pickups.asm engine/teleports.asm \
                    scenes/title.asm scenes/intro.asm scenes/game.asm scenes/gameover.asm
 
-.PHONY: all assets data audio xex tests test check_memory run clean
+.PHONY: all assets data audio xex tests test check_memory free_ram run clean
 
-all: assets data audio xex tests check_memory
+all: assets data audio xex tests check_memory free_ram
 
 # ------------------------------------------------------------------------------
 # 1. Assets conversion (PNG -> Antic 4 .fnt charsets + JSON metadata)
@@ -133,10 +133,13 @@ tests: $(TARGET)
 test: tests
 
 # ------------------------------------------------------------------------------
-# 6. Automated memory map validation
+# 6. Automated memory map validation & free RAM report
 # ------------------------------------------------------------------------------
 check_memory: $(TARGET) scripts/check_memory.py
 	$(PYTHON) scripts/check_memory.py $(TARGET)
+
+free_ram: $(TARGET) scripts/report_free_ram.py
+	$(PYTHON) scripts/report_free_ram.py $(TARGET)
 
 # ------------------------------------------------------------------------------
 # 7. Run in AltirraSDL

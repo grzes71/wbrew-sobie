@@ -2,26 +2,24 @@
 ; LIB/PMG.ASM — Player-Missile Graphics Helpers & Text Renderer (Single-Line 2KB)
 ; ==============================================================================
 
-; PMG buffer size for single-line resolution (2 KB):
-;   Missiles: 256 bytes (+$300..+$3FF)
-;   Player 0: 256 bytes (+$400..+$4FF)
-;   Player 1: 256 bytes (+$500..+$5FF)
-;   Player 2: 256 bytes (+$600..+$6FF)
-;   Player 3: 256 bytes (+$700..+$7FF)
-; Total: 2048 bytes ($0000..$07FF relative to PMG_BASE)
+; PMG buffer layout for single-line resolution (PMBASE = 2 KB aligned PMG_BASE):
+;   Unused by ANTIC: 768 bytes (+$000..+$2FF) — free RAM, never touched by pmg_clear
+;   Missiles:        256 bytes (+$300..+$3FF)
+;   Player 0:        256 bytes (+$400..+$4FF)
+;   Player 1:        256 bytes (+$500..+$5FF)
+;   Player 2:        256 bytes (+$600..+$6FF)
+;   Player 3:        256 bytes (+$700..+$7FF)
+; Active PMG RAM: 1280 bytes ($0300..$07FF relative to PMG_BASE)
 
 .proc pmg_clear
     lda #0
     tax
 @loop
-    sta PMG_BASE + $0000,x
-    sta PMG_BASE + $0100,x
-    sta PMG_BASE + $0200,x
-    sta PMG_BASE + $0300,x
-    sta PMG_BASE + $0400,x
-    sta PMG_BASE + $0500,x
-    sta PMG_BASE + $0600,x
-    sta PMG_BASE + $0700,x
+    sta PMG_MISSILES,x
+    sta PMG_P0,x
+    sta PMG_P1,x
+    sta PMG_P2,x
+    sta PMG_P3,x
     inx
     bne @loop
     rts

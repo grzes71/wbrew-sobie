@@ -252,7 +252,7 @@ room_ladder_map         = $3778                             ; 120 B ($3778..$37E
         .error "Animation + rect repair + enemy + bullet + teleport RAM overflows into room_block_map ($3700)!"
     .endif
 
-PMG_BASE                = $3800     ; 2 KB PMG single-line buffer ($3800..$3FFF)
+PMG_BASE                = $3800     ; 2 KB aligned PMBASE ($3800..$3AFF unused/free 768 B; active PMG $3B00..$3FFF)
     .if (room_ladder_map + 120) > PMG_BASE
         .error "room_ladder_map overflows into PMG_BASE ($3800)!"
     .endif
