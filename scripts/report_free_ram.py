@@ -15,7 +15,10 @@ except ImportError:  # pragma: no cover - direct CLI execution (`python scripts/
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from scripts.check_memory import XexSegment, parse_lab_symbols, parse_xex_segments
 
-DEFAULT_RAM_START = 0x2000
+# Game RAM starts at $1000: $1000..$1FFF holds the runtime-only RAM block
+# (screen, status, room buffers, PMG), written only after the XEX has loaded.
+# $0700..$0FFF is still unused (see docs/memory-audit.md).
+DEFAULT_RAM_START = 0x1000
 DEFAULT_RAM_END = 0xBFFF
 
 SCREEN_VRAM_SIZE = 960

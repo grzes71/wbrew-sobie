@@ -1,6 +1,6 @@
 ; ==============================================================================
 ; ENGINE/ENEMIES.ASM — Enemy Movement Strategies, Animation & VBI PMG Renderer
-; Target: MOS 6502 (official opcodes only), Single-Line PMG P2 ($3E00) & P3 ($3F00)
+; Target: MOS 6502 (official opcodes only), Single-Line PMG P2 (PMG_BASE+$600) & P3 (PMG_BASE+$700)
 ; Hero occupies P0+P1 with GAME_PRIOR=$21 (bit 5 OR-mix always enabled).
 ; ==============================================================================
 
@@ -177,7 +177,7 @@ enemy_bit_mask
 .endp
 
 ; ------------------------------------------------------------------------------
-; enemies_pmg_clear — Clears all 256 bytes of PMG_P2 ($3E00) and PMG_P3 ($3F00)
+; enemies_pmg_clear — Clears all 256 bytes of PMG_P2 and PMG_P3
 ; ------------------------------------------------------------------------------
 .proc enemies_pmg_clear
     lda #0

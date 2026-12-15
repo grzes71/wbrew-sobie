@@ -20,57 +20,57 @@ STATE_COUNT             = 5
 STATE_NONE              = $FF
 
 ; --- Memory Map Constants ---
-SCREEN_VRAM             = $3000     ; 40x24 screen buffer (960 bytes: $3000..$33BF)
+SCREEN_VRAM             = $1000     ; 40x24 screen buffer (960 bytes: $1000..$13BF)
 
-; --- Gameplay Status Bar VRAM & Runtime Variables ($33C0..$33FF, 64 B free below $3400) ---
-STATUS_LINE_VRAM        = $33C0     ; 40-byte ANTIC Mode 2 status line ($33C0..$33E7)
-hero_energy             = $33E8     ; 1 B: Hero energy (0..100)
-hero_ammo               = $33E9     ; 2 B: Hero ammo (binary 0..999, little-endian)
+; --- Gameplay Status Bar VRAM & Runtime Variables ($13C0..$13FF, 64 B free below $1400) ---
+STATUS_LINE_VRAM        = $13C0     ; 40-byte ANTIC Mode 2 status line ($13C0..$13E7)
+hero_energy             = $13E8     ; 1 B: Hero energy (0..100)
+hero_ammo               = $13E9     ; 2 B: Hero ammo (binary 0..999, little-endian)
 hero_ammo_lo            = hero_ammo ; 1 B: Hero ammo low byte
 hero_ammo_hi            = hero_ammo + 1 ; 1 B: Hero ammo high byte
-status_tmp              = $33EB     ; 1 B: Status bar scratch (avoids full ZP $80..$FF)
-status_tmp2             = $33EC     ; 1 B: Status bar scratch
-hazard_timer            = $33ED     ; 1 B: Continuous COLPF3 collision frame counter
-room_cur_pick_idx       = $33EE     ; 1 B: Global pickable cursor during room_draw/room_build_maps
-pickup_hx1              = $33EF     ; 1 B: Hero box left cc scratch
-pickup_hx2              = $33F0     ; 1 B: Hero box right cc (exclusive) scratch
-pickup_hy1              = $33F1     ; 1 B: Hero box top PF scanline scratch
-pickup_hy2              = $33F2     ; 1 B: Hero box bottom PF scanline (exclusive) scratch
-pickup_end_idx          = $33F3     ; 1 B: Room pickables loop exclusive end index
-pickup_took_flag        = $33F4     ; 1 B: Non-zero when >= 1 pickable collected this frame
-pickup_tmp              = $33F5     ; 1 B: Pickups scratch byte
-hazard_grace            = $33F6     ; 1 B: Post-switch hazard grace (1 = next game_update flushes HITCLR once)
-hero_prev_up            = $33F7     ; 1 B: Previous frame UP bit (JOY_MASK_UP=1 released, 0 pressed)
-game_consol_prev        = $33F8     ; 1 B: Previous frame CONSOL START/SELECT bits (1=released, 0=pressed)
-sfx_shot_idx            = $33F9     ; 1 B: Shot SFX envelope step (0=idle, 1..SFX_SHOT_LEN=active)
-sfx_pickup_idx          = $33FA     ; 1 B: Pickup SFX envelope step (0=idle, 1..SFX_PICKUP_LEN=active)
-sfx_step_idx            = $33FB     ; 1 B: Footstep SFX envelope step (0=idle, 1..SFX_STEP_LEN=active)
-sfx_jump_idx            = $33FC     ; 1 B: Jump SFX envelope step (0=idle, 1..SFX_JUMP_LEN=active)
-hero_hurt_timer         = $33FD     ; 1 B: Hurt red-blink tail countdown (0=idle, 1..HERO_HURT_TAIL_FRAMES)
-hero_hurt_phase         = $33FE     ; 1 B: Hurt red-blink phase (0=idle/wrap, 1..BLINK=red, BLINK+1..2*BLINK=normal)
-hazard_enemy_timer      = $33FF     ; 1 B: Continuous hero-enemy (P0/P1 vs P2/P3) collision frame counter
-STATUS_RAM_END          = $3400
-    .if STATUS_RAM_END > $3400
-        .error "Status/pickup RAM overflows into title_dlist ($3400)!"
+status_tmp              = $13EB     ; 1 B: Status bar scratch (avoids full ZP $80..$FF)
+status_tmp2             = $13EC     ; 1 B: Status bar scratch
+hazard_timer            = $13ED     ; 1 B: Continuous COLPF3 collision frame counter
+room_cur_pick_idx       = $13EE     ; 1 B: Global pickable cursor during room_draw/room_build_maps
+pickup_hx1              = $13EF     ; 1 B: Hero box left cc scratch
+pickup_hx2              = $13F0     ; 1 B: Hero box right cc (exclusive) scratch
+pickup_hy1              = $13F1     ; 1 B: Hero box top PF scanline scratch
+pickup_hy2              = $13F2     ; 1 B: Hero box bottom PF scanline (exclusive) scratch
+pickup_end_idx          = $13F3     ; 1 B: Room pickables loop exclusive end index
+pickup_took_flag        = $13F4     ; 1 B: Non-zero when >= 1 pickable collected this frame
+pickup_tmp              = $13F5     ; 1 B: Pickups scratch byte
+hazard_grace            = $13F6     ; 1 B: Post-switch hazard grace (1 = next game_update flushes HITCLR once)
+hero_prev_up            = $13F7     ; 1 B: Previous frame UP bit (JOY_MASK_UP=1 released, 0 pressed)
+game_consol_prev        = $13F8     ; 1 B: Previous frame CONSOL START/SELECT bits (1=released, 0=pressed)
+sfx_shot_idx            = $13F9     ; 1 B: Shot SFX envelope step (0=idle, 1..SFX_SHOT_LEN=active)
+sfx_pickup_idx          = $13FA     ; 1 B: Pickup SFX envelope step (0=idle, 1..SFX_PICKUP_LEN=active)
+sfx_step_idx            = $13FB     ; 1 B: Footstep SFX envelope step (0=idle, 1..SFX_STEP_LEN=active)
+sfx_jump_idx            = $13FC     ; 1 B: Jump SFX envelope step (0=idle, 1..SFX_JUMP_LEN=active)
+hero_hurt_timer         = $13FD     ; 1 B: Hurt red-blink tail countdown (0=idle, 1..HERO_HURT_TAIL_FRAMES)
+hero_hurt_phase         = $13FE     ; 1 B: Hurt red-blink phase (0=idle/wrap, 1..BLINK=red, BLINK+1..2*BLINK=normal)
+hazard_enemy_timer      = $13FF     ; 1 B: Continuous hero-enemy (P0/P1 vs P2/P3) collision frame counter
+STATUS_RAM_END          = $1400
+    .if STATUS_RAM_END > $1400
+        .error "Status/pickup RAM overflows into title_dlist ($1400)!"
     .endif
 
-; --- Dynamic Room Display Buffers & Persistent Pickables Bitmap ($3440..$34DF) ---
+; --- Dynamic Room Display Buffers & Persistent Pickables Bitmap ($1440..$14DF) ---
 ROOM_DLIST_LEN          = 36        ; 3 blanks + ANTIC 2 LMS/DLI + BLANK1 + 24x ANTIC 4 (LMS) + JVB
-room_dlist              = $3440     ; Dynamic room Display List (36 bytes: $3440..$3463)
-hero_jump_cooldown      = $3464     ; 1 B: Grounded/ladder jump cooldown (0=ready, 1..HERO_JUMP_COOLDOWN_FRAMES)
-hero_fall_start_y       = $3465     ; 1 B: PMG Y recorded on first frame of fall (preserved across room edges)
-hero_keys               = $3466     ; 1 B: Global collected keys bitmask (bit 0..3 = key IDs 1..4)
-opened_doors            = $3467     ; 1 B: Global opened teleport bitmask (bit 0..3 = teleport IDs 1..4)
-cur_row_style           = $3468     ; Active room per-row style cache (24 bytes: $3468..$347F)
-room_dli_style          = $3480     ; Target style ID per DLI transition (24 bytes: $3480..$3497)
-room_dli_count          = $3498     ; Active DLI count for current room (1..24; #0 = status->row 0)
-cur_room_id             = $3499     ; Currently active room ID (1..ROOM_MAX_ID)
+room_dlist              = $1440     ; Dynamic room Display List (36 bytes: $1440..$1463)
+hero_jump_cooldown      = $1464     ; 1 B: Grounded/ladder jump cooldown (0=ready, 1..HERO_JUMP_COOLDOWN_FRAMES)
+hero_fall_start_y       = $1465     ; 1 B: PMG Y recorded on first frame of fall (preserved across room edges)
+hero_keys               = $1466     ; 1 B: Global collected keys bitmask (bit 0..3 = key IDs 1..4)
+opened_doors            = $1467     ; 1 B: Global opened teleport bitmask (bit 0..3 = teleport IDs 1..4)
+cur_row_style           = $1468     ; Active room per-row style cache (24 bytes: $1468..$147F)
+room_dli_style          = $1480     ; Target style ID per DLI transition (24 bytes: $1480..$1497)
+room_dli_count          = $1498     ; Active DLI count for current room (1..24; #0 = status->row 0)
+cur_room_id             = $1499     ; Currently active room ID (1..ROOM_MAX_ID)
     .if PICKUP_BITMAP_BYTES > 0
 PICKUP_BITMAP_CAP       = PICKUP_BITMAP_BYTES
     .else
 PICKUP_BITMAP_CAP       = 1
     .endif
-pickup_collected_bits   = $349A     ; Persistent collected pickables bitmap (cleared in game_enter only)
+pickup_collected_bits   = $149A     ; Persistent collected pickables bitmap (cleared in game_enter only)
     .if (room_dlist + ROOM_DLIST_LEN) > hero_jump_cooldown
         .error "room_dlist overflows into hero_jump_cooldown!"
     .endif
@@ -92,11 +92,11 @@ pickup_collected_bits   = $349A     ; Persistent collected pickables bitmap (cle
     .if (room_dli_style + ROOM_HEIGHT) > room_dli_count
         .error "room_dli_style overflows into room_dli_count!"
     .endif
-    .if (pickup_collected_bits + PICKUP_BITMAP_CAP) > $34E0
-        .error "pickup_collected_bits overflows into anim_room_count ($34E0)!"
+    .if (pickup_collected_bits + PICKUP_BITMAP_CAP) > $14E0
+        .error "pickup_collected_bits overflows into anim_room_count ($14E0)!"
     .endif
 
-; --- Room Animation Runtime State ($34E0+, below PMG_BASE=$3800) ---
+; --- Room Animation Runtime State ($14E0+, below PMG_BASE=$1800) ---
     .if MAX_ROOM_ANIMS > 0
 ANIM_STATE_CAP          = MAX_ROOM_ANIMS
     .else
@@ -108,7 +108,7 @@ ANIM_SLOT_CAP           = MAX_ROOM_FORM1_SLOTS
 ANIM_SLOT_CAP           = 1
     .endif
 
-anim_room_count         = $34E0                             ; 1 B: active animated objs
+anim_room_count         = $14E0                             ; 1 B: active animated objs
 anim_st_id              = anim_room_count + 1               ; ANIM_STATE_CAP B
 anim_st_cnt             = anim_st_id + ANIM_STATE_CAP       ; ANIM_STATE_CAP B
 anim_st_frame           = anim_st_cnt + ANIM_STATE_CAP      ; ANIM_STATE_CAP B
@@ -130,7 +130,7 @@ ANIM_RAM_END            = anim_copy_count + 1
 ANIM_RAM_END            = anim_slot_cur + ANIM_SLOT_CAP
     .endif
 
-; --- Local Rectangle Repair Scratch & Buffer (ANIM_RAM_END+, below room_block_map=$3700) ---
+; --- Local Rectangle Repair Scratch & Buffer (ANIM_RAM_END+, below room_block_map=$1700) ---
     .if MAX_OBJ_CELLS > 0
 RECT_REPAIR_BUF_CAP     = MAX_OBJ_CELLS
     .else
@@ -152,7 +152,7 @@ rect_buf_row            = ANIM_RAM_END + 9  ; 1 B: current row offset inside rec
 rect_repair_buf         = ANIM_RAM_END + 10 ; RECT_REPAIR_BUF_CAP B: composed cell values
 RECT_REPAIR_RAM_END     = rect_repair_buf + RECT_REPAIR_BUF_CAP
 
-; --- Enemy DLI Tables & Per-Room Runtime State SoA (RECT_REPAIR_RAM_END+, below room_block_map=$3700) ---
+; --- Enemy DLI Tables & Per-Room Runtime State SoA (RECT_REPAIR_RAM_END+, below room_block_map=$1700) ---
     .if MAX_ROOM_ENEMY_AREAS > 0
 ENEMY_AREA_CAP          = MAX_ROOM_ENEMY_AREAS
     .else
@@ -205,7 +205,7 @@ en_alive                = en_draw_len + ENEMY_STATE_CAP           ; ENEMY_STATE_
 enemy_dead_bits         = en_alive + ENEMY_STATE_CAP              ; ENEMY_DEAD_BITMAP_CAP B: persistent killed-enemies bitmap (cleared in game_enter only)
 ENEMY_RAM_END           = enemy_dead_bits + ENEMY_DEAD_BITMAP_CAP
 
-; --- Hero Bullets Runtime State SoA (ENEMY_RAM_END+, below room_block_map=$3700) ---
+; --- Hero Bullets Runtime State SoA (ENEMY_RAM_END+, below room_block_map=$1700) ---
 BULLET_RAM_START        = ENEMY_RAM_END
 BULLET_SLOT_CAP         = 2                                       ; Fixed 2 hardware missile slots: 0=M0, 1=M1
 bul_active              = BULLET_RAM_START                        ; 2 B: 0=free, 1=in flight
@@ -237,7 +237,7 @@ bul_dli_r1              = bul_dli_r0 + 1                          ; 1 B: VBI DLI
 bul_dli_tmp             = bul_dli_r1 + 1                          ; 1 B: VBI DLI scratch (row change mask)
 BULLET_RAM_END          = bul_dli_tmp + 1
 
-; --- Door / Teleport Runtime Mailbox & Scratch (BULLET_RAM_END+, below room_block_map=$3700) ---
+; --- Door / Teleport Runtime Mailbox & Scratch (BULLET_RAM_END+, below room_block_map=$1700) ---
 TELEPORT_RAM_START      = BULLET_RAM_END
 tp_req_idx              = TELEPORT_RAM_START + 0                  ; 1 B: $FF=none, 0..TELEPORT_COUNT-1=pending teleport
 tp_req_side             = TELEPORT_RAM_START + 1                  ; 1 B: 0=entered A (->B), 1=entered B (->A)
@@ -246,24 +246,24 @@ tp_tmp                  = TELEPORT_RAM_START + 3                  ; 1 B: Telepor
 tp_tmp2                 = TELEPORT_RAM_START + 4                  ; 1 B: Teleport box / arrival scratch
 TELEPORT_RAM_END        = tp_tmp2 + 1
 
-room_block_map          = $3700                             ; 120 B ($3700..$3777): 40x24 cell blocking bitmap
-room_ladder_map         = $3778                             ; 120 B ($3778..$37EF): 40x24 cell ladder bitmap
+room_block_map          = $1700                             ; 120 B ($1700..$1777): 40x24 cell blocking bitmap
+room_ladder_map         = $1778                             ; 120 B ($1778..$17EF): 40x24 cell ladder bitmap
     .if TELEPORT_RAM_END > room_block_map
-        .error "Animation + rect repair + enemy + bullet + teleport RAM overflows into room_block_map ($3700)!"
+        .error "Animation + rect repair + enemy + bullet + teleport RAM overflows into room_block_map ($1700)!"
     .endif
 
-PMG_BASE                = $3800     ; 2 KB aligned PMBASE ($3800..$3AFF unused/free 768 B; active PMG $3B00..$3FFF)
+PMG_BASE                = $1800     ; 2 KB aligned PMBASE ($1800..$1AFF unused/free 768 B; active PMG $1B00..$1FFF)
     .if (room_ladder_map + 120) > PMG_BASE
-        .error "room_ladder_map overflows into PMG_BASE ($3800)!"
+        .error "room_ladder_map overflows into PMG_BASE ($1800)!"
     .endif
     .if (PMG_BASE & $07FF) <> 0
         .error "PMG_BASE must be 2 KB aligned for single-line resolution!"
     .endif
-PMG_MISSILES            = PMG_BASE + $300 ; Missiles buffer ($3B00..$3BFF)
-PMG_P0                  = PMG_BASE + $400 ; Player 0 buffer ($3C00..$3CFF)
-PMG_P1                  = PMG_BASE + $500 ; Player 1 buffer ($3D00..$3DFF)
-PMG_P2                  = PMG_BASE + $600 ; Player 2 buffer ($3E00..$3EFF)
-PMG_P3                  = PMG_BASE + $700 ; Player 3 buffer ($3F00..$3FFF)
+PMG_MISSILES            = PMG_BASE + $300 ; Missiles buffer ($1B00..$1BFF)
+PMG_P0                  = PMG_BASE + $400 ; Player 0 buffer ($1C00..$1CFF)
+PMG_P1                  = PMG_BASE + $500 ; Player 1 buffer ($1D00..$1DFF)
+PMG_P2                  = PMG_BASE + $600 ; Player 2 buffer ($1E00..$1EFF)
+PMG_P3                  = PMG_BASE + $700 ; Player 3 buffer ($1F00..$1FFF)
 
 ; ==============================================================================
 ; Code & Engine Segment ($2000)
@@ -272,6 +272,11 @@ PMG_P3                  = PMG_BASE + $700 ; Player 3 buffer ($3F00..$3FFF)
 
 .proc main
     cld
+    ; The runtime-only RAM block at $1000..$1FFF overwrites whatever DOS or
+    ; XEX loader was resident there, so a warm start (RESET) must not jump
+    ; back into it. COLDST<>0 turns RESET into a clean cold boot.
+    lda #1
+    sta COLDST
     jsr state_machine_init
 
 @frame_loop
@@ -391,32 +396,28 @@ state_update_hi
     icl 'scenes/title.asm'
     icl 'gen/gameover_success_data.asm'
 
-    .if * >= SCREEN_VRAM
-        .error "$2000 segment overflows into SCREEN_VRAM ($3000)!"
-    .endif
 
-; --- Auto-generated Title Screen Data, Display Lists ($3400) & Charsets ($4000) ---
+; --- Audio Player and Title Music Data (flow inside the $2000 segment) ---
+; $1000..$1FFF holds the runtime-only RAM block (screen, status, room buffers,
+; PMG), so the loaded image can continue past $3000 up to the title charsets.
+    icl 'lib/player.asm'
+    icl 'gen/title_music.asm'
+
+; --- Auto-generated Title Screen Data, Display Lists & Charsets ($4000) ---
     icl 'gen/title_screen_data.asm'
 
 ; --- Auto-generated Game Over Success ANTIC 2 Charset ($4C00..$4FFF, 1 KB aligned) ---
     icl 'gen/gameover_success_charset.asm'
 
-; --- Audio Player and Title Music Data Segment ($5000) ---
-    org $5000
-    icl 'lib/player.asm'
-    icl 'gen/title_music.asm'
-    .if * >= $6000
-        .error "$5000 audio segment overflows into $6000!"
-    .endif
 
-; --- Room Charsets (1 KB aligned at $6000), Compiled Data & Gameplay Engine ---
+; --- Room Charsets (1 KB aligned at $5000), Compiled Data & Gameplay Engine ---
 ; Note: Gameplay status bar uses title_charset_2 ($4800), which must remain
 ; intact in RAM throughout gameplay (shared with intro, gameover, and title PMG).
     .if (title_charset_2 & $03FF) <> 0
         .error "title_charset_2 must be 1 KB aligned for status bar CHBASE!"
     .endif
 ROOMS_ALIGN_CHARSETS = 1
-    org $6000
+    org $5000
     icl 'gen/charsets.asm'
     icl 'gen/styles.asm'
     icl 'gen/objects.asm'

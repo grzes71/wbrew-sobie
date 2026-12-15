@@ -11,6 +11,12 @@ from pathlib import Path
 from typing import Sequence
 
 
+# Bytes emitted for title_dlist (3 blank + 3 LMS row + 23 rows + 3 JVB = 32)
+# plus game_dlist (3 blank + 3 LMS row + 23 rows + 3 JVB = 32). Used to keep both
+# Display Lists inside one 1 KB ANTIC page without a fixed ``org``.
+TITLE_DLISTS_BYTES = 64
+
+
 class TitleCompileError(Exception):
     """Raised when title screen validation or compilation fails."""
 
@@ -241,12 +247,14 @@ def generate_asm(segments: Sequence[CharsetSegment], gen_dir: Path) -> str:
 
     lines.extend(
         [
-            "    .if * >= SCREEN_VRAM",
-            '        .error "$2000 segment (including title_screen_rle) overflows into SCREEN_VRAM ($3000)!"',
-            "    .endif",
             "",
-            "; --- Display Lists (1 KB aligned at $3400) ---",
-            "    org $3400",
+            "; --- Display Lists (flow inside the $2000 segment; ANTIC requires that a",
+            ";     Display List does not cross a 1 KB boundary, so skip to the next 1 KB",
+            ";     page when the remaining space in the current one is too small) ---",
+            f"    .if ((* & $03FF) + {TITLE_DLISTS_BYTES}) > $0400",
+            "        .align $0400",
+            "    .endif",
+            "title_dlists_start",
             *dlist_lines,
             "",
             "; --- Placeholder Display Lists for GAME and GAME_OVER states ---",
@@ -255,6 +263,13 @@ def generate_asm(segments: Sequence[CharsetSegment], gen_dir: Path) -> str:
             "    dta DL_MODE_2 | DL_LMS, a(SCREEN_VRAM)",
             "    :23 dta DL_MODE_2",
             "    dta DL_JVB, a(game_dlist)",
+            "title_dlists_end",
+            "    .if (title_dlists_start & $FC00) <> ((title_dlists_end - 1) & $FC00)",
+            '        .error "Title/game Display Lists cross a 1 KB boundary!"',
+            "    .endif",
+            "    .if * > $4000",
+            '        .error "$2000 segment (title data + display lists) overflows into title charsets ($4000)!"',
+            "    .endif",
             "",
             "; --- Title Screen Character Sets (1 KB aligned at $4000) ---",
             "    org $4000",

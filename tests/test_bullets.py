@@ -952,7 +952,7 @@ def test_real_xex_reset_on_game_enter_death_gameover_and_title() -> None:
     _run_sub(mpu, labels["GAME_LEAVE"], a=labels["STATE_GAME_OVER_FAILURE"])
     assert mem[labels["BUL_ACTIVE"]] == 0 and mem[labels["BUL_ACTIVE"] + 1] == 0
     assert mem[HPOSM0] == 0 and mem[HPOSM1] == 0 and mem[SIZEM] == 0
-    assert all((mem[PMG_MISSILES + y] & 0x0F) == 0 for y in range(256))
+    assert all((mem[labels["PMG_MISSILES"] + y] & 0x0F) == 0 for y in range(256))
 
     # Game over enter also resets cleanly
     mem[labels["BUL_ACTIVE"]] = 1

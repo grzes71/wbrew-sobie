@@ -1,6 +1,6 @@
 ; ==============================================================================
 ; ENGINE/BULLETS.ASM — Hero Shooting Projectiles (GTIA Missiles M0 & M1)
-; Target: MOS 6502 (official opcodes only), Single-Line PMG ($3B00..$3BFF)
+; Target: MOS 6502 (official opcodes only), Single-Line PMG (PMG_BASE+$300..+$3FF)
 ;
 ; Hardware notes:
 ;   - Hero uses Players P0+P1, Enemies use Players P2+P3.
@@ -10,7 +10,7 @@
 ;     (scanlines 0..1 of its cell row), room_dli_handler briefly enables 5th
 ;     player (PRIOR = GAME_PRIOR | $10) with COLPF3 = BULLET_COLOR (red), then
 ;     restores GAME_PRIOR and the row's normal style_colpf3 on scanline 2.
-;   - PMG_MISSILES ($3B00..$3BFF): 1 byte per scanline, bits:
+;   - PMG_MISSILES (PMG_BASE+$300..+$3FF): 1 byte per scanline, bits:
 ;       M0 = bits 1..0 ($03), M1 = bits 3..2 ($0C),
 ;       M2 = bits 5..4 ($30, unused), M3 = bits 7..6 ($C0, unused).
 ;   - All writes to PMG_MISSILES during active gameplay happen ONLY in VBI
