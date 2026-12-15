@@ -405,6 +405,9 @@ state_update_hi
     org $5000
     icl 'lib/player.asm'
     icl 'gen/title_music.asm'
+    .if * >= $6000
+        .error "$5000 audio segment overflows into $6000!"
+    .endif
 
 ; --- Room Charsets (1 KB aligned at $6000), Compiled Data & Gameplay Engine ---
 ; Note: Gameplay status bar uses title_charset_2 ($4800), which must remain
@@ -435,6 +438,11 @@ ROOMS_ALIGN_CHARSETS = 1
     icl 'scenes/intro.asm'
     icl 'scenes/game.asm'
     icl 'scenes/gameover.asm'
+    icl 'gen/gameover_success_music.asm'
+
+    .if * >= $C000
+        .error "$6000 segment overflows into OS ROM ($C000)!"
+    .endif
 
 ; --- DOS Binary Run Address ---
     run main

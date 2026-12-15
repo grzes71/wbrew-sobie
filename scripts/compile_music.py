@@ -7,9 +7,28 @@ import argparse
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any, Mapping, Sequence
+
+_VALID_LABEL_PREFIX_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SONG_DATA_TOKEN_RE = re.compile(r"\bsong_data(?=_|\b)")
+
+
+def rewrite_asm_label_prefix(asm_text: str, label_prefix: str) -> str:
+    """Rewrite default `song_data` labels/references in MADS ASM to `label_prefix`."""
+    if not _VALID_LABEL_PREFIX_RE.match(label_prefix):
+        raise ValueError(f"Invalid MADS label prefix '{label_prefix}'.")
+    if label_prefix == "song_data":
+        return asm_text
+
+    out_lines: list[str] = []
+    for line in asm_text.splitlines(keepends=True):
+        code, sep, comment = line.partition(";")
+        rewritten = _SONG_DATA_TOKEN_RE.sub(label_prefix, code)
+        out_lines.append(f"{rewritten}{sep}{comment}")
+    return "".join(out_lines)
 
 
 @dataclass(frozen=True)
@@ -125,7 +144,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional SSOT instrument catalog JSON path.",
     )
+    parser.add_argument(
+        "--label-prefix",
+        type=str,
+        default="song_data",
+        help="MADS label prefix for exported song symbols (default: song_data).",
+    )
     args = parser.parse_args(argv)
+
+    if not _VALID_LABEL_PREFIX_RE.match(args.label_prefix):
+        sys.stderr.write(f"ERROR: Invalid MADS label prefix '{args.label_prefix}'.\n")
+        return 1
 
     if not args.dsl.exists():
         sys.stderr.write(f"ERROR: DSL file not found: {args.dsl}\n")
@@ -164,7 +193,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         catalog_path=args.catalog,
     )
     res_arrange = subprocess.run(arrange_cmd, check=False)
-    return res_arrange.returncode
+    if res_arrange.returncode != 0:
+        return res_arrange.returncode
+
+    if args.label_prefix != "song_data":
+        asm_text = args.asm_output.read_text(encoding="utf-8")
+        rewritten = rewrite_asm_label_prefix(asm_text, args.label_prefix)
+        args.asm_output.write_text(rewritten, encoding="utf-8")
+    return 0
 
 
 if __name__ == "__main__":

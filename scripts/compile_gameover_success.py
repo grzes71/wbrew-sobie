@@ -25,6 +25,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+from compile_intro import INTRO_SPACE_CODE, IntroCompileError, encode_intro_char  # noqa: E402
 from compile_title_screen import format_dta_bytes, rle_compress, rle_decompress  # noqa: E402
 
 ANTIC2_WIDTH = 320
@@ -50,9 +51,41 @@ class TrainedScreenResult:
     charset_bytes: bytes
     screen_bytes: bytes
     rle_bytes: bytes
+    text_bytes: bytes
     glyph_count: int
     iterations: int
     pixel_error_pct: float
+
+
+def compile_gameover_success_text(text: str) -> bytes:
+    """Validate, center, and encode a single 1..40-char caption line for title_charset_2."""
+    non_empty_lines = [line for line in text.splitlines() if line.strip()]
+    if not non_empty_lines:
+        raise GameOverSuccessCompileError("ERROR: Game Over Success caption text is empty.")
+    if len(non_empty_lines) > 1:
+        raise GameOverSuccessCompileError(
+            f"ERROR: Game Over Success caption must be a single line, got {len(non_empty_lines)} lines."
+        )
+
+    line = non_empty_lines[0].strip(" ")
+    if len(line) > ANTIC2_COLS:
+        raise GameOverSuccessCompileError(
+            f"ERROR: Caption length {len(line)} exceeds {ANTIC2_COLS} columns: {line!r}"
+        )
+
+    left_pad = (ANTIC2_COLS - len(line)) // 2
+    right_pad = ANTIC2_COLS - left_pad - len(line)
+    row_codes: list[int] = [INTRO_SPACE_CODE] * left_pad
+    for col_idx, ch in enumerate(line):
+        try:
+            row_codes.append(encode_intro_char(ch))
+        except IntroCompileError as exc:
+            raise GameOverSuccessCompileError(
+                f"ERROR: Caption col {col_idx + 1}: {exc}"
+            ) from exc
+    row_codes.extend([INTRO_SPACE_CODE] * right_pad)
+    assert len(row_codes) == ANTIC2_COLS
+    return bytes(row_codes)
 
 
 def validate_antic2_png(image_path: Path) -> tuple[int, int]:
@@ -228,6 +261,7 @@ def train_antic2_screen(
         charset_bytes=charset_bytes,
         screen_bytes=screen_bytes,
         rle_bytes=rle_bytes,
+        text_bytes=b"",
         glyph_count=len(raw_charset) // 8,
         iterations=iters,
         pixel_error_pct=pixel_error_pct,
@@ -275,32 +309,51 @@ def generate_charset_asm(
 
 def generate_data_asm(
     rle_bytes: bytes,
+    text_bytes: bytes,
     *,
     raw_size: int = ANTIC2_SCREEN_SIZE,
     pixel_error_pct: float = 0.0,
 ) -> str:
-    """Generate MADS assembly containing ANTIC Mode 2 Display List and RLE screen map."""
+    """Generate MADS assembly containing ANTIC Mode 2 Display List, bottom caption, and RLE screen map."""
+    if len(text_bytes) != ANTIC2_COLS:
+        raise GameOverSuccessCompileError(
+            f"ERROR: Caption must be exactly {ANTIC2_COLS} bytes, got {len(text_bytes)}."
+        )
     lines = [
         "; ==============================================================================",
         "; GEN/GAMEOVER_SUCCESS_DATA.ASM — Auto-generated ANTIC 2 Screen Data (DO NOT EDIT)",
         f"; Raw size: {raw_size} bytes | RLE compressed size: {len(rle_bytes)} bytes | Pixel error: {pixel_error_pct:.2f}%",
+        "; Bottom caption: 1x ANTIC 2 row (title_charset_2 via DLI after row 23 + DL_BLANK4)",
         "; ==============================================================================",
         "",
         f"GAMEOVER_SUCCESS_COLS        = {ANTIC2_COLS}",
         f"GAMEOVER_SUCCESS_ROWS        = {ANTIC2_ROWS}",
         f"GAMEOVER_SUCCESS_SCREEN_SIZE = {raw_size}",
         "",
-        "; --- ANTIC Mode 2 Game Over Success Display List (32 bytes, 1 KB aligned) ---",
-        "    .align $20",
+        "; --- ANTIC Mode 2 Game Over Success Display List (35 bytes, 1 KB safe) ---",
+        "; Shifted up by 8 scanlines (2x DL_BLANK8 = 16 top blank lines) to fit",
+        "; 24 artwork rows (192 lines) + DL_BLANK4 (4 lines) + 1 caption row (8 lines) = 220 lines.",
+        "    .align $40",
         "gameover_success_dlist",
-        "    dta DL_BLANK8, DL_BLANK8, DL_BLANK8",
+        "    dta DL_BLANK8, DL_BLANK8",
         "    dta DL_MODE_2 | DL_LMS, a(SCREEN_VRAM)",
-        f"    :{ANTIC2_ROWS - 1} dta DL_MODE_2",
+        f"    :{ANTIC2_ROWS - 2} dta DL_MODE_2",
+        "    dta DL_MODE_2 | DL_DLI",
+        "    dta DL_BLANK4",
+        "    dta DL_MODE_2 | DL_LMS, a(gameover_success_text)",
         "    dta DL_JVB, a(gameover_success_dlist)",
         "GAMEOVER_SUCCESS_DLIST_LEN   = * - gameover_success_dlist",
         "",
         "    .if ((gameover_success_dlist) & $FC00) <> ((gameover_success_dlist + GAMEOVER_SUCCESS_DLIST_LEN - 1) & $FC00)",
         "        .error 'gameover_success_dlist crosses 1KB ANTIC Display List boundary'",
+        "    .endif",
+        "",
+        "; --- Bottom 40-column ANTIC 2 caption encoded for title_charset_2 ---",
+        "gameover_success_text",
+        format_dta_bytes(text_bytes),
+        "",
+        "    .if ((gameover_success_text) & $F000) <> ((gameover_success_text + GAMEOVER_SUCCESS_COLS - 1) & $F000)",
+        "        .error 'gameover_success_text crosses 4KB ANTIC screen memory boundary'",
         "    .endif",
         "",
         f"; --- RLE-compressed {ANTIC2_COLS}x{ANTIC2_ROWS} ANTIC Mode 2 screen codes ({raw_size} bytes uncompressed) ---",
@@ -317,6 +370,7 @@ def compile_gameover_success(
     charset_asm_path: Path,
     data_asm_path: Path,
     *,
+    text_path: Path | None = None,
     charset_org: int = DEFAULT_CHARSET_ORG,
     charset_limit: int = DEFAULT_CHARSET_LIMIT,
     glyphs: int = MAX_ANTIC2_GLYPHS,
@@ -330,10 +384,18 @@ def compile_gameover_success(
 ) -> TrainedScreenResult:
     """Train charset + screen map with atari-charset-trainer and emit binary + MADS ASM outputs."""
     validate_charset_placement(charset_org, charset_limit)
+
+    if text_path is not None:
+        if not text_path.exists():
+            raise GameOverSuccessCompileError(f"ERROR: Caption text file not found: {text_path}")
+        text_bytes = compile_gameover_success_text(text_path.read_text(encoding="utf-8-sig"))
+    else:
+        text_bytes = bytes([INTRO_SPACE_CODE] * ANTIC2_COLS)
+
     gen_dir.mkdir(parents=True, exist_ok=True)
 
     work_dir = gen_dir / "gameover_success_trainer"
-    result = train_antic2_screen(
+    trained = train_antic2_screen(
         image_path,
         work_dir,
         glyphs=glyphs,
@@ -345,11 +407,22 @@ def compile_gameover_success(
         restarts=restarts,
         seed=seed,
     )
+    result = TrainedScreenResult(
+        charset_bytes=trained.charset_bytes,
+        screen_bytes=trained.screen_bytes,
+        rle_bytes=trained.rle_bytes,
+        text_bytes=text_bytes,
+        glyph_count=trained.glyph_count,
+        iterations=trained.iterations,
+        pixel_error_pct=trained.pixel_error_pct,
+    )
 
     charset_bin_path = gen_dir / "gameover_success_charset.bin"
     screen_bin_path = gen_dir / "gameover_success_screen.bin"
+    text_bin_path = gen_dir / "gameover_success_text.bin"
     charset_bin_path.write_bytes(result.charset_bytes)
     screen_bin_path.write_bytes(result.screen_bytes)
+    text_bin_path.write_bytes(result.text_bytes)
 
     charset_asm = generate_charset_asm(
         charset_bin_path.as_posix(),
@@ -359,6 +432,7 @@ def compile_gameover_success(
     )
     data_asm = generate_data_asm(
         result.rle_bytes,
+        result.text_bytes,
         raw_size=len(result.screen_bytes),
         pixel_error_pct=result.pixel_error_pct,
     )
@@ -388,6 +462,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=Path,
         required=True,
         help="Path to the 320x192 indexed 2-color input PNG.",
+    )
+    parser.add_argument(
+        "--text",
+        type=Path,
+        default=None,
+        help="Optional UTF-8 single-line caption file rendered below the image using title_charset_2.",
     )
     parser.add_argument(
         "--gen-dir",
@@ -479,6 +559,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             gen_dir=args.gen_dir,
             charset_asm_path=args.charset_asm,
             data_asm_path=args.data_asm,
+            text_path=args.text,
             charset_org=args.charset_org,
             charset_limit=args.charset_limit,
             glyphs=args.glyphs,

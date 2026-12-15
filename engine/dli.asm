@@ -386,3 +386,17 @@ BULLET_COLOR            = $36   ; Fallback for standalone test harnesses
     sta zp_dli_idx              ; 3
     jmp XITVBV                  ; 3  Exit OS Deferred VBI
 .endp
+
+; ------------------------------------------------------------------------------
+; gameover_success_dli_handler — Switches CHBASE to title_charset_2 for the
+;                                bottom ANTIC 2 caption line.
+; Triggered on scanline 7 of row 23 (last artwork row, before DL_BLANK4).
+; ------------------------------------------------------------------------------
+.proc gameover_success_dli_handler
+    pha                         ; 3  (3)  Save A
+    lda #>title_charset_2       ; 2  (5)  Preload font charset page ($48)
+    sta WSYNC                   ; 4  (9)  Wait for scanline 7 HBlank
+    sta CHBASE                  ; 4  (4)  Commit title_charset_2 during DL_BLANK4
+    pla                         ; 4  (8)  Restore A
+    rti                         ; 6  (14) Return from interrupt (23 cyc total)
+.endp

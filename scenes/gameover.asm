@@ -195,7 +195,7 @@ gameover_text
     sta CHACT
     sta CHACTL
 
-    ; 6. Install full-screen ANTIC 2 Display List
+    ; 6. Install full-screen ANTIC 2 Display List and bottom-caption DLI handler
     lda #<gameover_success_dlist
     sta SDLSTL
     sta DLISTL
@@ -203,18 +203,34 @@ gameover_text
     sta SDLSTH
     sta DLISTH
 
-    ; 7. Re-enable normal playfield DMA ($22) and VBI only ($40)
+    lda #<gameover_success_dli_handler
+    sta VDSLST
+    lda #>gameover_success_dli_handler
+    sta VDSLST+1
+
+    ; 7. Re-enable normal playfield DMA ($22) and VBI + DLI ($C0)
     lda #$22
     sta SDMCTL
     sta DMACTL
-    lda #$40
+    sta NMIRES
+    lda #$C0
     sta NMIEN
+
+    ; 8. Initialize and start Game Over Success music playback
+    ldx #<gameover_success_song_data
+    ldy #>gameover_success_song_data
+    jsr music_init
+    jsr music_play
     rts
 .endp
 
 .proc gameover_success_update
+    ; Advance Game Over Success music playback
+    jsr music_update
+
     lda zp_fire_pressed
     beq @stay
+    jsr music_stop
     lda #STATE_TITLE_SCREEN
     sta zp_next_state
 @stay

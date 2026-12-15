@@ -24,8 +24,12 @@ PLAYER_ZP_BASE  = $80
 SONG_FORMAT_VERSION = 1
 SONG_FORMAT_VERSION_V2 = 2
 MAX_V2_INSTRUMENTS = 32
-MAX_V2_OPCODE = 1
+MAX_V2_OPCODE = 4
 OPCODE_PROGRAM_CHANGE = 1
+OPCODE_GLIDE = 2                ; [$00,$00,$02,rate]: the next note glides in from the previous one
+OPCODE_ARP_A = 3                ; [$00,$00,$03,audf]: first extra chord note of the next note
+OPCODE_ARP_B = 4                ; [$00,$00,$04,audf]: second extra chord note of the next note
+V2_SOA_ROWS = 12
 MAX_V2_PARSE_COMMANDS = 8
 
 ; Macro flags in macro step byte +1
@@ -144,6 +148,7 @@ load_inst_loop:
     sta ch_macro_off,x          ; v1 has no v2 macros
     lda #0
     sta ch_p_dur,x
+    sta ch_vib_cfg,x            ; v1 has no vibrato
     lda #1
     sta ch_mod_phase,x          ; a note starts on its nominal divider
     iny
@@ -223,6 +228,10 @@ load_inst_loop:
     sta ch_pitch_rem,x
     sta ch_pitch_delta,x
     sta ch_out_vol,x
+    sta ch_glide_req,x
+    sta ch_arp_req_a,x
+    sta ch_arp_req_b,x
+    sta ch_glide_from,x
     lda ch_dist,x
     sta ch_out_dist,x
     lda #0
@@ -239,8 +248,10 @@ load_inst_loop:
 
 ; =============================================================================
 ; load_v2_inst_ch
-; Loads all 10 SoA bytes for instrument Y into channel X (0..3). Preserves X.
-; Timing: ~440 cycles (10 iterations x ~43 cycles). Clobbers: A, zp_tmp_ptr.
+; Loads all V2_SOA_ROWS SoA bytes for instrument Y into channel X (0..3). Preserves X.
+; Row r of the song table sits at inst_soa + r*N + Y; Y walks the rows by adding N and
+; carries into the pointer's high byte. Timing: ~36 cycles per row.
+; Clobbers: A, Y, zp_tmp_ptr.
 ; =============================================================================
 .proc load_v2_inst_ch
     stx tmp_ch_x                ; 4 cy
@@ -248,27 +259,22 @@ load_inst_loop:
     sta zp_tmp_ptr              ; 3 cy
     lda inst_soa_hi             ; 4 cy
     sta zp_tmp_ptr + 1          ; 3 cy
-    lda #0                      ; 2 cy
-    sta tmp_soa_row             ; 4 cy
 @row_loop:
     lda (zp_tmp_ptr),y          ; 5+ cy
-    sta ch_dist,x               ; 5 cy: stride-4 SoA targets ch_dist..ch_p_step
-    inc tmp_soa_row             ; 6 cy
-    lda tmp_soa_row             ; 4 cy
-    cmp #10                     ; 2 cy
-    beq @done                   ; 2/3 cy
-    inx                         ; 2 cy
-    inx                         ; 2 cy
-    inx                         ; 2 cy
-    inx                         ; 2 cy
+    sta ch_dist,x               ; 5 cy: stride-4 SoA targets ch_dist..ch_vib_cfg
+    tya                         ; 2 cy
     clc                         ; 2 cy
-    lda zp_tmp_ptr              ; 3 cy
-    adc inst_count              ; 4 cy
-    sta zp_tmp_ptr              ; 3 cy
-    bcc @row_loop               ; 2/3 cy
+    adc inst_count              ; 4 cy: next row
+    tay                         ; 2 cy
+    bcc @same_page              ; 2/3 cy
     inc zp_tmp_ptr + 1          ; 5 cy
-    jmp @row_loop               ; 3 cy
-@done:
+@same_page:
+    inx                         ; 2 cy
+    inx                         ; 2 cy
+    inx                         ; 2 cy
+    inx                         ; 2 cy
+    cpx #(V2_SOA_ROWS * 4)      ; 2 cy: X = channel + 4 * rows done
+    bcc @row_loop               ; 3 cy
     ldx tmp_ch_x                ; 4 cy
     rts                         ; 6 cy
 .endp
@@ -419,8 +425,14 @@ advance_channel_loop:
     beq @early_end_track        ; 2/3 cy: Exceeded 8 consecutive commands -> silence safely
     ldy #2                      ; 2 cy
     lda (zp_tmp_ptr),y          ; 5 cy: OPCODE
-    cmp #OPCODE_PROGRAM_CHANGE  ; 2 cy: Only $01 supported in v2 Iter 1
-    bne @early_end_track        ; 2/3 cy: Unknown opcode -> mute channel safely
+    cmp #OPCODE_PROGRAM_CHANGE  ; 2 cy
+    beq @do_pc                  ; 2/3 cy
+    cmp #(MAX_V2_OPCODE + 1)    ; 2 cy
+    bcs @early_end_track        ; 2/3 cy: Unknown opcode -> mute channel safely
+    cmp #OPCODE_GLIDE           ; 2 cy
+    bcs @param_cmd              ; 2/3 cy: GLIDE / ARP_A / ARP_B
+    bcc @early_end_track        ; opcode 0 -> mute channel safely
+@do_pc:
     ldy #3                      ; 2 cy
     lda (zp_tmp_ptr),y          ; 5 cy: PARAM (inst_id)
     cmp inst_count              ; 4 cy
@@ -441,7 +453,7 @@ advance_channel_loop:
     jsr advance_ch_ptr_a        ; Advance past 4-byte command
     pla                         ; 4 cy
     tay                         ; 2 cy: Y = new inst_id
-    jsr load_v2_inst_ch         ; Load SoA fields into channel X (~440 cy)
+    jsr load_v2_inst_ch         ; Load SoA fields into channel X (~490 cy)
     jmp @load_ptr_and_parse     ; Continue parsing in same call (0 ticks consumed)
 
 @handle_end_track:
@@ -480,6 +492,22 @@ advance_channel_loop:
     sta ch_dur,x
     rts
 
+@param_cmd:
+    ; GLIDE / ARP_A / ARP_B keep their parameter for the next note or rest. The three
+    ; request tables are contiguous, so opcode*4 + X - 8 indexes ch_glide_req.. directly.
+    asl                         ; C = 0 (opcode <= 4)
+    asl
+    stx tmp_delta
+    adc tmp_delta
+    sta tmp_delta
+    ldy #3
+    lda (zp_tmp_ptr),y          ; PARAM
+    ldy tmp_delta
+    sta ch_glide_req - (OPCODE_GLIDE * 4),y
+    lda #4
+    jsr advance_ch_ptr_a
+    jmp @load_ptr_and_parse
+
 @got_note:
     ldy #0
     lda (zp_tmp_ptr),y          ; Read AUDF
@@ -500,16 +528,31 @@ advance_channel_loop:
 @setup_envelope:
     lda #1
     sta ch_mod_phase,x          ; the note's first frame carries its nominal divider
+    lda ch_arp_req_a,x          ; ARP and GLIDE commands apply to the next note or rest only
+    sta ch_arp_a,x
+    lda ch_arp_req_b,x
+    sta ch_arp_b,x
+    lda ch_glide_req,x
+    sta tmp_delta
     lda #0
+    sta ch_glide_req,x
+    sta ch_arp_req_a,x
+    sta ch_arp_req_b,x
+    sta ch_arp_phase,x
     sta ch_macro_active,x       ; Clear prior note's transient/pitch state
     sta ch_pitch_rem,x
     sta ch_pitch_delta,x
+    sta ch_vib_amp,x
+    sta ch_glide_delta,x
 
     ; Check if note is Rest (AUDF == 0 or peak_vol == 0)
     lda ch_audf,x
-    beq @is_rest
+    beq @to_rest
     lda ch_peak_vol,x
-    beq @is_rest
+    bne @sounding
+@to_rest:
+    jmp @is_rest
+@sounding:
 
     ; Clamp effective sustain target to note peak volume (min(ch_sus, ch_peak_vol))
     lda ch_sus,x
@@ -526,9 +569,11 @@ advance_channel_loop:
     sta ch_env_frame,x
     sta ch_cur_vol,x
 
-    ; v2 per-note behavior initialization (pitch envelope & transient macro)
+    ; v2 per-note behavior initialization (pitch envelope, glide, vibrato & transient macro)
     lda is_v2
-    beq @note_init_done
+    bne @v2_note_init
+    rts
+@v2_note_init:
 
     lda ch_p_dur,x
     beq @no_note_pitch
@@ -536,6 +581,57 @@ advance_channel_loop:
     lda ch_p_start,x
     sta ch_pitch_delta,x
 @no_note_pitch:
+
+    ; Glide: start from the previous note's divider, clamped to +-127
+    lda tmp_delta
+    beq @no_glide
+    ldy ch_glide_from,x
+    beq @no_glide
+    sta ch_glide_rate,x
+    sec
+    tya
+    sbc ch_audf_base,x
+    bcc @g_neg
+    bpl @g_store
+    lda #$7F
+    bne @g_store
+@g_neg:
+    cmp #$81
+    bcs @g_store
+    lda #$81
+@g_store:
+    sta ch_glide_delta,x
+@no_glide:
+    lda ch_audf_base,x
+    sta ch_glide_from,x
+
+    ; Vibrato: amplitude = max(1, N >> shift), counted from the onset after the delay
+    lda ch_vib_cfg,x
+    lsr
+    lsr
+    lsr
+    lsr
+    beq @no_vib
+    tay
+    lda ch_audf_base,x
+@vib_shift:
+    lsr
+    dey
+    bne @vib_shift
+    tay
+    bne @vib_amp_ok
+    iny
+@vib_amp_ok:
+    tya
+    sta ch_vib_amp,x
+    lda #0
+    sta ch_vib_phase,x
+    lda ch_vib_cfg,x            ; phase 0 is a zero offset, so the delay simply
+    and #$0F                    ; lengthens the first step
+    clc
+    adc ch_vib_delay,x
+    sta ch_vib_cnt,x
+@no_vib:
 
     lda ch_macro_off,x
     cmp #$FF
@@ -573,6 +669,7 @@ advance_channel_loop:
     lda #0
     sta ch_env_phase,x
     sta ch_cur_vol,x
+    sta ch_arp_a,x
     rts
 .endp
 
@@ -889,6 +986,32 @@ advance_channel_loop:
     jmp @next_channel
 
 @ch_active_v2:
+    ; 0. Arpeggio: base, A, (B), one frame each; it replaces the divider the later steps move
+    lda ch_arp_a,x
+    beq @after_arp
+    ldy ch_arp_phase,x
+    beq @arp_next               ; phase 0: the note's own divider
+    dey
+    beq @arp_set                ; phase 1: A (already in A)
+    lda ch_arp_b,x              ; phase 2: B
+@arp_set:
+    sta ch_audf,x
+@arp_next:
+    ldy ch_arp_phase,x
+    iny
+    cpy #3
+    beq @arp_wrap
+    cpy #2
+    bne @arp_store
+    lda ch_arp_b,x
+    bne @arp_store
+@arp_wrap:
+    ldy #0
+@arp_store:
+    tya
+    sta ch_arp_phase,x
+@after_arp:
+
     ; 1. Pitch Envelope (if active)
     lda ch_pitch_rem,x
     beq @after_pitch
@@ -919,7 +1042,67 @@ advance_channel_loop:
     sta ch_pitch_delta,x
 
 @after_pitch:
-    ; 2. Transient Macro Engine (if active)
+    ; 2. Glide toward the note's own divider, `rate` units per frame
+    lda ch_glide_delta,x
+    beq @after_glide
+    sta tmp_delta
+    lda ch_audf,x
+    jsr add_signed_clamp
+    sta ch_audf,x
+    lda ch_glide_delta,x
+    bmi @g_up
+    sec
+    sbc ch_glide_rate,x
+    bcs @g_set
+    bcc @g_zero
+@g_up:
+    clc
+    adc ch_glide_rate,x
+    bcc @g_set
+@g_zero:
+    lda #0
+@g_set:
+    sta ch_glide_delta,x
+@after_glide:
+
+    ; 3. Delayed triangle vibrato: 0, A/2, A, A/2, 0, -A/2, -A, -A/2
+    lda ch_vib_amp,x
+    beq @after_vib
+    lda ch_vib_phase,x          ; only bits 0..2 are used, so the counter may wrap freely
+    and #3
+    beq @vib_step
+    cmp #2
+    beq @vib_full
+    lda ch_vib_amp,x
+    lsr
+    bpl @vib_sign               ; always (A <= 127)
+@vib_full:
+    lda ch_vib_amp,x
+@vib_sign:
+    tay
+    lda ch_vib_phase,x
+    and #4
+    beq @vib_pos
+    tya
+    eor #$FF
+    clc
+    adc #1
+    tay
+@vib_pos:
+    sty tmp_delta
+    lda ch_audf,x
+    jsr add_signed_clamp
+    sta ch_audf,x
+@vib_step:
+    dec ch_vib_cnt,x
+    bne @after_vib
+    lda ch_vib_cfg,x
+    and #$0F
+    sta ch_vib_cnt,x
+    inc ch_vib_phase,x
+@after_vib:
+
+    ; 4. Transient Macro Engine (if active)
     lda ch_macro_active,x
     bne @run_macro
     jmp @next_channel
@@ -1011,28 +1194,16 @@ advance_channel_loop:
     bne @write_16bit
 
     ; --- Standard 8-bit Mode (All 4 channels independent) ---
-    ; Channel 1 (Bass)
+    ldx #0                      ; Channel 1 (Bass)
     lda ch_audf + 0
     sta AUDF1_REG
-    lda #0
-    ldy ch_mute_mask + 0
-    bne @mute_ch1
-    lda ch_out_vol + 0
-    beq @mute_ch1
-    ora ch_out_dist + 0
-@mute_ch1:
+    jsr channel_audc
     sta AUDC1_REG
 
-    ; Channel 2 (Counter / Harmony)
+    inx                         ; Channel 2 (Counter / Harmony)
     lda ch_audf + 1
     sta AUDF2_REG
-    lda #0
-    ldy ch_mute_mask + 1
-    bne @mute_ch2
-    lda ch_out_vol + 1
-    beq @mute_ch2
-    ora ch_out_dist + 1
-@mute_ch2:
+    jsr channel_audc
     sta AUDC2_REG
     jmp @write_ch3_ch4
 
@@ -1059,29 +1230,32 @@ advance_channel_loop:
     sta AUDC2_REG
 
 @write_ch3_ch4:
-    ; Channel 3 (Lead Melody)
+    ldx #2                      ; Channel 3 (Lead Melody)
     lda ch_audf + 2
     sta AUDF3_REG
-    lda #0
-    ldy ch_mute_mask + 2
-    bne @mute_ch3
-    lda ch_out_vol + 2
-    beq @mute_ch3
-    ora ch_out_dist + 2
-@mute_ch3:
+    jsr channel_audc
     sta AUDC3_REG
 
-    ; Channel 4 (Rhythm / Percussion / Ornament)
+    inx                         ; Channel 4 (Rhythm / Percussion / Ornament)
     lda ch_audf + 3
     sta AUDF4_REG
-    lda #0
-    ldy ch_mute_mask + 3
-    bne @mute_ch4
-    lda ch_out_vol + 3
-    beq @mute_ch4
-    ora ch_out_dist + 3
-@mute_ch4:
+    jsr channel_audc
     sta AUDC4_REG
+    rts
+.endp
+
+; =============================================================================
+; channel_audc
+; Returns A = AUDC byte for channel X: 0 when muted or silent, else dist | volume.
+; =============================================================================
+.proc channel_audc
+    lda #0
+    ldy ch_mute_mask,x
+    bne @done
+    lda ch_out_vol,x
+    beq @done
+    ora ch_out_dist,x
+@done:
     rts
 .endp
 
@@ -1128,8 +1302,8 @@ ch_sus_lvl      .byte 0, 0, 0, 0
 ch_env_phase    .byte 0, 0, 0, 0
 ch_env_frame    .byte 0, 0, 0, 0
 
-; Contiguous 10 SoA channel instrument slots (stride = 4 bytes between consecutive tables!)
-; load_v2_inst_ch indexes ch_dist,x stepping X by +4 across these exact 10 arrays.
+; Contiguous 12 SoA channel instrument slots (stride = 4 bytes between consecutive tables!)
+; load_v2_inst_ch indexes ch_dist,x stepping X by +4 across these exact 12 arrays.
 ch_dist         .byte $C0, $A0, $A0, $00
 ch_att          .byte 0, 1, 1, 0
 ch_dec          .byte 4, 3, 4, 3
@@ -1140,6 +1314,8 @@ ch_macro_off    .byte $FF, $FF, $FF, $FF ; v2 macro directory offset ($FF = none
 ch_p_start      .byte 0, 0, 0, 0    ; v2 pitch envelope start delta (signed)
 ch_p_dur        .byte 0, 0, 0, 0    ; v2 pitch envelope duration frames (0..15)
 ch_p_step       .byte 0, 0, 0, 0    ; v2 pitch envelope per-frame step delta (signed)
+ch_vib_delay    .byte 0, 0, 0, 0    ; v2 vibrato delay frames after the onset
+ch_vib_cfg      .byte 0, 0, 0, 0    ; v2 vibrato: high nibble divider shift (0 = off), low nibble frames/step
 
 ch_mute_mask    .byte 0, 0, 0, 0
 ch_mod_phase    .byte 0, 0, 0, 0    ; toggles once per frame: 0 = nominal, 1 = N//2
@@ -1164,11 +1340,22 @@ ch_macro_step   .byte 0, 0, 0, 0    ; byte offset in current macro (0, 4, 8, ...
 ch_macro_cnt    .byte 0, 0, 0, 0    ; frames remaining in current macro step
 ch_pitch_rem    .byte 0, 0, 0, 0    ; frames remaining in pitch envelope
 ch_pitch_delta  .byte 0, 0, 0, 0    ; current signed pitch AUDF delta
+ch_vib_amp      .byte 0, 0, 0, 0    ; vibrato amplitude for the current note (0 = off)
+ch_vib_phase    .byte 0, 0, 0, 0    ; vibrato step (bits 0..2 used)
+ch_vib_cnt      .byte 0, 0, 0, 0    ; frames left in the current vibrato step (first: delay + rate)
+ch_glide_req    .byte 0, 0, 0, 0    ; rate from a pending GLIDE command (0 = none)
+ch_arp_req_a    .byte 0, 0, 0, 0    ; AUDF from a pending ARP_A command (must follow ch_glide_req)
+ch_arp_req_b    .byte 0, 0, 0, 0    ; AUDF from a pending ARP_B command (must follow ch_arp_req_a)
+ch_arp_a        .byte 0, 0, 0, 0    ; arpeggio note A of the current note (0 = no arpeggio)
+ch_arp_b        .byte 0, 0, 0, 0    ; arpeggio note B (0 = two-step arpeggio)
+ch_arp_phase    .byte 0, 0, 0, 0    ; 0 = base, 1 = A, 2 = B
+ch_glide_rate   .byte 0, 0, 0, 0    ; glide speed in AUDF units per frame
+ch_glide_delta  .byte 0, 0, 0, 0    ; signed offset still to glide away
+ch_glide_from   .byte 0, 0, 0, 0    ; divider of the channel's last sounding note
 
 ; Scratch scalar temporaries in BSS (zero extra ZP bytes used!)
 cmd_guard       .byte 0
 tmp_ch_x        .byte 0
-tmp_soa_row     .byte 0
 tmp_ptr_adv     .byte 0
 tmp_delta       .byte 0
 tmp_m_flags     .byte 0

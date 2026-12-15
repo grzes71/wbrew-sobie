@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 
 import numpy as np
 import pytest
@@ -10,23 +11,37 @@ from PIL import Image
 from py65.devices.mpu6502 import MPU
 
 from scripts.compile_gameover_success import (
+    ANTIC2_COLS,
     ANTIC2_HEIGHT,
     ANTIC2_SCREEN_SIZE,
     ANTIC2_WIDTH,
     CHARSET_BYTES,
     GameOverSuccessCompileError,
     compile_gameover_success,
+    compile_gameover_success_text,
     generate_charset_asm,
     generate_data_asm,
     validate_antic2_png,
     validate_charset_placement,
 )
+from scripts.compile_intro import INTRO_SPACE_CODE, POLISH_CHAR_MAP, encode_intro_char
 from scripts.compile_title_screen import rle_decompress
-from tests.test_engine import LAB_PATH, ROOT_DIR, XEX_PATH, load_xex, parse_labels, run_subroutine
+from tests.test_engine import (
+    CHBASE,
+    LAB_PATH,
+    ROOT_DIR,
+    VDSLST,
+    XEX_PATH,
+    load_xex,
+    parse_labels,
+    run_interrupt_handler,
+    run_subroutine,
+)
 
 GEN_DIR = ROOT_DIR / "gen"
 CHARSET_BIN_PATH = GEN_DIR / "gameover_success_charset.bin"
 SCREEN_BIN_PATH = GEN_DIR / "gameover_success_screen.bin"
+TEXT_BIN_PATH = GEN_DIR / "gameover_success_text.bin"
 
 
 def _make_indexed_png(path: Path, pixels: np.ndarray, palette: list[int] | None = None) -> Path:
@@ -153,8 +168,11 @@ def test_compile_gameover_success_synthetic_determinism_and_padding(tmp_path: Pa
     assert "gameover_success_charset" in cs_asm
     assert "(gameover_success_charset & $03FF) <> 0" in cs_asm
     assert "gameover_success_dlist" in data_asm
+    assert "gameover_success_text" in data_asm
     assert "gameover_success_rle" in data_asm
-    assert ":23 dta DL_MODE_2" in data_asm
+    assert ":22 dta DL_MODE_2" in data_asm
+    assert "dta DL_MODE_2 | DL_DLI" in data_asm
+    assert "dta DL_MODE_2 | DL_LMS, a(gameover_success_text)" in data_asm
 
 
 def test_compile_gameover_success_glyph_grid_2x2_and_validation(tmp_path: Path) -> None:
@@ -196,6 +214,29 @@ def test_compile_gameover_success_glyph_grid_2x2_and_validation(tmp_path: Path) 
         )
 
 
+def test_compile_gameover_success_text_encoding_and_validation() -> None:
+    """Caption compiler centers text, maps Polish letters to title_charset_2, and rejects invalid inputs."""
+    encoded = compile_gameover_success_text("udało się!")
+    assert len(encoded) == ANTIC2_COLS
+    pad = (ANTIC2_COLS - len("udało się!")) // 2
+    assert list(encoded[:pad]) == [INTRO_SPACE_CODE] * pad
+    assert encoded[pad + 3] == POLISH_CHAR_MAP["Ł"]
+    assert encoded[pad + 8] == POLISH_CHAR_MAP["Ę"]
+    assert encoded[pad + 9] == encode_intro_char("!")
+
+    with pytest.raises(GameOverSuccessCompileError, match="empty"):
+        compile_gameover_success_text("   \n  ")
+
+    with pytest.raises(GameOverSuccessCompileError, match="single line"):
+        compile_gameover_success_text("LINE 1\nLINE 2")
+
+    with pytest.raises(GameOverSuccessCompileError, match="exceeds 40"):
+        compile_gameover_success_text("A" * 41)
+
+    with pytest.raises(GameOverSuccessCompileError, match="Unsupported character"):
+        compile_gameover_success_text("TEST ~")
+
+
 def test_generate_asm_helpers_emit_valid_guards() -> None:
     """generate_charset_asm and generate_data_asm emit exact bounds and display-list guards."""
     cs = generate_charset_asm("gen/foo.bin", charset_org=0x4C00, charset_limit=0x5000, glyph_count=128)
@@ -203,9 +244,17 @@ def test_generate_asm_helpers_emit_valid_guards() -> None:
     assert ".if * > $5000" in cs
     assert "ins 'gen/foo.bin'" in cs
 
-    data = generate_data_asm(b"\x01\x00\x00", raw_size=960, pixel_error_pct=1.25)
+    data = generate_data_asm(
+        b"\x01\x00\x00",
+        bytes([INTRO_SPACE_CODE] * ANTIC2_COLS),
+        raw_size=960,
+        pixel_error_pct=1.25,
+    )
     assert "GAMEOVER_SUCCESS_SCREEN_SIZE = 960" in data
     assert "dta DL_MODE_2 | DL_LMS, a(SCREEN_VRAM)" in data
+    assert "dta DL_MODE_2 | DL_DLI" in data
+    assert "dta DL_BLANK4" in data
+    assert "dta DL_MODE_2 | DL_LMS, a(gameover_success_text)" in data
     assert "dta $01, $00, $00" in data
 
 
@@ -282,29 +331,41 @@ def test_gameover_success_enter_sets_antic2_graphics_and_decompresses_vram(
     assert mem[labels["CHACT"]] == 0x02
     assert mem[labels["CHACTL"]] == 0x02
 
-    # 4. Display List points to gameover_success_dlist (1 KB-safe, 40x24 ANTIC Mode 2, no DLI)
+    # 4. Display List points to gameover_success_dlist (1 KB-safe, shifted up, 24x ANTIC 2 + DLI + BLANK4 + caption)
     dlist = labels["GAMEOVER_SUCCESS_DLIST"]
     dlist_len = labels["GAMEOVER_SUCCESS_DLIST_LEN"]
-    assert dlist_len == 32
+    text_addr = labels["GAMEOVER_SUCCESS_TEXT"]
+    assert dlist_len == 35
     assert (dlist & 0xFC00) == ((dlist + dlist_len - 1) & 0xFC00)
+    assert (text_addr & 0xF000) == ((text_addr + ANTIC2_COLS - 1) & 0xF000)
     assert mem[labels["SDLSTL"]] == (dlist & 0xFF)
     assert mem[labels["SDLSTH"]] == ((dlist >> 8) & 0xFF)
     assert mem[labels["DLISTL"]] == (dlist & 0xFF)
     assert mem[labels["DLISTH"]] == ((dlist >> 8) & 0xFF)
 
-    assert list(mem[dlist : dlist + 3]) == [labels["DL_BLANK8"]] * 3
-    assert mem[dlist + 3] == (labels["DL_MODE_2"] | labels["DL_LMS"])
-    assert mem[dlist + 4] == (vram & 0xFF)
-    assert mem[dlist + 5] == ((vram >> 8) & 0xFF)
-    assert list(mem[dlist + 6 : dlist + 29]) == [labels["DL_MODE_2"]] * 23
-    assert mem[dlist + 29] == labels["DL_JVB"]
-    assert mem[dlist + 30] == (dlist & 0xFF)
-    assert mem[dlist + 31] == ((dlist >> 8) & 0xFF)
+    expected_dlist = (
+        [labels["DL_BLANK8"]] * 2
+        + [labels["DL_MODE_2"] | labels["DL_LMS"], vram & 0xFF, (vram >> 8) & 0xFF]
+        + [labels["DL_MODE_2"]] * 22
+        + [labels["DL_MODE_2"] | labels["DL_DLI"]]
+        + [labels["DL_BLANK4"]]
+        + [labels["DL_MODE_2"] | labels["DL_LMS"], text_addr & 0xFF, (text_addr >> 8) & 0xFF]
+        + [labels["DL_JVB"], dlist & 0xFF, (dlist >> 8) & 0xFF]
+    )
+    assert list(mem[dlist : dlist + dlist_len]) == expected_dlist
 
-    # 5. Playfield DMA enabled ($22), VBI only ($40), PMG disabled, POKEY silent, ZP VBI flags cleared
+    # Caption bytes in XEX match compiled texts/game-over-success.txt
+    assert TEXT_BIN_PATH.exists(), f"Missing {TEXT_BIN_PATH}; run 'make all' first."
+    expected_text = list(TEXT_BIN_PATH.read_bytes())
+    assert len(expected_text) == ANTIC2_COLS
+    assert list(mem[text_addr : text_addr + ANTIC2_COLS]) == expected_text
+
+    # 5. Playfield DMA enabled ($22), VBI + DLI ($C0), VDSLST installed, PMG disabled, POKEY silent
     assert mem[labels["SDMCTL"]] == 0x22
     assert mem[labels["DMACTL"]] == 0x22
-    assert mem[labels["NMIEN"]] == 0x40
+    assert mem[labels["NMIEN"]] == 0xC0
+    vdslst_ptr = mem[VDSLST] | (mem[VDSLST + 1] << 8)
+    assert vdslst_ptr == labels["GAMEOVER_SUCCESS_DLI_HANDLER"]
     assert mem[labels["GRACTL"]] == 0x00
     assert mem[labels["AUDC1"]] == 0x00
     assert mem[labels["AUDC2"]] == 0x00
@@ -317,6 +378,25 @@ def test_gameover_success_enter_sets_antic2_graphics_and_decompresses_vram(
     assert mem[labels["ZP_DLI_IDX"]] == 0x00
     vvblkd = mem[labels["VVBLKD"]] | (mem[labels["VVBLKD"] + 1] << 8)
     assert vvblkd == labels["XITVBV"]
+
+
+def test_gameover_success_dli_switches_to_title_charset_2(
+    emu: tuple[MPU, bytearray, dict[str, int]],
+) -> None:
+    """Verify gameover_success_dli_handler switches CHBASE to title_charset_2, preserves A/X/Y, and fits budget."""
+    mpu, mem, labels = emu
+    run_subroutine(mpu, labels["GAMEOVER_SUCCESS_ENTER"])
+    assert mem[CHBASE] == ((labels["GAMEOVER_SUCCESS_CHARSET"] >> 8) & 0xFF)
+
+    mpu.a = 0xAA
+    mpu.x = 0x55
+    mpu.y = 0x33
+    cycles = run_interrupt_handler(mpu, labels["GAMEOVER_SUCCESS_DLI_HANDLER"])
+    assert cycles <= 35, f"DLI took {cycles} cycles, expected <= 35"
+    assert mem[CHBASE] == ((labels["TITLE_CHARSET_2"] >> 8) & 0xFF)
+    assert mpu.a == 0xAA
+    assert mpu.x == 0x55
+    assert mpu.y == 0x33
 
 
 def test_gameover_success_update_and_return_to_title_preserves_charsets(
@@ -348,3 +428,81 @@ def test_gameover_success_update_and_return_to_title_preserves_charsets(
     assert bytes(mem[labels["TITLE_CHARSET_1"] : labels["TITLE_CHARSET_1"] + CHARSET_BYTES]) == title_cs1
     assert bytes(mem[labels["TITLE_CHARSET_2"] : labels["TITLE_CHARSET_2"] + CHARSET_BYTES]) == title_cs2
     assert bytes(mem[labels["GAMEOVER_SUCCESS_CHARSET"] : labels["GAMEOVER_SUCCESS_CHARSET"] + CHARSET_BYTES]) == go_cs
+
+
+def test_compile_music_label_prefix_rewrite() -> None:
+    """Verify rewrite_asm_label_prefix rewrites song_data labels/refs and preserves comments."""
+    from scripts.compile_music import rewrite_asm_label_prefix
+
+    sample = (
+        "; comment mentioning song_data stays untouched\n"
+        "song_data:\n"
+        "    .word song_data_instruments ; song_data ref in comment\n"
+        "song_data_pat_0_ch1:\n"
+        "    .byte $ff\n"
+    )
+    assert rewrite_asm_label_prefix(sample, "song_data") == sample
+
+    rewritten = rewrite_asm_label_prefix(sample, "victory_song")
+    assert "; comment mentioning song_data stays untouched\n" in rewritten
+    assert "victory_song:\n" in rewritten
+    assert "    .word victory_song_instruments ; song_data ref in comment\n" in rewritten
+    assert "victory_song_pat_0_ch1:\n" in rewritten
+
+    with pytest.raises(ValueError, match="Invalid MADS label prefix"):
+        rewrite_asm_label_prefix(sample, "123-bad")
+
+
+def test_gameover_success_music_playback(
+    emu: tuple[MPU, bytearray, dict[str, int]],
+) -> None:
+    """Verify Game Over Success screen initializes, advances, and stops victory music cleanly."""
+    from scripts.compile_music import load_arrangement_config
+
+    mpu, mem, labels = emu
+
+    arrangement_path = ROOT_DIR / "music" / "game-over-victory.arrangement.json"
+    arrangement_raw = json.loads(arrangement_path.read_text(encoding="utf-8"))
+    expected_audctl = int(arrangement_raw["arrangement"]["effective_audctl"])
+    arr_cfg = load_arrangement_config(arrangement_path)
+    assert arr_cfg.player_version == "v2"
+    assert arr_cfg.channel_assignments == {
+        int(ch): str(inst)
+        for ch, inst in arrangement_raw["arrangement"]["channel_assignments"].items()
+        if inst is not None
+    }
+
+    # 1. Enter Game Over Success -> initializes & starts gameover_success_song_data
+    run_subroutine(mpu, labels["GAMEOVER_SUCCESS_ENTER"])
+    assert mem[labels["MUSIC_PLAYING"]] == 1
+    assert mem[labels["AUDCTL_MODE"]] == expected_audctl
+    song_addr = labels["GAMEOVER_SUCCESS_SONG_DATA"]
+    assert song_addr != labels["SONG_DATA"]
+    assert mem[labels["AUDCTL_MODE"]] == mem[song_addr + 1]
+    assert mem[labels["SONG_PTR_LO"]] == (song_addr & 0xFF)
+    assert mem[labels["SONG_PTR_HI"]] == ((song_addr >> 8) & 0xFF)
+
+    # 2. Advance multiple frames without FIRE -> POKEY channels become active
+    audc_addrs = [0xD201, 0xD203, 0xD205, 0xD207]
+    mem[labels["ZP_NEXT_STATE"]] = labels["STATE_NONE"]
+    mem[labels["ZP_FIRE_PRESSED"]] = 0
+    for _ in range(8):
+        run_subroutine(mpu, labels["GAMEOVER_SUCCESS_UPDATE"])
+
+    assert mem[labels["MUSIC_PLAYING"]] == 1
+    assert mem[labels["ZP_NEXT_STATE"]] == labels["STATE_NONE"]
+    assert any(mem[addr] != 0 for addr in audc_addrs)
+
+    # 3. Press FIRE -> stops music, silences POKEY, and requests STATE_TITLE_SCREEN
+    mem[labels["ZP_FIRE_PRESSED"]] = 1
+    run_subroutine(mpu, labels["GAMEOVER_SUCCESS_UPDATE"])
+    assert mem[labels["ZP_NEXT_STATE"]] == labels["STATE_TITLE_SCREEN"]
+    assert mem[labels["MUSIC_PLAYING"]] == 0
+    assert all(mem[addr] == 0 for addr in audc_addrs)
+
+    # 4. Entering TITLE_SCREEN afterwards switches back to title song_data cleanly
+    run_subroutine(mpu, labels["TITLE_ENTER"])
+    title_song_addr = labels["SONG_DATA"]
+    assert mem[labels["MUSIC_PLAYING"]] == 1
+    assert mem[labels["SONG_PTR_LO"]] == (title_song_addr & 0xFF)
+    assert mem[labels["SONG_PTR_HI"]] == ((title_song_addr >> 8) & 0xFF)

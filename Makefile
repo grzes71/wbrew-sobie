@@ -26,6 +26,11 @@ TITLE_ARRANGEMENT   := music/title.arrangement.json
 TITLE_MUSIC_JSON    := $(GEN_DIR)/title_music.json
 TITLE_MUSIC_ASM     := $(GEN_DIR)/title_music.asm
 
+GAMEOVER_SUCCESS_DSL         := music/game-over-victory.dsl
+GAMEOVER_SUCCESS_ARRANGEMENT := music/game-over-victory.arrangement.json
+GAMEOVER_SUCCESS_MUSIC_JSON  := $(GEN_DIR)/gameover_success_music.json
+GAMEOVER_SUCCESS_MUSIC_ASM   := $(GEN_DIR)/gameover_success_music.asm
+
 ROOMS_YAML          := rooms.yaml
 ROOMS_COMPILER      := scripts/rooms_compile.py scripts/compile_enemies.py
 ROOMS_PNGS          := $(if $(wildcard $(ROOMS_YAML)),$(shell $(PYTHON) scripts/rooms_compile.py --list-deps $(ROOMS_YAML)),)
@@ -48,6 +53,7 @@ HERO_ASM_FILES      := $(GEN_DIR)/hero_defs.asm \
                        $(GEN_DIR)/hero_sprites.asm
 
 GAMEOVER_SUCCESS_PNG         := images/game-over-success.png
+GAMEOVER_SUCCESS_TXT         := texts/game-over-success.txt
 GAMEOVER_SUCCESS_COMPILER    := scripts/compile_gameover_success.py
 GAMEOVER_SUCCESS_CHARSET_ASM := $(GEN_DIR)/gameover_success_charset.asm
 GAMEOVER_SUCCESS_DATA_ASM    := $(GEN_DIR)/gameover_success_data.asm
@@ -92,25 +98,29 @@ $(HERO_ASM_FILES) &: $(HERO_SPRITE_JSON) $(HERO_COMPILER)
 	@$(MKDIR) $(GEN_DIR)
 	$(PYTHON) $(HERO_COMPILER) --input $(HERO_SPRITE_JSON) --out-dir $(GEN_DIR)
 
-$(GAMEOVER_SUCCESS_ASM_FILES) &: $(GAMEOVER_SUCCESS_PNG) $(GAMEOVER_SUCCESS_COMPILER) scripts/compile_title_screen.py
+$(GAMEOVER_SUCCESS_ASM_FILES) &: $(GAMEOVER_SUCCESS_PNG) $(GAMEOVER_SUCCESS_TXT) $(GAMEOVER_SUCCESS_COMPILER) scripts/compile_title_screen.py scripts/compile_intro.py
 	@$(MKDIR) $(GEN_DIR)
-	$(PYTHON) $(GAMEOVER_SUCCESS_COMPILER) --image $(GAMEOVER_SUCCESS_PNG) --gen-dir $(GEN_DIR) --charset-asm $(GAMEOVER_SUCCESS_CHARSET_ASM) --data-asm $(GAMEOVER_SUCCESS_DATA_ASM) --glyph-grid 2x2 --restarts 5
+	$(PYTHON) $(GAMEOVER_SUCCESS_COMPILER) --image $(GAMEOVER_SUCCESS_PNG) --text $(GAMEOVER_SUCCESS_TXT) --gen-dir $(GEN_DIR) --charset-asm $(GAMEOVER_SUCCESS_CHARSET_ASM) --data-asm $(GAMEOVER_SUCCESS_DATA_ASM) --glyph-grid 2x2 --restarts 5
 
 # ------------------------------------------------------------------------------
 # 3. Audio compilation (Music DSL + arrangement JSON -> JSON IR -> MADS v2 SoA ASM)
 # ------------------------------------------------------------------------------
-audio: $(TITLE_MUSIC_ASM)
+audio: $(TITLE_MUSIC_ASM) $(GAMEOVER_SUCCESS_MUSIC_ASM)
 
 $(TITLE_MUSIC_JSON) $(TITLE_MUSIC_ASM): $(TITLE_DSL) $(TITLE_ARRANGEMENT) scripts/compile_music.py
 	@$(MKDIR) $(GEN_DIR)
 	$(PYTHON) scripts/compile_music.py --dsl $(TITLE_DSL) --arrangement $(TITLE_ARRANGEMENT) --json-output $(TITLE_MUSIC_JSON) --asm-output $(TITLE_MUSIC_ASM)
+
+$(GAMEOVER_SUCCESS_MUSIC_JSON) $(GAMEOVER_SUCCESS_MUSIC_ASM): $(GAMEOVER_SUCCESS_DSL) $(GAMEOVER_SUCCESS_ARRANGEMENT) scripts/compile_music.py
+	@$(MKDIR) $(GEN_DIR)
+	$(PYTHON) scripts/compile_music.py --dsl $(GAMEOVER_SUCCESS_DSL) --arrangement $(GAMEOVER_SUCCESS_ARRANGEMENT) --json-output $(GAMEOVER_SUCCESS_MUSIC_JSON) --asm-output $(GAMEOVER_SUCCESS_MUSIC_ASM) --label-prefix gameover_success_song_data
 
 # ------------------------------------------------------------------------------
 # 4. Binary assembly (MADS)
 # ------------------------------------------------------------------------------
 xex: $(TARGET)
 
-$(TARGET): $(ASM_SRCS) $(TITLE_DATA_ASM) $(TITLE_MUSIC_ASM) $(ROOMS_ASM_FILES) $(INTRO_DATA_ASM) $(HERO_ASM_FILES) $(GAMEOVER_SUCCESS_ASM_FILES)
+$(TARGET): $(ASM_SRCS) $(TITLE_DATA_ASM) $(TITLE_MUSIC_ASM) $(GAMEOVER_SUCCESS_MUSIC_ASM) $(ROOMS_ASM_FILES) $(INTRO_DATA_ASM) $(HERO_ASM_FILES) $(GAMEOVER_SUCCESS_ASM_FILES)
 	@$(MKDIR) $(GEN_DIR)
 	$(MADS) main.asm -o:$(TARGET) -l:$(GEN_DIR)/main.lst -t:$(GEN_DIR)/main.lab
 

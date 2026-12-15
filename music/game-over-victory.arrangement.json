@@ -1,0 +1,277 @@
+{
+  "schema_id": "atari-music/xex-arrangement-manifest/1",
+  "composition": {
+    "title": "Final Defeat",
+    "author": "POKEY Maestro",
+    "source_path": "game-over-victory.dsl",
+    "source_kind": "dsl",
+    "key": "C",
+    "mode": "minor",
+    "tempo_bpm": 120,
+    "frames_per_tick": 4,
+    "pattern_count": 2,
+    "sequence_length": 3,
+    "duration_seconds": 20.48,
+    "base_uses_16bit_bass": false,
+    "base_ir_sha256": "a3db026e9a63cf1d4fcd3c7c2e50779b480b5df81b006332fff61ab7eba6ba51",
+    "musical_fingerprint": "69acfcdb30143a8bfaab9a31e74b6d12d07ee60548ddbc1b2cceaf3097b9eb28",
+    "arranged_ir_sha256": "5a936102799eb2c7bc2dad8b271cb18ad07a7f4069141239e0783068cc420683"
+  },
+  "arrangement": {
+    "target_backend": "xex_v2",
+    "resolved_target_backend": "xex_v2",
+    "requested_player_version": "auto",
+    "effective_format_version": 2,
+    "program_change_policy": "preserve",
+    "effective_uses_16bit_bass": false,
+    "effective_audctl": 0,
+    "effective_audctl_hex": "$00",
+    "channel_assignments": {
+      "1": null,
+      "2": "rhytmizer_accent_hihat",
+      "3": "lead_c1_octave_pulse",
+      "4": null
+    },
+    "channels": {
+      "1": {
+        "channel": 1,
+        "assigned_instrument_id": null,
+        "assignment_mode": "original",
+        "effective_instrument_name": "Bass",
+        "role": "bass",
+        "active": true,
+        "note_count": 56,
+        "midi_min": 29,
+        "midi_max": 38,
+        "has_program_changes": false,
+        "program_change_count": 0,
+        "is_16bit": false,
+        "catalog_profile": null
+      },
+      "2": {
+        "channel": 2,
+        "assigned_instrument_id": "rhytmizer_accent_hihat",
+        "assignment_mode": "catalog_override",
+        "effective_instrument_name": "Rhytmizer Accent Hi-Hat (V2 Macro) (rhytmizer_accent_hihat)",
+        "role": "harmony",
+        "active": true,
+        "note_count": 66,
+        "midi_min": 41,
+        "midi_max": 62,
+        "has_program_changes": false,
+        "program_change_count": 0,
+        "is_16bit": false,
+        "catalog_profile": {
+          "instrument_id": "rhytmizer_accent_hihat",
+          "display_name": "Rhytmizer Accent Hi-Hat (V2 Macro)",
+          "family": "percussion",
+          "intended_roles": [
+            "percussion",
+            "rhythm"
+          ],
+          "base_distortion": 128,
+          "base_distortion_hex": "$80",
+          "waveform_family": "poly17_noise",
+          "divider_mode": "8bit",
+          "preferred_clock_hz": "64khz",
+          "required_audctl_bits": 0,
+          "poly4_safe_tuning": false,
+          "midi_range": [
+            24,
+            96
+          ],
+          "behavior_id": "beh_rhytmizer_accent_hihat_v2",
+          "runtime_tier": "core_v2_iter1",
+          "modulation_mode": "none",
+          "envelope": {
+            "attack_frames": 0,
+            "decay_frames": 0,
+            "sustain_vol": 0,
+            "release_frames": 0,
+            "peak_vol": 8
+          }
+        }
+      },
+      "3": {
+        "channel": 3,
+        "assigned_instrument_id": "lead_c1_octave_pulse",
+        "assignment_mode": "catalog_override",
+        "effective_instrument_name": "C1 Octave Pulse Lead (lead_c1_octave_pulse)",
+        "role": "melody",
+        "active": true,
+        "note_count": 40,
+        "midi_min": 59,
+        "midi_max": 72,
+        "has_program_changes": false,
+        "program_change_count": 0,
+        "is_16bit": false,
+        "catalog_profile": {
+          "instrument_id": "lead_c1_octave_pulse",
+          "display_name": "C1 Octave Pulse Lead",
+          "family": "lead",
+          "intended_roles": [
+            "melody"
+          ],
+          "base_distortion": 160,
+          "base_distortion_hex": "$A0",
+          "waveform_family": "pure",
+          "divider_mode": "8bit",
+          "preferred_clock_hz": "64khz",
+          "required_audctl_bits": 0,
+          "poly4_safe_tuning": false,
+          "midi_range": [
+            48,
+            91
+          ],
+          "behavior_id": "beh_octave_pulse_v1",
+          "runtime_tier": "core_v1",
+          "modulation_mode": "octave_pulse",
+          "envelope": {
+            "attack_frames": 0,
+            "decay_frames": 4,
+            "sustain_vol": 8,
+            "release_frames": 2,
+            "peak_vol": 15
+          }
+        }
+      },
+      "4": {
+        "channel": 4,
+        "assigned_instrument_id": null,
+        "assignment_mode": "original",
+        "effective_instrument_name": "Perc",
+        "role": "percussion",
+        "active": true,
+        "note_count": 45,
+        "midi_min": 60,
+        "midi_max": 60,
+        "has_program_changes": false,
+        "program_change_count": 0,
+        "is_16bit": false,
+        "catalog_profile": null
+      }
+    },
+    "arranged_instruments": [
+      {
+        "id": 0,
+        "name": "Bass",
+        "profile_id": null,
+        "behavior_id": null,
+        "role": "bass",
+        "distortion": 192,
+        "distortion_hex": "$C0",
+        "is_16bit": false,
+        "audctl": null,
+        "audctl_hex": null,
+        "modulation": 0,
+        "envelope": {
+          "attack_frames": 0,
+          "decay_frames": 4,
+          "sustain_vol": 11,
+          "release_frames": 2
+        }
+      },
+      {
+        "id": 1,
+        "name": "Rhytmizer Accent Hi-Hat (V2 Macro)",
+        "profile_id": "rhytmizer_accent_hihat",
+        "behavior_id": "beh_rhytmizer_accent_hihat_v2",
+        "role": "percussion",
+        "distortion": 128,
+        "distortion_hex": "$80",
+        "is_16bit": false,
+        "audctl": null,
+        "audctl_hex": null,
+        "modulation": 0,
+        "envelope": {
+          "attack_frames": 0,
+          "decay_frames": 0,
+          "sustain_vol": 0,
+          "release_frames": 0
+        }
+      },
+      {
+        "id": 2,
+        "name": "C1 Octave Pulse Lead",
+        "profile_id": "lead_c1_octave_pulse",
+        "behavior_id": "beh_octave_pulse_v1",
+        "role": "melody",
+        "distortion": 160,
+        "distortion_hex": "$A0",
+        "is_16bit": false,
+        "audctl": null,
+        "audctl_hex": null,
+        "modulation": 1,
+        "envelope": {
+          "attack_frames": 0,
+          "decay_frames": 4,
+          "sustain_vol": 8,
+          "release_frames": 2
+        }
+      },
+      {
+        "id": 3,
+        "name": "Perc",
+        "profile_id": null,
+        "behavior_id": null,
+        "role": "percussion",
+        "distortion": 128,
+        "distortion_hex": "$80",
+        "is_16bit": false,
+        "audctl": null,
+        "audctl_hex": null,
+        "modulation": 0,
+        "envelope": {
+          "attack_frames": 0,
+          "decay_frames": 3,
+          "sustain_vol": 8,
+          "release_frames": 2
+        }
+      }
+    ]
+  },
+  "export": {
+    "xex_file": "go2.xex",
+    "asm_file": "go2.asm",
+    "arrangement_json_file": "go2.arrangement.json",
+    "xex_size_bytes": 3865,
+    "music_data_size_bytes": 836,
+    "format_version": 2,
+    "player_address": 24576,
+    "player_address_hex": "$6000",
+    "music_address": 32768,
+    "music_address_hex": "$8000",
+    "zp_base": 128,
+    "zp_base_hex": "$80",
+    "segments": [
+      {
+        "start": 24576,
+        "end": 27588,
+        "start_hex": "$6000",
+        "end_hex": "$6BC4",
+        "size_bytes": 3013,
+        "role": "player (harness + player code)"
+      },
+      {
+        "start": 32768,
+        "end": 33603,
+        "start_hex": "$8000",
+        "end_hex": "$8343",
+        "size_bytes": 836,
+        "role": "song data"
+      },
+      {
+        "start": 736,
+        "end": 737,
+        "start_hex": "$02E0",
+        "end_hex": "$02E1",
+        "size_bytes": 2,
+        "role": "DOS RUN/INIT vector"
+      }
+    ]
+  },
+  "diagnostics": {
+    "warnings": [],
+    "items": []
+  }
+}
